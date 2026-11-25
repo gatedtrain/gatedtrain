@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import shutil
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -204,16 +205,16 @@ class RegressionTest(Campaign, unittest.TestCase):
         cand = self.candidate(q=HOLD)
         pid, passed = self.submit(1, self.model0, cand)
         self.assertIs(passed, True)
-        self.assertIs(self.round_result(pid)["accepted"], False)          # provisional, before the regression check
-        self.assertEqual(self.check(1, cand), {"held": True})
+        final = self.round_result(pid)               # K12b: `report` runs the round's regression check first
+        self.assertIs(final["accepted"], True)
+        self.assertEqual(self.check(1, cand), {"held": True})               # by hand afterwards: the stored result
         self.assertEqual(self.r_status("q"), gates.PASS)
         status = self.status()
         self.assertEqual(status["rounds"], [{"n": 1, "state": "settled", "accepted": True}])
         self.assertEqual(status["chain_head"], files_of(cand))
-        final = self.round_result(pid)
-        self.assertIs(final["accepted"], True)                              # the latest round result wins
+        self.assertEqual(self.round_result(pid), final)
         kinds = [e["record"].get("accepted") for e in self.st.records(pid) if e["kind"] == "round_result"]
-        self.assertEqual(kinds, [False, True])
+        self.assertEqual(kinds, [True])                                     # no provisional result any more
         # the same request again: the stored result, nothing spent, no new round result
         self.assertEqual(self.check(1, cand), {"held": True})
         self.assertEqual(len(self.r_attempts("q")), 1)
@@ -456,6 +457,92 @@ class RegressionSocketTest(Rounds, unittest.TestCase):
                                                                        "candidate": arm(cand)}), {"held": True})
         exc = self.refused("campaign_check_regression", CID, {"round": 1, "candidate": arm(cand)})
         self.assertEqual(exc.problems[0].field, "args.baseline")
+
+
+class ReportRunsTheCheckTest(Campaign, unittest.TestCase):
+    """K12b: `report` of an enrolled round runs the round's regression check itself, on the records the keeper kept at
+    `evaluate` (model_0 when the baseline's files are the start files, and the round's candidate); nobody sends it."""
+
+    def setUp(self) -> None:
+        self.setUp_campaign()
+
+    def kept_dir(self) -> Path:
+        return self.dir / "campaigns" / CID.removeprefix("sha256:") / "models"
+
+    def kept(self, name: str) -> dict:
+        return json.loads((self.kept_dir() / f"{name}.json").read_bytes())["arm"]
+
+    def test_check_runs_once_per_round_even_when_report_is_asked_again(self) -> None:
+        self.campaign(prefixes=("q",))
+        cand = self.candidate(q=HOLD)
+        pid, passed = self.submit(1, self.model0, cand)
+        self.assertIs(passed, True)
+        self.assertEqual((self.kept("model_0"), self.kept("round-1")), (arm(self.model0), arm(cand)))
+        for path in self.kept_dir().iterdir():
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        first = self.round_result(pid)
+        self.assertIs(first["accepted"], True)
+        for _ in range(2):
+            self.assertEqual(self.round_result(pid), first)
+        self.assertEqual(self.check(1, cand), {"held": True})               # by hand: the stored result
+        self.assertEqual(len(self.r_attempts("q")), 1)
+        self.assertEqual([e["record"]["accepted"] for e in self.st.records(pid) if e["kind"] == "round_result"],
+                         [True])
+        self.assertEqual(self.status()["chain_head"], files_of(cand))
+
+    def test_s_fail_report_tests_no_regression_set(self) -> None:
+        self.campaign()
+        cand = self.candidate(s_tokens=())                                 # S as model_0: not a pass
+        pid, passed = self.submit(1, self.model0, cand)
+        self.assertIs(passed, False)
+        self.assertIs(self.round_result(pid)["accepted"], False)
+        for prefix in PREFIXES:
+            self.assertEqual(self.r_attempts(prefix), [])
+        shown = json.dumps([self.st.records(pid), self.status()])
+        self.assertNotIn("keeper_campaign_model", shown)                    # the kept records are never shown
+        self.assertNotIn(json.dumps(cand["table"]), shown)
+
+    def test_r_fail_report_not_accepted(self) -> None:
+        self.campaign(prefixes=("q",))
+        cand = self.candidate(q=REGRESS)
+        pid, passed = self.submit(1, self.model0, cand)
+        self.assertIs(passed, True)
+        self.assertIs(self.round_result(pid)["accepted"], False)
+        self.assertEqual(self.r_status("q"), gates.FAIL)
+        self.assertEqual(self.status()["chain_head"], self.st.campaigns.get(CID)["start_files"])
+        self.assertEqual([e["record"]["accepted"] for e in self.st.records(pid) if e["kind"] == "round_result"],
+                         [False])                                           # final at once: no provisional one
+
+    def test_round_on_the_chain_head_checks_against_the_kept_model0(self) -> None:
+        self.campaign(prefixes=("q",))
+        cand1 = self.candidate(s_tokens=range(10), q=HOLD)
+        pid1, _ = self.submit(1, self.model0, cand1)
+        self.assertIs(self.round_result(pid1)["accepted"], True)
+        head = self.as_base(cand1)
+        cand2 = self.candidate(q=HOLD)
+        pid2, passed = self.submit(2, head, cand2)                          # S against the chain head
+        self.assertIs(passed, True)
+        self.assertEqual(self.kept("model_0"), arm(self.model0))            # kept once, at round 1
+        self.assertIs(self.round_result(pid2)["accepted"], True)
+        start = self.st.campaigns.get(CID)["start_files"]
+        atts = self.r_attempts("q")
+        self.assertEqual([a["baseline_files"] for a in atts], [start, start])
+        self.assertEqual({a["baseline_model_sha256"] for a in atts}, {arm(self.model0)["sha256"]})
+        self.assertEqual([a["candidate_files"] for a in atts], [files_of(cand1), files_of(cand2)])
+
+    def test_missing_model0_record_refused(self) -> None:
+        self.campaign(prefixes=("q",))
+        cand = self.candidate(q=HOLD)
+        pid, _ = self.submit(1, self.model0, cand)
+        (self.kept_dir() / "model_0.json").unlink()                         # e.g. state from before the store
+        p = self.refused(self.round_result, pid)
+        self.assertEqual((p.rule, p.field), ("AN-26", "regression"))
+        self.assertIn("model_0", p.message)
+        self.assertIn("campaign_check_regression", p.fix)
+        self.assertEqual(self.r_attempts("q"), [])
+        self.assertEqual([e for e in self.st.records(pid) if e["kind"] == "round_result"], [])
+        self.assertEqual(self.check(1, cand), {"held": True})               # the fix: model_0 sent by hand, by hash
+        self.assertIs(self.round_result(pid)["accepted"], True)
 
 
 if __name__ == "__main__":

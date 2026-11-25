@@ -144,6 +144,7 @@ SCHEMA_ARM_RECORDS = "gatedtrain.ainative.keeper_arm_records"
 SCHEMA_STORED_REPORT = "gatedtrain.ainative.keeper_report"
 SCHEMA_ROOT_DOCKER_SEEN = "gatedtrain.ainative.keeper_root_docker_seen"
 SCHEMA_STORED_ROUND_RESULT = "gatedtrain.ainative.keeper_round_result"
+SCHEMA_CAMPAIGN_MODEL = "gatedtrain.ainative.keeper_campaign_model"
 REPORT_SCHEMA_VERSION = 2
 NEW_DATA_FIX = "a new test needs new labelled data"
 PASSED_FIX = "this project passed; write its report"
@@ -1995,6 +1996,9 @@ class KeeperState:
                                    f"are not the {len(rnd['start_files'])} files of round {rnd['n']}'s start model "
                                    "(the campaign's chain head)", "materialise the base from the chain head the "
                                    "keeper reports (`campaign_status`), not from another directory")
+                if rnd is not None:                         # the records the round's regression check runs on
+                    self._keep_round_models(doc["enrolment"]["campaign_id"], rnd["n"], files["baseline"],
+                                            (base_rec, base_sha), (cand_rec, cand_sha))
                 wealth = self._wealth(atts)
                 if not ai.can_bid(wealth):
                     raise _problem("AN-15", "alpha", f"the next bid {ai.bid(wealth):.6g} is below the smallest "
@@ -2233,6 +2237,7 @@ class KeeperState:
             sealed_id = doc["sealed_id"]
             self._check_set(sealed_id)
             if doc.get("enrolment") is not None:           # design section 5.2 change 2: no report, no close
+                self._report_regression(doc)
                 return {"report": self._round_result(doc)}
             rel = f"{self._project_rel(project_id)}/report.json"
             stored = self._read_json(rel, SCHEMA_STORED_REPORT)
@@ -2300,6 +2305,65 @@ class KeeperState:
         self._append_copy(project_id, env)
         self.campaigns.append_record(campaign_id, env)
         return env
+
+    # ---- the records a round's regression check runs on (K12b) ------------------------------------------------------
+
+    def _campaign_model_rel(self, campaign_id: str, name: str) -> str:
+        return f"{self.campaigns._rel(campaign_id)}/models/{name}.json"
+
+    def _campaign_model(self, campaign_id: str, name: str) -> dict | None:
+        """A model record the campaign keeps (`model_0`, or `round-<n>`: that round's candidate) as `{record,
+        sha256}`, the arm shape `campaign_check_regression` takes; None when none is stored."""
+        rel = self._campaign_model_rel(campaign_id, name)
+        doc = self._read_json(rel, SCHEMA_CAMPAIGN_MODEL)
+        if doc is None:
+            return None
+        arm = doc.get("arm")
+        try:
+            ok = isinstance(arm, dict) and set(arm) == {"record", "sha256"} and \
+                sha256_bytes(canonical_json(arm["record"])) == arm["sha256"]
+        except (ValueError, TypeError, RecursionError):
+            ok = False
+        if not ok:
+            raise _damaged(rel)
+        return arm
+
+    def _keep_round_models(self, campaign_id: str, n: int, base_files: list, base: tuple[dict, str],
+                           cand: tuple[dict, str]) -> None:
+        """At `evaluate` of round n, before the grant, with both arms' records hash-checked and their files copied
+        and hashed by the keeper: keep the candidate's record as `round-<n>`, and the baseline's as `model_0` when
+        its files are the campaign's start files and no model_0 is kept yet (a later round's baseline is the chain
+        head). The keeper's own `report` runs the round's regression check on them; they are never sent back."""
+        doc = self.campaigns.get(campaign_id)
+        if base_files == doc["start_files"] and self._campaign_model(campaign_id, "model_0") is None:
+            self._write_json(self._campaign_model_rel(campaign_id, "model_0"), {
+                "schema": SCHEMA_CAMPAIGN_MODEL, "schema_version": STATE_SCHEMA_VERSION,
+                "arm": {"record": base[0], "sha256": base[1]}})
+        self._write_json(self._campaign_model_rel(campaign_id, f"round-{n}"), {
+            "schema": SCHEMA_CAMPAIGN_MODEL, "schema_version": STATE_SCHEMA_VERSION,
+            "arm": {"record": cand[0], "sha256": cand[1]}})
+
+    def _report_regression(self, doc: dict) -> None:
+        """`report` of an enrolled round project: when the round's S attempt settled as passed, the campaign has
+        regression sets and the round's check has not run, run it (`campaign_check_regression`, on the records kept
+        at `evaluate`: model_0 and the round's candidate) so the round result signed next is final. Nothing for a
+        round that did not pass, a waived guard, a finished check or a campaign that is no longer open."""
+        cid, n = doc["enrolment"]["campaign_id"], doc["enrolment"]["round"]
+        self._settle_open(doc["sealed_id"])
+        campaign = self._sync_rounds(cid)
+        regs = campaign["regression"] if isinstance(campaign["regression"], list) else []
+        found = [r for r in self.campaigns.rounds(cid) if r["n"] == n]
+        if not regs or campaign["status"] != "open" or not found or found[0]["state"] != "passed" or \
+                found[0].get("accepted") is not None:
+            return
+        model_0, cand = self._campaign_model(cid, "model_0"), self._campaign_model(cid, f"round-{n}")
+        if model_0 is None or cand is None:
+            what = "the campaign's start model (model_0)" if model_0 is None else f"round {n}'s candidate"
+            raise _problem("AN-26", "regression", f"the keeper holds no record of {what}, so it cannot run round "
+                           f"{n}'s regression check", "send the check with `campaign_check_regression` (model_0's "
+                           "record, whose files must be the start files, and the round's candidate), then report "
+                           "again; or close the campaign with abandon_pending (the person's step)")
+        self.campaign_check_regression(cid, n, model_0, cand)
 
     # ---- the regression guard: campaign-owned non-inferiority tests (design section 5.2, 5.6; K7) -----------------
 

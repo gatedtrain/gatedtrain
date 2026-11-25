@@ -14,9 +14,10 @@ split or score: campaign_open, campaign_add_regression, campaign_check_regressio
 `LONG_OP_TIMEOUT_S`,
 3900 s: a sealed evaluation of a batch generator waits for the GPU (at most 900 s) and runs one container per arm (at
 most the generator's time limit each), and the keeper refuses before the grant a generator whose time limit would not
-fit (900 s + 2 time limits + 600 s); the two campaign ops that run several sealed tests in sequence
-(`SEQUENTIAL_TEST_OPS`: campaign_check_regression, campaign_close) get one such deadline per test they may run,
-`LONG_OP_TIMEOUT_S * (1 + MAX_REGRESSION_SETS)` (`sequential_op_timeout_s`); both are idempotent, so a client that
+fit (900 s + 2 time limits + 600 s); the ops that may run several sealed tests in sequence
+(`SEQUENTIAL_TEST_OPS`: campaign_check_regression, campaign_close, and report, which runs an enrolled round's
+regression check) get one such deadline per test they may run,
+`LONG_OP_TIMEOUT_S * (1 + MAX_REGRESSION_SETS)` (`sequential_op_timeout_s`); all are idempotent, so a client that
 gives up can send the same request again; every other op keeps `SOCKET_TIMEOUT_S`. A client that
 gives up while its request waits behind another is not served: the keeper drops a request whose peer has already
 closed. A client that gives up during its own evaluation can send the identical request again and gets the stored
@@ -45,8 +46,9 @@ LONG_OPS = frozenset({"intake", "evaluate", "gate", "report", "campaign_open", "
                       "campaign_check_regression", "campaign_close"})
 LONG_OP_TIMEOUT_S = 3900.0      # >= a batch evaluation: GPU wait 900 s + 2 x 1200 s time limits + 600 s (AN-25)
 MAX_REGRESSION_SETS = 3         # regression sets per campaign (design section 5.6; the keeper state uses this cap)
-# ops that run several sealed tests in sequence: the closing test on C and one test per regression set
-SEQUENTIAL_TEST_OPS = frozenset({"campaign_check_regression", "campaign_close"})
+# ops that run several sealed tests in sequence: the closing test on C and one test per regression set (`report` of an
+# enrolled round runs the round's regression check, K12b)
+SEQUENTIAL_TEST_OPS = frozenset({"campaign_check_regression", "campaign_close", "report"})
 
 
 def sequential_op_timeout_s() -> float:

@@ -434,9 +434,9 @@ class CloseTest(Close, unittest.TestCase):
 
     def test_client_waits_per_op(self) -> None:
         client = protocol.KeeperClient(self.tmp / "unused.sock")
-        for op in ("campaign_check_regression", "campaign_close"):        # several sealed tests in sequence
+        for op in ("campaign_check_regression", "campaign_close", "report"):   # several sealed tests in sequence
             self.assertEqual(client.timeout_for(op), protocol.LONG_OP_TIMEOUT_S * (1 + protocol.MAX_REGRESSION_SETS))
-        for op in ("campaign_open", "campaign_add_regression", "intake", "evaluate", "gate", "report"):
+        for op in ("campaign_open", "campaign_add_regression", "intake", "evaluate", "gate"):
             self.assertEqual(client.timeout_for(op), protocol.LONG_OP_TIMEOUT_S)
         for op in ("hello", "campaign_status", "campaign_confirm", "campaign_round_open"):
             self.assertEqual(client.timeout_for(op), protocol.SOCKET_TIMEOUT_S)

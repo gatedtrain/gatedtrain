@@ -5,7 +5,8 @@ The keeper runs as a subprocess of the test user (`tests/_keeper.py`, the synthe
 "runtime" is the pack's in-process lookup generator. The person's steps go through `gatedtrain campaign ...` (create
 with a 6,380-row target file and a 3,190-row regression set, confirm, approve, round-open, status, close, report,
 verify); each round is an ordinary project bound to the keeper, run through the stage machine in this process, inside
-the campaign directory; the driver's regression check goes through `CampaignTrust` (it has no CLI command).
+the campaign directory. Nobody calls the regression check by hand: the round project's `report` stage asks the
+keeper's `report`, which runs the round's check on the records the keeper kept at `evaluate` (K12b).
 
 Models are lookup tables (`token -> label`) written to files, so the keeper checks the chain head by file hash. The
 target rows are `t<k>-<i>` and the regression rows `r<k>-<i>` (k = i mod 20), labelled `L<k mod 5>`, except one row in
@@ -19,9 +20,10 @@ four, labelled `odd`; a table that knows a token answers its rows right three ti
   with the sealed item's input as the exception's message; the attempt settles as not passed;
 - the close tests round 2's model against model_0 on C and R: PASS.
 
-The driver runs a round's regression check before the project's `report` stage: a `report` stage that ran before the
-check holds the provisional round result, and the stage machine reuses a done stage whose key is unchanged even with
-`rerun`, so that project would keep a round result that `campaign verify` refuses as not the latest.
+Every round's regression check runs exactly once (R attempts by round in the closing report: none for rounds 1 and 4,
+one each for rounds 2 and 3), also when `report` is asked again; round 3's baseline is the chain head (round 2's
+model), and its check still runs against the model_0 the keeper kept at round 1. A check sent by hand afterwards
+(`campaign_check_regression`) returns the stored result and tests nothing.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ import io
 import json
 import os
 import re
+import stat
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -266,12 +269,20 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
             trust.check_regression(1, arm(model0), arm(self.read(p1, "train", "model")))
         self.refusals.append([pr.line() for pr in getattr(cm.exception, "problems", [])])
 
-        # round 2: S passes, R holds: accepted, the head moves. The driver runs the regression check before the
-        # report stage, so the project's round result is the final one.
+        models = self.kp.state / "campaigns" / cid.removeprefix("sha256:") / "models"
+        self.assertEqual(sorted(p.name for p in models.iterdir()), ["model_0.json", "round-1.json"])
+        for path in models.iterdir():
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        kept = json.loads((models / "model_0.json").read_bytes())["arm"]
+        self.assertEqual(kept, arm(model0))
+
+        # round 2: S passes, R holds: accepted, the head moves. The report stage runs the check in the keeper.
         p2 = self.round(root, 2, head)
         cand2 = self.read(p2, "train", "model")
-        self.assertEqual(trust.check_regression(2, arm(model0), arm(cand2)), {"held": True})
         self.go(p2, "report")
+        again = self.kp.client.call("report", driver_project_id(p2), {})["report"]      # asked again: the same
+        self.assertEqual(again, json.loads((p2.root / RECEIPTS).read_text().splitlines()[-1]))
+        self.assertEqual(trust.check_regression(2, arm(model0), arm(cand2)), {"held": True})  # by hand: stored
         self.assertEqual(self.status(root)["rounds"][1], {"n": 2, "state": "settled", "accepted": True})
         self.assertEqual(self.status(root)["chain_head"], files_of(cand2))
         head = (cand2["files"], ROUNDS[2])
@@ -279,8 +290,9 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
         # round 3: S passes against round 2's model, R does not hold: not accepted, the head stays at round 2
         p3 = self.round(root, 3, head)
         cand3 = self.read(p3, "train", "model")
-        self.assertEqual(trust.check_regression(3, arm(model0), arm(cand3)), {"held": False})
+        self.assertEqual(files_of(self.read(p3, "choose_task_and_base", "base")), files_of(cand2))
         self.go(p3, "report")
+        self.assertEqual(json.loads((models / "model_0.json").read_bytes())["arm"], kept)     # stored once
         status = self.status(root)
         self.assertEqual(status["rounds"], [{"n": 1, "state": "settled", "accepted": False},
                                             {"n": 2, "state": "settled", "accepted": True},
@@ -320,6 +332,10 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
         self.assertIs(rep["closing"]["c"]["passed"], True)
         self.assertEqual([(r["name"], r["held"]) for r in rep["closing"]["regression"]], [("math", True)])
         self.assertEqual(rep["final"]["files"], files_of(cand2))
+        r_tests = [a["envelopes"]["claim"]["record"] for a in rep["ledgers"]["regression"][0]["attempts"]]
+        self.assertEqual([(c["purpose"], c["round"]) for c in r_tests],
+                         [("round", 2), ("round", 3), ("closing", None)])      # once per checked round, then close
+        self.assertEqual([r["regression"] is None for r in rep["rounds"]], [True, False, False, True])
         self.assertEqual(self.cli("campaign", "report", str(root))["data"]["report"], rep)
         self.cli_text("campaign", "report", str(root))
         self.cli_text("campaign", "status", str(root))
