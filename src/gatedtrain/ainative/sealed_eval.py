@@ -129,9 +129,15 @@ def dedup(rows: list[tuple[int, Any, Any]]) -> tuple[list[dict], int]:
     return list(seen.values()), removed
 
 
-def power_clause(planning_alpha: float) -> dict:
-    """The superiority clause intake sizes the sealed part with (margin 0, the planning MDE, `planning_alpha`)."""
-    return {"type": "superiority", "margin": 0.0, "planning_effect": DEFAULT_MDE, "alpha": planning_alpha,
+def power_clause(planning_alpha: float, *, mde: float = DEFAULT_MDE, margin: float = 0.0,
+                 kind: str = "superiority") -> dict:
+    """The clause the sealed part is sized with. The default call is intake's superiority clause (margin 0, the
+    planning MDE, `planning_alpha`). `superiority` plans `margin + mde` over a null at `margin` (distance `mde`);
+    `non_inferiority` plans the true difference `mde` (0 for a regression set) against the margin."""
+    if kind not in ("superiority", "non_inferiority"):
+        raise ValueError(f"unknown clause kind {kind!r}")
+    effect = margin + mde if kind == "superiority" else mde
+    return {"type": kind, "margin": margin, "planning_effect": effect, "alpha": planning_alpha,
             "power": DEFAULT_POWER, "sigma_plan": "fixed"}
 
 
@@ -167,6 +173,76 @@ def split_data(raw: bytes, digest: str, *, planning_alpha: float, train_only: fr
             "sealed": [{"input": r["input"], "label": r["label"]} for r in sealed],
             "train": [{"input": r["input"], "label": r["label"]} for r in train],
             "input_hashes": [r["ihash"] for r in unique],
+            "sealed_input_hashes": [r["ihash"] for r in sealed]}
+
+
+def _order(unique: list[dict], digest: str, train_only: frozenset[str]) -> list[dict]:
+    """The rows that may be sealed, in the split's hash order (`sha256(digest:ihash)`)."""
+    eligible = [r for r in unique if r["ihash"] not in train_only] if train_only else unique
+    return sorted(eligible, key=lambda r: hashlib.sha256(f"{digest}:{r['ihash']}".encode()).hexdigest())
+
+
+def _distinct(raw: bytes) -> tuple[list[dict], int]:
+    unique, removed = dedup(parse_rows(raw))
+    if len(unique) < 2:
+        raise _refuse("AN-6", "data", "the data has fewer than 2 distinct examples, so it cannot be split",
+                      "add more labelled examples")
+    return unique, removed
+
+
+def _rows(items: list[dict]) -> list[dict]:
+    return [{"input": r["input"], "label": r["label"]} for r in items]
+
+
+def split_campaign(raw: bytes, digest: str, *, planning_alpha: float, round_mde: float, closing_margin: float,
+                   train_only: frozenset[str] = frozenset()) -> dict:
+    """Dedup, size and split a campaign's target file into S (round gates), C (closing) and the released rest.
+
+    S and C each get `n_needed` rows, the superiority plan's `n_required` at `round_mde` (C is planned at
+    `closing_margin + round_mde` over a null at `closing_margin`, the same distance, so the same size). The order is
+    `split_data`'s hash order: S takes the first rows, C the next ones. When the rows are short, S and C get an equal
+    share, together at most `MAX_SEALED_FRACTION` of the distinct rows (and of the rows not in `train_only`); `mde`
+    is then the achieved one and `conclusive` is False. `more` is the rows still needed. Returns `digest`,
+    `n_unique`, `n_removed`, `n_needed`, `n_sealed_each`, `mde`, `conclusive`, `more`, `s`, `c`, `train` (`{input,
+    label}` rows), `input_hashes`, `s_input_hashes` and `c_input_hashes`."""
+    unique, removed = _distinct(raw)
+    n = len(unique)
+    pilot = {"sigma": PILOT_SIGMA, "source": PILOT_SOURCE}
+    s_clause = power_clause(planning_alpha, mde=round_mde)
+    c_clause = power_clause(planning_alpha, mde=round_mde, margin=closing_margin)
+    needed = max(gates.plan(s_clause, pilot, n_available=n)["n_required"],
+                 gates.plan(c_clause, pilot, n_available=n)["n_required"])
+    order = _order(unique, digest, train_only)
+    each = min(needed, int(n * MAX_SEALED_FRACTION) // 2, len(order) // 2)
+    s, c = order[:each], order[each:2 * each]
+    sealed_ids = {r["ihash"] for r in s} | {r["ihash"] for r in c}
+    train = [r for r in unique if r["ihash"] not in sealed_ids]
+    return {"digest": digest, "n_unique": n, "n_removed": removed, "n_needed": needed, "n_sealed_each": each,
+            "mde": gates.plan(s_clause, pilot, n_available=each)["mde"], "conclusive": each >= needed,
+            "more": max(0, int(round(2 * needed / MAX_SEALED_FRACTION)) - n),
+            "s": _rows(s), "c": _rows(c), "train": _rows(train), "input_hashes": [r["ihash"] for r in unique],
+            "s_input_hashes": [r["ihash"] for r in s], "c_input_hashes": [r["ihash"] for r in c]}
+
+
+def split_regression(raw: bytes, digest: str, *, planning_alpha: float, margin: float,
+                     train_only: frozenset[str] = frozenset()) -> dict:
+    """Dedup, size and split a regression file: one sealed set sized with the non-inferiority plan at `margin`
+    (true difference 0), capped at `MAX_SEALED_FRACTION` of the distinct rows. Keys as `split_campaign`, with
+    `n_sealed`, `sealed` and `sealed_input_hashes` in place of the S and C ones; `mde` is the achieved distance."""
+    unique, removed = _distinct(raw)
+    n = len(unique)
+    pilot = {"sigma": PILOT_SIGMA, "source": PILOT_SOURCE}
+    clause = power_clause(planning_alpha, mde=0.0, margin=margin, kind="non_inferiority")
+    needed = gates.plan(clause, pilot, n_available=n)["n_required"]
+    order = _order(unique, digest, train_only)
+    n_sealed = min(needed, int(n * MAX_SEALED_FRACTION), len(order))
+    sealed = order[:n_sealed]
+    sealed_ids = {r["ihash"] for r in sealed}
+    train = [r for r in unique if r["ihash"] not in sealed_ids]
+    return {"digest": digest, "n_unique": n, "n_removed": removed, "n_needed": needed, "n_sealed": n_sealed,
+            "mde": gates.plan(clause, pilot, n_available=n_sealed)["mde"], "conclusive": n_sealed >= needed,
+            "more": max(0, int(round(needed / MAX_SEALED_FRACTION)) - n),
+            "sealed": _rows(sealed), "train": _rows(train), "input_hashes": [r["ihash"] for r in unique],
             "sealed_input_hashes": [r["ihash"] for r in sealed]}
 
 
