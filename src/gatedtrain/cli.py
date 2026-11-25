@@ -426,6 +426,8 @@ def cmd_project_status(args) -> int:
         project = Project.load(Path(args.root))
         stages = status(project)
         gate = done_output(project, _GATE_STAGE, "gate_result")
+        round_result = done_output(project, "report", "report") if isinstance(gate, dict) and "round" in gate \
+            else None
         recorded, ledger, warnings = _recorded_gate(project)
     except Refused as exc:
         return _prefuse(args, exc.problems)
@@ -443,6 +445,11 @@ def cmd_project_status(args) -> int:
         lines.append(f"{n}: {s['status']}{note}\n")
     if gate_status:
         lines.append(f"gate: {gate_status}\n")
+    elif isinstance(gate, dict) and "round" in gate:          # a campaign round project: no status, by design
+        accepted = round_result.get("accepted") if isinstance(round_result, dict) else None
+        data["round_accepted"] = accepted
+        lines.append(f"gate: round {gate['round']} settled; " + ("no round result yet (run report)\n"
+                     if accepted is None else f"{'accepted' if accepted else 'not accepted'}\n"))
     elif recorded:
         lines.append(f"gate: recorded {recorded}, but the gate stage is {stages[_GATE_STAGE]['status']}\n")
     elif ledger:
@@ -474,6 +481,11 @@ def cmd_project_report(args) -> int:
         return _prefuse(args, [Problem("AN-11", "report", f"there is no current report: the report stage is {state}; "
                                        f"{evidence}", "run the stages in order up to `report`; `project status` "
                                        "shows where it stopped")])
+    if "accepted" in report and "status" not in report:      # a campaign round project's signed round result
+        ok = report["accepted"] is True
+        return _pfinish(args, {"report": report}, f"round {report.get('round')}: "
+                        f"{'accepted' if ok else 'not accepted'}\n", ok=ok, exit_code=EXIT_OK if ok else EXIT_NOT_PASS,
+                        warnings=warnings)
     ok = report.get("status") == "PASS"
     md = project.root / "stages" / "report" / "report.md"
     human = md.read_text(encoding="utf-8") if md.is_file() else f"status: {report.get('status')}\n"
@@ -778,8 +790,8 @@ def cmd_verify(args) -> int:
     owner's own uid, or one whose owner reaches a rootful daemon (AN-21), either of which can read its key), 1 also
     under any anchor when a report states any guarantee but the separate-user one (`report_warnings`), 3 on a bad
     signature or a mismatch."""
-    from .ainative.verify import (CONSISTENCY_ONLY, OFFLINE_LIMIT, ROOT_DOCKER_KEEPER, SAME_USER_KEEPER,
-                                  report_warnings, verify_project)
+    from .ainative.verify import (CONSISTENCY_ONLY, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, ROOT_DOCKER_KEEPER,
+                                  SAME_USER_KEEPER, report_warnings, verify_project)
 
     try:
         out = verify_project(Path(args.root), keeper=Path(args.keeper) if args.keeper else None,
@@ -787,9 +799,10 @@ def cmd_verify(args) -> int:
     except Refused as exc:
         return _krefuse(args, exc.problems)
     reports = report_warnings(out)
+    offline = [OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT] if out.get("round_results") else [OFFLINE_LIMIT]
     if out["anchor"] == "none":
         return _kfinish(args, out, f"consistent: {out['checked']} records under key {out['fingerprint']}\n",
-                        ok=False, exit_code=EXIT_NOT_PASS, warnings=[CONSISTENCY_ONLY, OFFLINE_LIMIT, *reports])
+                        ok=False, exit_code=EXIT_NOT_PASS, warnings=[CONSISTENCY_ONLY, *offline, *reports])
     if out["anchor"] == "keeper" and out["same_user"]:
         return _kfinish(args, out, f"consistent with a same-user keeper: {out['checked']} records under key "
                                    f"{out['fingerprint']}\n", ok=False, exit_code=EXIT_NOT_PASS,
@@ -798,7 +811,7 @@ def cmd_verify(args) -> int:
         return _kfinish(args, out, f"consistent with a keeper whose owner reaches a rootful daemon: {out['checked']} "
                                    f"records under key {out['fingerprint']}\n", ok=False, exit_code=EXIT_NOT_PASS,
                         warnings=[ROOT_DOCKER_KEEPER, *reports])
-    warnings = [] if out["anchor"] == "keeper" else [OFFLINE_LIMIT]       # only the keeper sees a deleted record
+    warnings = [] if out["anchor"] == "keeper" else offline       # only the keeper sees a deleted record
     if reports:
         return _kfinish(args, out, f"verified against the {out['anchor']}, but the report's guarantee does not hold: "
                                    f"{out['checked']} records under key {out['fingerprint']}\n", ok=False,

@@ -25,10 +25,18 @@ rootful access was checked, `UNCHECKED_GUARANTEE_REPORT`), the same-user guarant
 `SAME_USER_REPORT`) or a text this version does not know (`UNKNOWN_GUARANTEE_REPORT`).
 
 A project enrolled in a campaign round (design section 5.2 change 2) holds a signed `round_result` in place of a
-report: its `report.json` (`SCHEMA_ROUND_RESULT`) must equal the latest `round_result` receipt of its round, whose
-alpha numbers must be those of one of the project's signed ledger settles, with no `report.md`; its gate record names
-the signed ledger settle of its attempt instead of a gate summary. Such a project (any `round_result` receipt or
-round gate record) may hold no report and no report receipt. A project with neither is checked exactly as before.
+report, and its gate record names the signed ledger settle of its attempt instead of a gate summary. Its `report.json`
+(`SCHEMA_ROUND_RESULT`, no `report.md`) must equal the latest `round_result` receipt of its round: a provisional
+`accepted: false` (the round's regression sets not yet checked) is superseded by a later round result of the same
+round, and the latest wins. The round result names no project (its record is an allow-list), so it is bound to the
+project through the project's own signed records: the project's one `round_open` envelope (signed for this project)
+names the same round, the gate record names the same round, the round result's alpha numbers are those of the settle
+the gate record names, it comes after that settle in the receipts and is not older than it, and `accepted` is true
+only when that settle passed. Such a project (any `round_result` or `round_open` receipt, round gate record or round
+result) may hold no report and no report receipt. A project with none of these is checked exactly as before.
+Offline, a round result signed for another campaign's round of the same number whose S settle had the same numbers
+cannot be told from the project's own (`OFFLINE_ROUND_LIMIT`, stated in the output); `--keeper` closes this, since
+the project must hold exactly the envelopes the keeper signed for it.
 
 Only `--keeper` finds a deleted record: the project must hold exactly the envelopes the keeper's `records` op lists for
 it, no more and no fewer. Offline (`--fingerprint` or no anchor) a report is bound to this project through its
@@ -70,6 +78,9 @@ SAME_USER_REPORT = ("the report states that the keeper ran as the owner's own OS
                     "user's account")
 UNKNOWN_GUARANTEE_REPORT = ("the report states a guarantee this version of gatedtrain does not know: its separate-user "
                             "claim is not established")
+OFFLINE_ROUND_LIMIT = ("offline verify binds a round result to this project through its round number and its settle's "
+                       "alpha numbers only (a round result names no project or campaign); verify against the keeper "
+                       "(--keeper) to check it is the one the keeper signed for this project")
 OFFLINE_LIMIT = ("offline verify cannot detect deleted records; verify against the keeper (--keeper) to check "
                  "that the project holds every record the keeper signed for it")
 _FP = re.compile(r"sha256:[0-9a-f]{64}")
@@ -173,23 +184,36 @@ def _records(project: Project) -> list[tuple[str, dict]]:
     return out
 
 
-def _check_round_result(by_sha: dict[str, dict], project: Project, rel: str, doc: dict) -> None:
+def _check_round_result(by_sha: dict[str, dict], project: Project, pid: str, rel: str, doc: dict,
+                        records: list[tuple[str, dict]]) -> None:
     """An enrolled round project's `report.json`: the latest `round_result` receipt of its round (a later one
-    supersedes an earlier, K7), bound to this project by its alpha numbers, which are a settle this project holds
-    (the round result names no project); no `report.md` next to it."""
+    supersedes an earlier, K7), bound to this project through its own signed records (module docstring); no
+    `report.md` next to it."""
     body = {k: v for k, v in doc.items() if k not in _ENVELOPE_META}
     env = by_sha.get(doc.get("envelope_sha256")) if isinstance(doc.get("envelope_sha256"), str) else None
     if env is None or env["kind"] != "round_result" or env["record"] != body or set(body) != ROUND_RESULT_KEYS:
         raise _bad(rel, "report.json is not a round result the keeper signed")
-    latest = [e for e in by_sha.values() if e["kind"] == "round_result" and e["record"].get("round") == body["round"]]
+    order = list(by_sha.values())
+    latest = [e for e in order if e["kind"] == "round_result" and e["record"].get("round") == body["round"]]
     if latest[-1] is not env:
         raise _bad(rel, "report.json is not the latest round result of its round",
                    "run `gatedtrain project run <project> report` again to fetch the latest round result")
-    settles = [e["record"] for e in by_sha.values() if e["kind"] == "ledger_entry" and
-               e["record"].get("entry") == "settle"]
-    if not any((s.get("cost"), s.get("earned"), s.get("wealth_after")) ==
-               (body["alpha_spent"], body["alpha_earned"], body["wealth_after"]) for s in settles):
-        raise _bad(rel, "the round result's alpha numbers are not a settle this project holds")
+    opens = [e["record"] for e in order if e["kind"] == "round_open" and e["record"].get("step") == "open"]
+    if len(opens) != 1 or opens[0].get("project_id") != pid or opens[0].get("round") != body["round"]:
+        raise _bad(rel, "the round result is not for the round this project holds its signed round_open for")
+    gates = [d for _, d in records if d["schema"] == SCHEMA_GATE_RESULT and "round" in d]
+    if len(gates) != 1 or gates[0].get("round") != body["round"]:
+        raise _bad(rel, "the round result is not for the round of this project's gate record")
+    settle_env = by_sha.get(gates[0].get("envelope_sha256")) if isinstance(gates[0].get("envelope_sha256"), str) \
+        else None
+    settle = settle_env["record"] if settle_env is not None and settle_env["kind"] == "ledger_entry" else {}
+    if settle.get("entry") != "settle" or \
+            (settle.get("cost"), settle.get("earned"), settle.get("wealth_after")) != \
+            (body["alpha_spent"], body["alpha_earned"], body["wealth_after"]) or \
+            (body["accepted"] is True and settle.get("passed") is not True):
+        raise _bad(rel, "the round result is not the result of the settle this project's gate record names")
+    if order.index(settle_env) > order.index(env) or not str(body["utc"]) >= str(settle.get("utc")):
+        raise _bad(rel, "the round result is older than the settle of this project's attempt")
     md = str(Path(rel).with_name(REPORT_MD))
     if os.path.lexists(project.root / md):
         raise _bad(md, "a round result has no report.md")
@@ -275,7 +299,7 @@ def verify_project(root: Path, *, keeper: Path | None, fingerprint: str | None) 
     checked = len(by_sha)
     guarantees = []
     records = _records(project)
-    enrolled = any(e["kind"] == "round_result" for e in by_sha.values()) or \
+    enrolled = any(e["kind"] in ("round_result", "round_open") for e in by_sha.values()) or \
         any(doc["schema"] in (SCHEMA_ROUND_RESULT, SCHEMA_GATE_RESULT) and "round" in doc for _, doc in records)
     if enrolled and any(e["kind"] == "report" for e in by_sha.values()):
         raise _bad(RECEIPTS, "a campaign round project holds a report receipt; it gets a round result instead")
@@ -284,7 +308,7 @@ def verify_project(root: Path, *, keeper: Path | None, fingerprint: str | None) 
         if enrolled and schema == SCHEMA_REPORT:
             raise _bad(rel, "a campaign round project holds a report; it gets a round result instead")
         if schema == SCHEMA_ROUND_RESULT:
-            _check_round_result(by_sha, project, rel, doc)
+            _check_round_result(by_sha, project, pid, rel, doc, records)
         elif schema == SCHEMA_GATE_RESULT and "round" in doc:
             _check_round_gate(by_sha, rel, doc)
         elif schema == SCHEMA_REPORT:
@@ -313,8 +337,11 @@ def verify_project(root: Path, *, keeper: Path | None, fingerprint: str | None) 
             elif env["record"] != {k: v for k, v in doc.items() if k not in _ENVELOPE_META}:
                 raise _bad(rel, "the gate result is not the gate summary the keeper signed")
         checked += 1
-    return {"anchor": kind, "checked": checked, "fingerprint": fp, "same_user": same_user, "root_docker": root_docker,
-            "report_guarantees": guarantees}
+    out = {"anchor": kind, "checked": checked, "fingerprint": fp, "same_user": same_user, "root_docker": root_docker,
+           "report_guarantees": guarantees}
+    if enrolled:                                  # a campaign round project only (the output is unchanged otherwise)
+        out["round_results"] = sum(1 for _, d in records if d["schema"] == SCHEMA_ROUND_RESULT)
+    return out
 
 
 def report_warnings(out: dict) -> list[str]:

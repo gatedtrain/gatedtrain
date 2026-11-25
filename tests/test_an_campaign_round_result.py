@@ -14,24 +14,28 @@ keeper project, which keeps its report.
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
 import json
 import os
 import threading
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from _keeper import skip_unless_linux
 
 from test_an_campaign_enrol import ROUND_MARGIN, Rounds, approve, files_of
-from test_an_campaign_ops import CID
+from test_an_campaign_ops import CID, CID2, data
+from test_an_keeper_attempts import BASE, arm, model
+from test_an_keeper_intake import intake_args, project_id as keeper_project_id
 from test_an_keeper_trust import KeeperProject
 from test_an_synthetic_pack import _ScenarioEP, _StageEP
 from gatedtrain.ainative import signing, stage as stage_mod, trust_stages
 from gatedtrain.ainative.keeper.protocol import RefusedAfterSpend
-from gatedtrain.ainative.keeper_trust import project_id as driver_project_id
-from gatedtrain.ainative.verify import verify_project
+from gatedtrain.ainative.keeper_trust import RECEIPTS, project_id as driver_project_id
+from gatedtrain.ainative.verify import OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, verify_project
+from gatedtrain.cli import main as cli_main
 from gatedtrain.canonical import canonical_json, sha256_bytes
 from gatedtrain.errors import Refused
 from gatedtrain.testing import synthetic_pack as pack
@@ -42,6 +46,13 @@ ROUND_RESULT_KEYS = {"round", "accepted", "alpha_spent", "alpha_earned", "wealth
 # words that would tell the agent more than one bit per round (design section 5.5)
 FORBIDDEN = ("status", "reason", "effect", "interval", "power", "gate_result", "INCONCLUSIVE", "FAIL", "inconclusive",
              "failed", "underpowered", "min_paired", "zero_width_interval", "MISSING", "crashed", "ci_lower")
+
+
+def cli_json(*argv: str) -> tuple[int, dict]:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = cli_main(["--json", *argv])
+    return code, json.loads(out.getvalue())
 
 
 def toy_inputs() -> set[str]:
@@ -288,21 +299,49 @@ class RoundProjectTest(KeeperProject, unittest.TestCase):
     def stage_doc(self, proj, rel: str) -> dict:
         return json.loads((proj.root / rel).read_bytes())
 
+    def foreign_round_result(self) -> dict:
+        """Round 1 of another campaign (other data) on this keeper, passed by its op-level flow; its round result
+        envelope, signed by the same key with the same alpha numbers as a first passing round anywhere."""
+        c = self.kp.client
+        raw = data(800, "b")
+        args = {"data_b64": base64.b64encode(raw).decode("ascii"), "data_sha256": sha256_bytes(raw),
+                "claim": {"scorer": "exact_match", "scorer_params": {}, "direction": "higher_is_better",
+                          "round_margin": ROUND_MARGIN, "closing_margin": 0.0},
+                "caps": {"max_rounds": 3, "max_consecutive_fails": 2}, "gpu_hours": 4.0,
+                "start_files": [{"name": os.path.basename(f["path"]), "sha256": f["sha256"]}
+                                for f in self.start_files],
+                "accept_inconclusive": True, "no_regression_guard": True}
+        n = c.call("campaign_open", CID2, args)["power"]["n_sealed"]
+        c.call("campaign_confirm", CID2, {"sentence": (
+            f"I confirm target {sha256_bytes(raw)} with S and C of {n:,} items each, round margin "
+            f"{ROUND_MARGIN:g} and closing margin 0; accept_inconclusive; no-regression-guard.")})
+        pid = keeper_project_id("foreign-round-1")
+        c.call("open_project", pid, {})
+        approve(self.kp.state, CID2, 1)
+        c.call("campaign_round_open", CID2, {"project_id": pid})
+        got = c.call("intake", pid, intake_args(raw))
+        base = {**BASE, "files": self.start_files}
+        reg = c.call("register", pid, {"registration": Rounds.registration(got["sealed_id"], base)})["hash"]
+        d = self.tmp / "models" / "foreign"
+        d.mkdir(parents=True)
+        (d / "table.json").write_bytes(b"foreign")
+        cand = {**model(pack.fit(got["train_rows"], 0.0), "foreign"),
+                "files": [{"path": str(d / "table.json"), "sha256": sha256_bytes(b"foreign")}]}
+        a = c.call("evaluate", pid, {"registration_hash": reg, "baseline": arm(base), "candidate": arm(cand)})
+        self.assertIs(c.call("gate", pid, {"attempt_id": a["attempt_id"]})["ledger"]["record"]["passed"], True)
+        return c.call("report", pid, {})["report"]
+
     def test_verify_project_accepts_enrolled_shape(self) -> None:
-        # Known gap outside K6 (reported): `intake_seal`'s check counts training plus sealed rows against the file's
-        # distinct rows, but a campaign's target file also seals C, which a round project never sees. The check is
-        # relaxed for that one field here only, so the rest of the round's stages run as they will.
-        real = trust_stages.IntakeSeal.check
-        patch = mock.patch.object(trust_stages.IntakeSeal, "check", lambda stage, ctx, outputs: [
-            p for p in real(stage, ctx, outputs) if p.field != "power.n_unique"])
-        patch.start()
-        self.addCleanup(patch.stop)
         self.open_campaign()
         proj = self.make("round1")
         pid = driver_project_id(proj)
         approve(self.kp.state, CID, 1)
         self.kp.client.call("campaign_round_open", CID, {"project_id": pid})
         self.run_all(proj, confirm=False)
+        power = self.stage_doc(proj, "stages/intake_seal/power.json")
+        train = self.stage_doc(proj, "stages/intake_seal/train_part.json")
+        sealed = self.stage_doc(proj, "stages/intake_seal/sealed_summary.json")
+        self.assertEqual(train["n"] + sealed["n"] + power["n_held_out"], power["n_unique"])    # C is held out
         gate = self.stage_doc(proj, "stages/gate/gate_result.json")
         self.assertEqual(set(gate), {"schema", "schema_version", "attempt_id", "round", "registration_hash",
                                      "post_hoc", "envelope_sha256"})
@@ -324,6 +363,13 @@ class RoundProjectTest(KeeperProject, unittest.TestCase):
         self.assertEqual(out["report_guarantees"], [])
         fp = signing.fingerprint(self.public())
         self.assertEqual(verify_project(proj.root, keeper=None, fingerprint=fp)["anchor"], "fingerprint")
+        # the command line shows the one bit: `project report` exits 0 for an accepted round, `project status` says so
+        code, doc = cli_json("project", "report", str(proj.root))
+        self.assertEqual((code, doc["data"]["report"]["accepted"]), (0, True))
+        code, doc = cli_json("project", "status", str(proj.root))
+        self.assertEqual((doc["data"]["gate"], doc["data"]["round_accepted"]), (None, True))
+        code, doc = cli_json("verify", str(proj.root), "--fingerprint", fp)
+        self.assertEqual((code, doc["warnings"]), (0, [OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT]))
         # an edited round result, and a report.json where a round result belongs, are refused
         path = proj.root / "stages/report/report.json"
         original = path.read_bytes()
@@ -341,6 +387,32 @@ class RoundProjectTest(KeeperProject, unittest.TestCase):
         gate_path.write_bytes(gate_original)
         verify_project(proj.root, keeper=None, fingerprint=fp)               # restored
 
+    def test_foreign_round_result_refused_offline(self) -> None:
+        foreign = self.foreign_round_result()                 # another campaign's round 1, signed before ours
+        time.sleep(1.1)                                       # utc has one-second resolution
+        self.open_campaign()
+        proj = self.make("round1")
+        approve(self.kp.state, CID, 1)
+        self.kp.client.call("campaign_round_open", CID, {"project_id": driver_project_id(proj)})
+        self.run_all(proj, confirm=False)
+        report = self.stage_doc(proj, "stages/report/report.json")
+        body = {k: v for k, v in report.items() if k not in ("schema", "schema_version", "envelope_sha256")}
+        mine = {k: v for k, v in body.items() if k != "utc"}
+        self.assertEqual({k: v for k, v in foreign["record"].items() if k != "utc"}, mine)   # only utc differs
+        fp = signing.fingerprint(self.public())
+        verify_project(proj.root, keeper=None, fingerprint=fp)
+        # the foreign envelope copied in: the receipts and report.json name it
+        with (proj.root / RECEIPTS).open("ab") as f:
+            f.write(canonical_json(foreign) + b"\n")
+        (proj.root / "stages/report/report.json").write_bytes(canonical_json({
+            **report, **foreign["record"], "envelope_sha256": signing.envelope_sha256(foreign)}))
+        for anchor, why in (({"keeper": None, "fingerprint": fp}, "older than the settle"),
+                            ({"keeper": self.kp.socket, "fingerprint": None}, "did not sign the receipt")):
+            with self.assertRaises(Refused) as cm:
+                verify_project(proj.root, **anchor)
+            self.assertEqual(cm.exception.problems[0].rule, "AN-14")
+            self.assertIn(why, cm.exception.problems[0].message)
+
     def test_verify_project_unchanged_for_normal_project(self) -> None:
         proj = self.make("plain")
         self.run_all(proj)
@@ -349,6 +421,7 @@ class RoundProjectTest(KeeperProject, unittest.TestCase):
         report = self.stage_doc(proj, "stages/report/report.json")
         self.assertEqual((report["schema"], report["status"]), (trust_stages.SCHEMA_REPORT, "PASS"))
         self.assertTrue((proj.root / "stages/report/report.md").exists())
+        self.assertNotIn("n_held_out", self.stage_doc(proj, "stages/intake_seal/power.json"))
         kinds = [r["kind"] for r in self.receipts(proj)]
         self.assertIn("gate_summary", kinds)
         self.assertIn("report", kinds)

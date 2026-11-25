@@ -61,7 +61,9 @@ the set. For a project enrolled in a campaign round (design section 5.2 change 2
 summary (no status, so FAIL and INCONCLUSIVE look the same): `gate` returns the ledger settle and the round number,
 an evaluation that fails after the grant returns no summary, and `report` signs a `round_result`
 (`ROUND_RESULT_KEYS`), stores it as `round_result.json`, appends it to the project's and the campaign's records and
-leaves the set open. An attempt still open at a restart is gated normally when its per-item records were stored, else it settles
+leaves the set open. The round's `round_open` envelope (it names the project) is also appended to the project's
+records at enrolment, so the project holds its round signed for it. An attempt still open at a restart is gated
+normally when its per-item records were stored, else it settles
 as not passed (MISSING); either happens on the next `evaluate`, `gate` or `report` on the set.
 At start, envelopes an attempt file, report or round result holds but `records.jsonl` lacks (a crash between the two
 writes) are appended again (an enrolled project's gate summary never is); only a stored report closes a set.
@@ -445,7 +447,7 @@ class KeeperState:
                     raise _damaged(f"{self._project_rel(project_id)}/project.json")
                 self._intake_guard(doc, rec)
                 self._check_set(rec["sealed_id"])
-                return self._result(rec, doc["reused"])
+                return self._intake_result(rec, doc["reused"])
             rec = self._intake_record(data_sha256)
             self._intake_guard(doc, rec)
             if rec is not None:
@@ -459,7 +461,16 @@ class KeeperState:
             doc.update(data_sha256=data_sha256, sealed_id=rec["sealed_id"], reused=reused)
             self._save_project(doc)
             self._check_set(rec["sealed_id"])
-            return self._result(rec, reused)
+            return self._intake_result(rec, reused)
+
+    def _intake_result(self, rec: dict, reused: bool) -> dict:
+        """A project's intake result. For a campaign's target data (only an enrolled round project takes them in) the
+        power record also counts the rows sealed in the closing set C as `n_held_out` (a count only), so training
+        plus sealed plus held-out rows add up to the file's distinct rows; for any other data it is `_result`'s."""
+        out = self._result(rec, reused)
+        if rec.get("closing_sealed_id") is not None:
+            out["power"]["n_held_out"] = rec["closing_summary"]["n"]
+        return out
 
     def _campaign_of(self, rec: dict | None) -> str | None:
         """The campaign whose target or regression data the intake record holds, else None. A target record names
@@ -1020,7 +1031,7 @@ class KeeperState:
             for r in rounds:
                 if r["project_id"] == project_id and r["state"] == "planned":       # the same open again
                     self.campaigns.append_record(campaign_id, r["open_envelope"])   # lost by a stop, if so
-                    self._enrol(project_id, campaign_id, r["n"])
+                    self._enrol(project_id, campaign_id, r["n"], r["open_envelope"])
                     return {"round": r["n"], "start_files": r["start_files"], "round_open": r["open_envelope"]}
             if doc["confirmation"] is None or doc["status"] != "open":
                 raise _problem("AN-26", "campaign", "the campaign is not confirmed and open",
@@ -1066,14 +1077,27 @@ class KeeperState:
                 "accepted": None, "attempt_id": None, "baseline_files": None, "candidate_files": None,
                 "open_envelope": env})                                             # the commit point
             self.campaigns.append_record(campaign_id, env)
-            self._enrol(project_id, campaign_id, n)
+            self._enrol(project_id, campaign_id, n, env)
             return {"round": n, "start_files": doc["chain_head"], "round_open": env}
 
-    def _enrol(self, project_id: str, campaign_id: str, n: int) -> None:
+    def _enrol(self, project_id: str, campaign_id: str, n: int, open_envelope: dict) -> None:
+        """Enrol the project, then append the round's `round_open` envelope (it names the project) to the project's
+        records: `verify` binds the project's round result to that round offline."""
         doc = self._project(project_id)
         enrolment = {"campaign_id": campaign_id, "round": n}
         if doc.get("enrolment") != enrolment:
             self._save_project({**doc, "enrolment": enrolment})
+        self._append_copy(project_id, open_envelope)
+
+    def _append_copy(self, project_id: str, env: dict) -> None:
+        """Append an envelope that also lives in a campaign's records to the project's records unless the project's
+        own records hold it (`_append_record` dedupes on the keeper-wide index)."""
+        digest = signing.envelope_sha256(env)
+        rel = f"{self._project_rel(project_id)}/records.jsonl"
+        if digest not in self._signed or \
+                digest not in {signing.envelope_sha256(e) for e in self._read_records(rel)}:
+            self._append(rel, env)
+            self._signed.add(digest)
 
     def campaign_round_abandon(self, campaign_id: str, n: int) -> dict:
         """Abandon round n before it is submitted (no sealed attempt was granted): it spends no alpha and does not
@@ -1466,7 +1490,7 @@ class KeeperState:
         for path in sorted(projects.iterdir()) if projects.is_dir() else []:
             stored = self._read_json(f"projects/{path.name}/round_result.json", SCHEMA_STORED_ROUND_RESULT)
             if stored is not None:
-                self._append_record(stored["project_id"], stored["envelope"])
+                self._append_copy(stored["project_id"], stored["envelope"])
                 self.campaigns.append_record(stored["campaign_id"], stored["envelope"])
 
     def _read_arm(self, rel: str) -> list | None:
@@ -1969,7 +1993,7 @@ class KeeperState:
         stored = self._read_json(self._round_result_rel(pid), SCHEMA_STORED_ROUND_RESULT)
         if stored is not None:
             signing.verify(stored["envelope"], self.key.public_key(), kind="round_result")
-            self._append_record(pid, stored["envelope"])
+            self._append_copy(pid, stored["envelope"])
             self.campaigns.append_record(cid, stored["envelope"])
             return stored["envelope"]
         sealed_id = doc["sealed_id"]
@@ -1995,7 +2019,7 @@ class KeeperState:
         self._write_json(self._round_result_rel(project_id), {
             "schema": SCHEMA_STORED_ROUND_RESULT, "schema_version": STATE_SCHEMA_VERSION, "project_id": project_id,
             "campaign_id": campaign_id, "round": n, "envelope": env})
-        self._append_record(project_id, env)
+        self._append_copy(project_id, env)
         self.campaigns.append_record(campaign_id, env)
         return env
 

@@ -222,7 +222,11 @@ class IntakeSeal:
             bad("train_part.n", "the training row count does not match its rows")
         if sealed.get("n") != power.get("n_sealed"):
             bad("sealed_summary.n", "the sealed size differs between the summary and the power record")
-        if train.get("n", 0) + sealed.get("n", 0) != power.get("n_unique"):
+        held_out = power.get("n_held_out", 0)        # a campaign round project: the rows sealed in the closing set C
+        if not (isinstance(held_out, int) and not isinstance(held_out, bool) and held_out >= 0):
+            bad("power.n_held_out", "the held-out row count is not a whole number >= 0")
+            held_out = 0
+        if train.get("n", 0) + sealed.get("n", 0) + held_out != power.get("n_unique"):
             bad("power.n_unique", "training plus sealed rows do not add up to the distinct examples")
         h = sealed.get("manifest_sha256")
         if not (isinstance(h, str) and len(h) == 71 and h.startswith("sha256:")):

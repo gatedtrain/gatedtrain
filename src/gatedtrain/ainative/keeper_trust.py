@@ -438,7 +438,8 @@ class KeeperTrust:
     def report(self) -> dict:
         """The keeper's signed report record (`schema_version` 2); the receipts are synced before it is returned, so
         the project holds every envelope the report rests on. For a project enrolled in a campaign round the keeper
-        signs a `round_result` instead (design section 5.2 change 2), whose record is returned the same way. When the project's backend recorded at least one job,
+        signs a `round_result` instead (design section 5.2 change 2), whose record is returned the same way. When
+        the project's backend recorded at least one job,
         the request carries its job totals (`backend_compute`), which the report states as the driver's (AN-10); a
         project without jobs sends none, so a keeper that does not know `compute` still reports it. Job records that
         cannot be read never block the report: no totals are sent and a warning goes to stderr."""
