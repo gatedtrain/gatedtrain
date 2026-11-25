@@ -45,6 +45,9 @@ band (`fingerprint`), or none (the directory's own key copy: consistency only). 
     driver-reported ones (cooperative, not checked).
 
 Failure is refused (AN-14; AN-15 for a ledger that does not replay; AN-26 for a campaign that is not closed yet).
+Returning without a refusal does not mean verified: a caller decides with `campaign_exit_ok(out)` (no anchor, a
+keeper that is no anchor, a report guarantee warning or a round project not found all leave it false) and shows
+`campaign_warnings(out)`, as the CLI does.
 Offline (fingerprint or none) the same checks run, but a record removed from the directory (a round result, say) is
 not detected, and a round result can only be bound by its round, numbers and time (`CAMPAIGN_OFFLINE_LIMIT`).
 """
@@ -52,6 +55,7 @@ not detected, and a round result can only be bound by its round, numbers and tim
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -70,7 +74,8 @@ from .keeper.texts import REGRESSION_WAIVED
 from .keeper_trust import KEEPER_BINDING, _hello_key, load_binding
 from .project import Project, _refuse_links
 from .trust_stages import ROUND_RESULT_KEYS, SCHEMA_ROUND_RESULT
-from .verify import (CONSISTENCY_ONLY, ROOT_DOCKER_KEEPER, SAME_USER_KEEPER, report_warnings, verify_project)
+from .verify import (CONSISTENCY_ONLY, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, ROOT_DOCKER_KEEPER, SAME_USER_KEEPER,
+                     report_warnings, verify_project)
 
 CAMPAIGN_OFFLINE_LIMIT = ("offline campaign verify cannot detect a record deleted from the campaign directory, and "
                           "binds a round result to its round by its round number, alpha numbers and time only; verify "
@@ -262,20 +267,27 @@ def _ledger(name: str, lg: Any, sealed_id: str, public: Any) -> list[dict]:
     return out
 
 
-def _numbers(row: dict, att: dict, where: str) -> None:
+def _numbers(row: dict, att: dict, where: str, *, passed: bool = True) -> None:
+    """The report row's numbers are the attempt's settle's; `passed`: the row also states the passed bit (closing
+    rows; a round row states its state instead)."""
     s = att["settle"]
-    if (row.get("attempt_id"), row.get("alpha"), row.get("alpha_spent"), row.get("alpha_earned"),
-            row.get("wealth_after"), row.get("passed", s["passed"])) != \
+    if (passed and "passed" not in row) or \
+            (row.get("attempt_id"), row.get("alpha"), row.get("alpha_spent"), row.get("alpha_earned"),
+             row.get("wealth_after"), row.get("passed", s["passed"])) != \
             (att["attempt_id"], s["alpha"], s["cost"], s["earned"], s["wealth_after"], s["passed"]):
         raise _bad(where, "the report's numbers are not those of the attempt's signed settle")
 
 
-def _campaign_attempts(name: str, atts: list[dict], cid: str) -> None:
+def _campaign_attempts(name: str, atts: list[dict], cid: str, max_rounds: int) -> None:
     owner = {"kind": "campaign", "id": cid}
     for a in atts:
         if a["owner"] != owner or a["project_id"] is not None or a["purpose"] not in ("round", "closing") or \
                 (a["purpose"] == "closing") != (a["round"] is None):
             raise _bad(f"ledgers.{name}", f"attempt {a['j']} is not a test this campaign made (owner, purpose, round)")
+    rounds_n = [a for a in atts if a["purpose"] == "round"]
+    if len(rounds_n) > max_rounds or len(atts) - len(rounds_n) > 1 or len(atts) > max_rounds + 1:
+        raise _bad(f"ledgers.{name}", f"the set was tested more often than the caps allow ({max_rounds} round tests "
+                   "and one closing test)")
     closing = [a for a in atts if a["purpose"] == "closing"]
     if closing and atts[-1] is not closing[0]:
         raise _bad(f"ledgers.{name}", f"the set was tested after its closing test (attempt {closing[0]['j'] + 1})")
@@ -316,15 +328,18 @@ def _check_registration(regs: dict[str, dict], att: dict, where: str, *, clause_
 def _project_dirs(root: Path) -> dict[str, Path]:
     """`{project_id: directory}` of the bound projects under the campaign root and in `projects.json` (hints: each
     is taken only by its own binding's project id)."""
-    candidates = [Path(p) for p in read_projects(root).values()]
-    candidates += sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink())
+    candidates = [p if p.is_absolute() else root / p for p in (Path(x) for x in read_projects(root).values())]
+    try:
+        candidates += sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink())
+    except OSError:
+        pass
     out: dict[str, Path] = {}
     for path in candidates:
-        if not (path / KEEPER_BINDING).is_file():
-            continue
-        try:
+        try:                     # a hint is never trusted: a link, an unreadable or broken directory is not found
+            if os.path.realpath(path) != os.path.abspath(path) or not (path / KEEPER_BINDING).is_file():
+                continue
             binding = load_binding(Project.load(path))
-        except Refused:
+        except (Refused, OSError, ValueError, UnicodeError):
             continue
         if binding is not None:
             out.setdefault(binding.project_id, path)
@@ -397,15 +412,11 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
         if a["owner"] is not None or a["purpose"] is not None or a["round"] is not None or \
                 not isinstance(a["project_id"], str):
             raise _bad("ledgers.s", f"attempt {a['j']} on the round set is not a round project's")
-    _campaign_attempts("c", c_atts, cid)
     if any(a["purpose"] != "closing" for a in c_atts) or len(c_atts) > 1:
         raise _bad("ledgers.c", "the closing set was tested by a round or more than once")
+    _campaign_attempts("c", c_atts, cid, max_rounds)
     for name, atts in r_atts.items():
-        _campaign_attempts(f"regression.{name}", atts, cid)
-        rounds_n = [a for a in atts if a["purpose"] == "round"]
-        if len(rounds_n) > max_rounds or len(atts) - len(rounds_n) > 1 or len(atts) > max_rounds + 1:
-            raise _bad(f"ledgers.regression.{name}", f"the set was tested more often than the caps allow "
-                       f"({max_rounds} round tests and one closing test)")
+        _campaign_attempts(f"regression.{name}", atts, cid, max_rounds)
     regs = _registrations(rep, public, cid)
     checked += len(regs)
 
@@ -440,7 +451,7 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
         if att is None and r.get("state") != "abandoned":
             raise _bad(f"{REPORT}.rounds[{n - 1}]", f"round {n} was not abandoned but holds no attempt")
         if att is not None:
-            _numbers(r, att, f"{REPORT}.rounds[{n - 1}]")
+            _numbers(r, att, f"{REPORT}.rounds[{n - 1}]", passed=False)
             if (r["state"] == "passed") is not att["settle"]["passed"] or \
                     r.get("candidate_files") != att["candidate_files"]:
                 raise _bad(f"{REPORT}.rounds[{n - 1}]", f"round {n}'s state or candidate is not its attempt's")
@@ -506,7 +517,7 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
     c_row = closing.get("c")
     final = rep.get("final")
     if not any_accepted:
-        if c_atts or final is not None or c_row is not None or \
+        if c_atts or final is not None or c_row is not None or _list(closing.get("regression")) or \
                 any(a["purpose"] == "closing" for atts in r_atts.values() for a in atts):
             raise _bad("ledgers.c", "no round was accepted, yet a closing test ran")
     else:
@@ -640,6 +651,8 @@ def campaign_warnings(out: dict) -> list[str]:
         warnings.append(ROOT_DOCKER_KEEPER)
     elif out["anchor"] == "fingerprint":
         warnings.append(CAMPAIGN_OFFLINE_LIMIT)
+    if out["projects_verified"] and out["anchor"] != "keeper":    # the round projects' own offline limits
+        warnings += [OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT]
     warnings += report_warnings(out)
     if out["projects_not_found"]:
         warnings.append(f"{ROUND_PROJECT_NOT_FOUND}: round(s) {', '.join(map(str, out['projects_not_found']))}")

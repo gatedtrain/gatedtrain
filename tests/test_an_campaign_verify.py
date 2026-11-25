@@ -41,18 +41,20 @@ from test_an_campaign_round_result import STAGES, _FilesBase, _FilesTrain, injec
 from test_an_keeper_attempts import arm
 from test_an_keeper_trust import KeeperProject
 from gatedtrain import cli
+from gatedtrain.ainative import alpha_investing as ai
 from gatedtrain.ainative import signing
-from gatedtrain.ainative.campaign_client import (BINDING_SCHEMA, CampaignTrust, approval_sentence,
+from gatedtrain.ainative.campaign_client import (BINDING_SCHEMA, PROJECTS_SCHEMA, CampaignTrust, approval_sentence,
                                                  confirmation_sentence)
 from gatedtrain.ainative.keeper import rootful, server, texts
 from gatedtrain.ainative.keeper.protocol import KeeperClient
-from gatedtrain.ainative.keeper.state import KeeperState
+from gatedtrain.ainative.keeper.state import KEY_FILE, KeeperState
 from gatedtrain.ainative.keeper_trust import project_id as driver_project_id
-from gatedtrain.ainative.verify import CONSISTENCY_ONLY, SAME_USER_KEEPER, SAME_USER_REPORT
+from gatedtrain.ainative.verify import (CONSISTENCY_ONLY, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, SAME_USER_KEEPER,
+                                       SAME_USER_REPORT, verify_project)
 from gatedtrain.ainative.verify_campaign import (CAMPAIGN_OFFLINE_LIMIT, ROUND_PROJECT_NOT_FOUND, campaign_exit_ok,
                                                  campaign_warnings, verify_campaign)
 from gatedtrain.canonical import canonical_json, sha256_bytes
-from gatedtrain.errors import Refused
+from gatedtrain.errors import Problem, Refused
 from _support import FIXTURES
 
 TOY = (FIXTURES / "ainative" / "toy.jsonl").read_bytes()
@@ -110,13 +112,18 @@ class InProcessVerifyTest(Close, unittest.TestCase):
 
     # ---- the campaign and its directory ------------------------------------------------------------------------
 
-    def run_campaign(self, *, late_round_test: bool = False) -> dict:
+    def run_campaign(self, *, late_round_test: bool = False, accept: bool = True) -> dict:
         """Round 1 not passed, round 2 accepted (both regression sets hold), closed. `late_round_test`: the close
-        runs one more round test on the first regression set after its closing test (a keeper bug)."""
+        runs one more round test on the first regression set after its closing test (a keeper bug). `accept`
+        False: closed after round 1, no round accepted (no closing test)."""
         self.campaign()
         self.loser = self.candidate(s_tokens=())
         self.assertIs(self.submit(1, self.model0, self.loser)[1], False)
         self.st.campaign_account_gpu(CID, 1, 120)                    # the driver's own GPU seconds of round 1
+        if not accept:
+            env = self.close()
+            self.root = self.write_root(env)
+            return env
         cand = self.accepted_round(2)
         self.cand = cand
         real = KeeperState._build_campaign_report
@@ -170,6 +177,46 @@ class InProcessVerifyTest(Close, unittest.TestCase):
 
     def resign(self, env: dict, **changes) -> dict:
         return signing.sign(self.st.key, env["kind"], {**env["record"], **changes})
+
+    def resign_records(self, pick, **changes) -> None:
+        """Re-sign the records `pick(env)` selects with `changes`, in records.jsonl."""
+        write_lines(self.root / "records.jsonl", [self.resign(e, **changes) if pick(e) else e
+                                                  for e in lines_of(self.root / "records.jsonl")])
+
+    def relink(self, lg: dict) -> None:
+        """Re-sign a ledger's attempts in list order so that it replays: each attempt numbered, granted the bid of
+        the replayed wealth and settled with its own passed bit (a keeper-signed ledger with attempts added)."""
+        settles: list[dict] = []
+        for i, a in enumerate(lg["attempts"], 1):
+            envs = a["envelopes"]
+            wealth = ai.replay(settles)
+            alpha = ai.bid(wealth)
+            row = ai.settle(wealth, alpha, envs["settle"]["record"]["passed"])
+            ident = {"attempt_id": a["attempt_id"], "j": i}
+            a["j"] = i
+            a["envelopes"] = {
+                "claim": self.resign(envs["claim"], **ident, alpha=alpha),
+                "grant": self.resign(envs["grant"], **ident, alpha=alpha, wealth_before=wealth),
+                "summary": self.resign(envs["summary"], **ident, alpha=alpha, alpha_spent=row["cost"],
+                                       alpha_earned=row["earned"], wealth_after=row["wealth_after"]),
+                "settle": self.resign(envs["settle"], **ident, **row)}
+            settles.append(a["envelopes"]["settle"]["record"])
+
+    def dup(self, att: dict, tag: str, **ident) -> dict:
+        """A copy of an exported attempt under a new attempt id with `ident` changed in every envelope."""
+        out = copy.deepcopy(att)
+        out["attempt_id"] = f"{att['attempt_id']}{tag}"
+        out["envelopes"] = {k: self.resign(e, attempt_id=out["attempt_id"], **ident)
+                            for k, e in att["envelopes"].items()}
+        return out
+
+    def refused_after(self, edit, *words: str, rule: str = "AN-14") -> Problem:
+        self.forge_report(edit)
+        p = self.refused()
+        self.assertEqual(p.rule, rule, p)
+        for w in words:
+            self.assertIn(w, f"{p.field} {p.message}", p)
+        return p
 
     # ---- tests ---------------------------------------------------------------------------------------------------
 
@@ -316,6 +363,170 @@ class InProcessVerifyTest(Close, unittest.TestCase):
             p = self.refused(verify_campaign, self.root, keeper=sock, fingerprint=None)
         self.assertIn("did not sign", p.message)
 
+    # ---- fix round 1: one forged record per check ---------------------------------------------------------------
+
+    def caps(self, max_rounds: int, max_fails: int) -> None:
+        caps = {"max_rounds": max_rounds, "max_consecutive_fails": max_fails}
+        self.resign_records(lambda e: e["kind"] in ("campaign_open", "campaign_confirmation"), caps=caps)
+
+        def edit(rec):
+            rec["caps"] = caps
+        self.forge_report(edit)
+
+    def test_round_opened_past_max_rounds_refused(self) -> None:
+        self.run_campaign()
+        self.caps(1, 1)
+        p = self.refused()
+        self.assertIn("round 2 was opened past the caps", p.message)
+
+    def test_round_opened_past_consecutive_fails_refused(self) -> None:
+        self.run_campaign()
+        self.caps(3, 1)
+        self.assertIn("round 2 was opened past the caps", self.refused().message)
+
+    def test_resigned_headline_refused(self) -> None:
+        self.run_campaign()
+        self.refused_after(lambda rec: rec.update(headline="regression_not_held"), "headline", "PASS")
+
+    def test_closing_set_tested_twice_or_by_a_round_refused(self) -> None:
+        self.run_campaign()
+
+        def twice(rec):
+            lg = rec["ledgers"]["c"]
+            lg["attempts"].append(self.dup(lg["attempts"][0], "x"))
+            self.relink(lg)
+        self.refused_after(twice, "ledgers.c", "more than once")
+        self.tearDown_root()
+        self.run_campaign()
+
+        def by_round(rec):
+            att = rec["ledgers"]["c"]["attempts"][0]
+            att["envelopes"] = {k: self.resign(e, purpose="round", round=2) for k, e in att["envelopes"].items()}
+        self.refused_after(by_round, "ledgers.c", "by a round")
+
+    def tearDown_root(self) -> None:
+        """A fresh campaign in a fresh state for the next case of one test."""
+        self.st.close()
+        self.setUp_campaign()
+        self.st.keeper_uid = os.getuid() + 1
+
+    def test_regression_set_over_its_caps_refused(self) -> None:
+        self.run_campaign()
+
+        def edit(rec):
+            lg = rec["ledgers"]["regression"][0]
+            first = lg["attempts"][0]
+            lg["attempts"][1:1] = [self.dup(first, f"x{i}", round=2) for i in range(3)]   # 4 round tests, cap 3
+            self.relink(lg)
+        self.refused_after(edit, "ledgers.regression.math", "more often than the caps")
+
+    def test_regression_test_for_a_round_never_opened_refused(self) -> None:
+        self.run_campaign()
+
+        def edit(rec):
+            lg = rec["ledgers"]["regression"][1]
+            lg["attempts"].insert(1, self.dup(lg["attempts"][0], "x", round=9))
+            self.relink(lg)
+        self.refused_after(edit, "ledgers.regression.code", "round 9", "did not open")
+
+    def test_closing_candidate_not_chain_head_refused(self) -> None:
+        self.run_campaign()
+        self.refused_after(lambda rec: rec["ledgers"]["c"]["attempts"][0].update(
+            candidate_files=files_of(self.loser)), "ledgers.c", "not the chain head")
+
+    def test_registration_mismatch_and_unused_registration_refused(self) -> None:
+        for change in ({"margin": 0.3}, {"metric": "f1"}, {"type": "non_inferiority"}):
+            if hasattr(self, "root"):
+                self.tearDown_root()
+            self.run_campaign()
+
+            def edit(rec, change=change):
+                c_att = rec["ledgers"]["c"]["attempts"][0]
+                old = c_att["envelopes"]["claim"]["record"]["registration_hash"]
+                env = next(e for e in rec["registrations"] if e["record"]["hash"] == old)
+                reg = copy.deepcopy(env["record"]["registration"])
+                reg["clause"].update(change)
+                digest = sha256_bytes(canonical_json(reg))
+                rec["registrations"] = [self.resign(e, registration=reg, hash=digest) if e is env else e
+                                        for e in rec["registrations"]]
+                c_att["envelopes"]["claim"] = self.resign(c_att["envelopes"]["claim"], registration_hash=digest)
+            self.refused_after(edit, "ledgers.c", "superiority registration")
+        self.tearDown_root()
+        self.run_campaign()
+
+        def unused(rec):
+            env = rec["registrations"][0]
+            reg = copy.deepcopy(env["record"]["registration"])
+            reg["clause"]["margin"] = 0.3
+            rec["registrations"].append(self.resign(env, registration=reg,
+                                                    hash=sha256_bytes(canonical_json(reg))))
+        self.refused_after(unused, "registrations", "not those of the campaign's tests")
+
+    def test_round_without_its_approval_refused(self) -> None:
+        self.run_campaign()
+        records = lines_of(self.root / "records.jsonl")
+        approvals = [e for e in records if e["kind"] == "round_open" and e["record"]["step"] == "approval"]
+        write_lines(self.root / "records.jsonl", [e for e in records if e is not approvals[0]])
+        self.assertIn("round 1 was not opened with the person's approval", self.refused().message)
+        write_lines(self.root / "records.jsonl", records)
+        other = signing.envelope_sha256(approvals[0])                 # round 2's open names round 1's approval
+        self.resign_records(lambda e: e["kind"] == "round_open" and e["record"]["step"] == "open" and
+                            e["record"]["round"] == 2, approval_sha256=other)
+        self.assertIn("round 2 was not opened with the person's approval", self.refused().message)
+
+    def test_round_set_attempt_of_no_round_refused(self) -> None:
+        self.run_campaign()
+
+        def edit(rec):
+            lg = rec["ledgers"]["s"]
+            lg["attempts"].append(self.dup(lg["attempts"][0], "x", project_id="sha256:" + "7" * 64))
+            self.relink(lg)
+        self.refused_after(edit, "ledgers.s", "belongs to no round")
+
+    def test_record_or_attempt_signed_after_the_report_refused(self) -> None:
+        self.run_campaign()
+        records = lines_of(self.root / "records.jsonl")
+        self.resign_records(lambda e: e["kind"] == "campaign_confirmation", utc="2999-01-01T00:00:00Z")
+        self.assertIn("signed after the campaign's report", self.refused().message)
+        write_lines(self.root / "records.jsonl", records)
+
+        def edit(rec):
+            att = rec["ledgers"]["regression"][0]["attempts"][-1]
+            att["envelopes"]["claim"] = self.resign(att["envelopes"]["claim"], utc="2999-01-01T00:00:00Z")
+        self.refused_after(edit, "signed after the campaign's report")
+
+    def test_round_set_attempt_after_the_closing_test_refused(self) -> None:
+        self.run_campaign()
+
+        def edit(rec):
+            att = rec["ledgers"]["c"]["attempts"][0]
+            att["envelopes"]["claim"] = self.resign(att["envelopes"]["claim"], utc="2000-01-01T00:00:00Z")
+        self.refused_after(edit, "ledgers.s", "came after the closing test")
+
+    def test_report_naming_another_key_refused(self) -> None:
+        self.run_campaign()
+        self.refused_after(lambda rec: rec["keeper"].update(fingerprint="sha256:" + "0" * 64),
+                           "keeper.fingerprint", "another key")
+
+    def test_gpu_hours_that_do_not_add_up_refused(self) -> None:
+        self.run_campaign()
+        self.refused_after(lambda rec: rec["gpu"].update(keeper_gpu_hours=rec["gpu"]["keeper_gpu_hours"] + 1.0),
+                           "gpu", "do not add up")
+        self.tearDown_root()
+        self.run_campaign()
+        self.refused_after(lambda rec: rec["gpu"]["driver_reported"].update(label="keeper"), "gpu")
+
+    def test_closing_row_without_passed_refused(self) -> None:
+        self.run_campaign()
+        self.refused_after(lambda rec: rec["closing"]["c"].pop("passed"), "closing.c")
+
+    def test_closing_rows_without_an_accepted_round_refused(self) -> None:
+        rec = signing.verify(self.run_campaign(accept=False), self.st.key.public_key(), kind="campaign_report")
+        self.assertEqual((rec["headline"], rec["closing"]["regression"]), ("no_gain_found", []))
+        self.offline()
+        self.refused_after(lambda rec: rec["closing"].update(regression=[{"name": "math", "tested": False}]),
+                           "ledgers.c", "no round was accepted")
+
     def test_not_closed_campaign_refused(self) -> None:
         self.run_campaign()
         os.unlink(self.root / "report.json")
@@ -359,6 +570,7 @@ class RoundProjectsVerifyTest(KeeperProject, unittest.TestCase):
             self.go(proj, ref)
         self.proj = proj
         final, base = self.read(proj, "train", "model"), self.read(proj, "choose_task_and_base", "base")
+        time.sleep(1.1)                       # the report is signed in a later second than the round result
         report = trust.close(arm(final), arm(base))
         self.assertEqual(report["record"]["headline"], "PASS")
         return root
@@ -376,13 +588,52 @@ class RoundProjectsVerifyTest(KeeperProject, unittest.TestCase):
         self.assertEqual(out["regression_guard"], "waived")
         code, doc = cli_json("campaign", "verify", str(root), "--fingerprint", self.fp())
         self.assertEqual((code, doc["problems"]), (1, []), doc)          # the same-user test keeper's report
-        self.assertEqual(doc["warnings"], [CAMPAIGN_OFFLINE_LIMIT, SAME_USER_REPORT, texts.REGRESSION_WAIVED])
+        self.assertEqual(doc["warnings"], [CAMPAIGN_OFFLINE_LIMIT, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT,
+                                           SAME_USER_REPORT, texts.REGRESSION_WAIVED])
         # the round project's round result must be the campaign's: an edited one is refused
         path = self.proj.root / "stages/report/report.json"
         path.write_bytes(canonical_json({**json.loads(path.read_bytes()), "accepted": False}))
         code, doc = cli_json("campaign", "verify", str(root), "--fingerprint", self.fp())
         self.assertEqual(code, 3)
         self.assertEqual(doc["problems"][0]["rule"], "AN-14")
+
+    def test_project_round_result_must_be_the_campaigns_latest(self) -> None:
+        """K11's own cross-check: the project holds its round result, which `verify_project` accepts, but the
+        campaign's records hold a later keeper-signed round result of the same round (same numbers)."""
+        root = self.run_campaign()
+        key = signing.load_private_key(self.kp.state / KEY_FILE)
+        records = lines_of(root / "records.jsonl")
+        mine = [e for e in records if e["kind"] == "round_result"][-1]
+        rep = json.loads((root / "report.json").read_bytes())["record"]
+        self.assertGreater(rep["utc"], mine["record"]["utc"])
+        later = signing.sign(key, "round_result", {**mine["record"], "utc": rep["utc"]})
+        write_lines(root / "records.jsonl", records + [later])
+        verify_project(self.proj.root, keeper=None, fingerprint=self.fp())     # the project alone is consistent
+        with self.assertRaises(Refused) as cm:
+            verify_campaign(root, keeper=None, fingerprint=self.fp())
+        p = cm.exception.problems[0]
+        self.assertEqual((p.rule, p.field), ("AN-14", "round 1 project"))
+        self.assertIn("latest round result", p.message)
+
+    def test_project_hints_are_never_trusted(self) -> None:
+        root = self.run_campaign()
+        pid = driver_project_id(self.proj)
+        link = self.tmp / "link-to-round1"
+        link.symlink_to(self.proj.root)
+        locked = root / "locked"
+        locked.mkdir()
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o700)
+        for hint in (str(link), "../round1-missing", "relative/nowhere"):
+            (root / "projects.json").write_bytes(canonical_json({"schema": PROJECTS_SCHEMA, "schema_version": 1,
+                                                                 "projects": {pid: hint}}))
+            out = verify_campaign(root, keeper=None, fingerprint=self.fp())
+            self.assertEqual((out["projects_verified"], out["projects_not_found"]), ([], [1]), hint)
+            self.assertFalse(campaign_exit_ok(out))
+        (root / "projects.json").write_bytes(b"not json")
+        code, doc = cli_json("campaign", "verify", str(root), "--fingerprint", self.fp())
+        self.assertEqual((code, doc["problems"]), (1, []))
+        self.assertTrue(any(w.startswith(ROUND_PROJECT_NOT_FOUND) for w in doc["warnings"]))
 
     def test_same_user_keeper_is_consistency_only(self) -> None:
         root = self.run_campaign()
