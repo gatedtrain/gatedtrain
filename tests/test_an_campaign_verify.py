@@ -1,0 +1,414 @@
+"""`gatedtrain campaign verify`: a closed campaign's signed records checked against a trust anchor (design section 5.2
+(a)-(f); K11).
+
+`InProcessVerifyTest` runs a campaign with two regression sets in this process (`test_an_campaign_close.Close`):
+round 1 does not pass, round 2 is accepted, then the campaign closes. Its campaign directory is written from the
+keeper's own records (`campaign.json`, `keeper.pub`, `records.jsonl`, `report.json`), and `--keeper` asks the same
+`KeeperState` served on a socket in a thread (`serving`): as another uid than the owner's (an anchor) or as the
+owner's own (consistency only). The in-process round projects have no directory, so those rounds are reported as not
+found. Several tests forge a report with the keeper's own key (a keeper bug, or records mixed from elsewhere): the
+signature then holds and only the campaign checks can refuse it.
+
+`RoundProjectsVerifyTest` runs a waived campaign through `CampaignTrust` and the stage machine against a keeper
+process (`test_an_campaign_round_result`'s file pack), so its round project exists and passes `verify_project`, and
+`gatedtrain campaign verify` finds nothing wrong; its keeper process runs as the test user, so the report states the
+same-user guarantee and the exit is 1 with that warning, as `gatedtrain verify` gives for such a report.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import io
+import json
+import os
+import shutil
+import stat
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from _keeper import skip_unless_linux, write_host_tree
+
+from test_an_campaign_close import Close
+from test_an_campaign_enrol import ROUND_MARGIN, files_of
+from test_an_campaign_ops import CID
+from test_an_campaign_round_result import STAGES, _FilesBase, _FilesTrain, inject_file_pack
+from test_an_keeper_attempts import arm
+from test_an_keeper_trust import KeeperProject
+from gatedtrain import cli
+from gatedtrain.ainative import signing
+from gatedtrain.ainative.campaign_client import (BINDING_SCHEMA, CampaignTrust, approval_sentence,
+                                                 confirmation_sentence)
+from gatedtrain.ainative.keeper import rootful, server, texts
+from gatedtrain.ainative.keeper.protocol import KeeperClient
+from gatedtrain.ainative.keeper.state import KeeperState
+from gatedtrain.ainative.keeper_trust import project_id as driver_project_id
+from gatedtrain.ainative.verify import CONSISTENCY_ONLY, SAME_USER_KEEPER, SAME_USER_REPORT
+from gatedtrain.ainative.verify_campaign import (CAMPAIGN_OFFLINE_LIMIT, ROUND_PROJECT_NOT_FOUND, campaign_exit_ok,
+                                                 campaign_warnings, verify_campaign)
+from gatedtrain.canonical import canonical_json, sha256_bytes
+from gatedtrain.errors import Refused
+from _support import FIXTURES
+
+TOY = (FIXTURES / "ainative" / "toy.jsonl").read_bytes()
+
+
+def cli_json(*argv: str) -> tuple[int, dict]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cli.main(["--json", *argv])
+    assert err.getvalue() == "", err.getvalue()
+    return code, json.loads(out.getvalue())
+
+
+def lines_of(path: Path) -> list[dict]:
+    return [json.loads(x) for x in path.read_bytes().decode("utf-8").splitlines() if x]
+
+
+def write_lines(path: Path, envs: list[dict]) -> None:
+    path.write_bytes(b"".join(canonical_json(e) + b"\n" for e in envs))
+
+
+@contextlib.contextmanager
+def serving(st: KeeperState, *, same_user: bool):
+    """`st` behind a keeper socket in a thread. `same_user` False: the keeper states another owner uid than its own
+    (the test process is the keeper's uid, so its requests are still allowed)."""
+    tmp = Path(tempfile.mkdtemp(prefix="gk-v-"))
+    sock = tmp / "keeper.sock"
+    owner = os.getuid() if same_user else os.getuid() + 1
+    view = rootful.HostView(root=write_host_tree(tmp / "host", owner_uid=owner), root_uid=os.getuid())
+    keeper = server.Keeper(st.dir, owner, key=st.key, state=st, host_view=view)
+    stop = threading.Event()
+    thread = threading.Thread(target=server._serve_loop, args=(keeper, sock, stop), daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                KeeperClient(sock, timeout=2.0).call("hello", None, {})
+                break
+            except Refused:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+        yield sock
+    finally:
+        stop.set()
+        thread.join(10)
+        shutil.rmtree(tmp, True)
+
+
+class InProcessVerifyTest(Close, unittest.TestCase):
+    def setUp(self) -> None:
+        self.setUp_campaign()
+        self.st.keeper_uid = os.getuid() + 1          # the report states the separate-user guarantee (an anchor)
+
+    # ---- the campaign and its directory ------------------------------------------------------------------------
+
+    def run_campaign(self, *, late_round_test: bool = False) -> dict:
+        """Round 1 not passed, round 2 accepted (both regression sets hold), closed. `late_round_test`: the close
+        runs one more round test on the first regression set after its closing test (a keeper bug)."""
+        self.campaign()
+        self.loser = self.candidate(s_tokens=())
+        self.assertIs(self.submit(1, self.model0, self.loser)[1], False)
+        self.st.campaign_account_gpu(CID, 1, 120)                    # the driver's own GPU seconds of round 1
+        cand = self.accepted_round(2)
+        self.cand = cand
+        real = KeeperState._build_campaign_report
+        test = self
+
+        def late(state, cid, doc, head, plan, c_att, r_atts):
+            state._regression_test(cid, doc["regression"][0], purpose="round", n=2, baseline=arm(test.model0),
+                                   candidate=arm(cand), candidate_files=files_of(cand), source=plan["source"])
+            return real(state, cid, doc, head, plan, c_att, r_atts)
+        if late_round_test:
+            KeeperState._build_campaign_report = late
+        try:
+            env = self.close(cand)
+        finally:
+            KeeperState._build_campaign_report = real
+        self.root = self.write_root(env)
+        return env
+
+    def write_root(self, env: dict, socket: str = "/nonexistent/keeper.sock") -> Path:
+        root = self.tmp / "campaign"
+        root.mkdir(mode=0o700)
+        (root / "keeper.pub").write_bytes(signing.public_pem(self.st.key))
+        (root / "campaign.json").write_bytes(canonical_json({
+            "schema": BINDING_SCHEMA, "schema_version": 1, "socket": socket,
+            "fingerprint": signing.fingerprint(self.st.key), "campaign_id": CID}))
+        write_lines(root / "records.jsonl", self.st.campaigns.records(CID))
+        (root / "report.json").write_bytes(canonical_json(env))
+        return root
+
+    def fp(self) -> str:
+        return signing.fingerprint(self.st.key)
+
+    def offline(self) -> dict:
+        return verify_campaign(self.root, keeper=None, fingerprint=self.fp())
+
+    def refused(self, fn=None, *a, **kw):            # noqa: D401  (Campaign.refused with a default target)
+        fn = fn or self.offline
+        with self.assertRaises(Refused) as cm:
+            fn(*a, **kw)
+        return cm.exception.problems[0]
+
+    def forge_report(self, edit) -> None:
+        """Re-sign the report with the keeper's key after `edit(record)`, in report.json and in the records."""
+        old = json.loads((self.root / "report.json").read_bytes())
+        rec = copy.deepcopy(old["record"])
+        edit(rec)
+        new = signing.sign(self.st.key, "campaign_report", rec)
+        (self.root / "report.json").write_bytes(canonical_json(new))
+        write_lines(self.root / "records.jsonl",
+                    [new if e == old else e for e in lines_of(self.root / "records.jsonl")])
+
+    def resign(self, env: dict, **changes) -> dict:
+        return signing.sign(self.st.key, env["kind"], {**env["record"], **changes})
+
+    # ---- tests ---------------------------------------------------------------------------------------------------
+
+    def test_verify_accepts_clean_campaign(self) -> None:
+        self.run_campaign()
+        out = self.offline()
+        self.assertEqual((out["anchor"], out["fingerprint"], out["campaign_id"]), ("fingerprint", self.fp(), CID))
+        self.assertEqual((out["headline"], out["regression_guard"]), ("PASS", "checked"))
+        self.assertEqual(out["rounds"], 2)
+        self.assertEqual(out["projects_verified"], [])
+        self.assertEqual(out["projects_not_found"], [1, 2])          # in-process rounds have no project directory
+        self.assertGreater(out["checked"], 20)
+        gpu = out["gpu"]
+        self.assertEqual(gpu["keeper"]["label"], "keeper")
+        self.assertEqual(gpu["driver_reported"]["label"], "driver-reported")
+        self.assertEqual(out["report_guarantees"], [texts.KEEPER_GUARANTEE])
+        warnings = campaign_warnings(out)
+        self.assertEqual(warnings[0], CAMPAIGN_OFFLINE_LIMIT)
+        self.assertEqual(warnings[1:], [f"{ROUND_PROJECT_NOT_FOUND}: round(s) 1, 2"])
+        self.assertFalse(campaign_exit_ok(out))                      # a round project not found: exit 1
+        self.assertTrue(campaign_exit_ok({**out, "projects_not_found": []}))
+        with serving(self.st, same_user=False) as sock:
+            out = verify_campaign(self.root, keeper=sock, fingerprint=None)
+            self.assertEqual((out["anchor"], out["same_user"], out["root_docker"]), ("keeper", False, False))
+            self.assertNotIn(CAMPAIGN_OFFLINE_LIMIT, campaign_warnings(out))
+            self.assertTrue(campaign_exit_ok({**out, "projects_not_found": []}))
+            self.assertEqual(verify_campaign(self.root, keeper=sock, fingerprint=self.fp())["anchor"], "keeper")
+        out = verify_campaign(self.root, keeper=None, fingerprint=None)
+        self.assertEqual(out["anchor"], "none")
+        self.assertIn(CONSISTENCY_ONLY, campaign_warnings(out))
+
+    def test_deleted_record_detected_with_keeper(self) -> None:
+        self.run_campaign()
+        records = lines_of(self.root / "records.jsonl")
+        kept = [e for e in records if e["kind"] != "round_result"]
+        self.assertEqual(len(records) - len(kept), 1)                # round 2's final round result
+        write_lines(self.root / "records.jsonl", kept)
+        out = self.offline()                                          # offline: cannot be seen (stated)
+        self.assertIn(CAMPAIGN_OFFLINE_LIMIT, campaign_warnings(out))
+        with serving(self.st, same_user=False) as sock:
+            p = self.refused(verify_campaign, self.root, keeper=sock, fingerprint=None)
+            self.assertEqual(p.rule, "AN-14")
+            self.assertIn("missing", p.message)
+            write_lines(self.root / "records.jsonl", records)        # restored
+            verify_campaign(self.root, keeper=sock, fingerprint=None)
+
+    def test_forged_envelope_refused(self) -> None:
+        self.run_campaign()
+        records = lines_of(self.root / "records.jsonl")
+        other = Ed25519PrivateKey.generate()
+        approval = next(e for e in records if e["kind"] == "round_open")
+        cases = [
+            [signing.sign(other, "round_open", approval["record"]) if e == approval else e for e in records],
+            [{**e, "record": {**e["record"], "round": 3}} if e == approval else e for e in records],
+        ]
+        for forged in cases:
+            write_lines(self.root / "records.jsonl", forged)
+            self.assertEqual(self.refused().rule, "AN-14")
+        write_lines(self.root / "records.jsonl", records)
+        report = (self.root / "report.json").read_bytes()
+        doc = json.loads(report)
+        doc["record"]["headline"] = "PASS" if doc["record"]["headline"] != "PASS" else "no_gain_found"
+        (self.root / "report.json").write_bytes(canonical_json(doc))
+        self.assertEqual(self.refused().rule, "AN-14")
+        (self.root / "report.json").write_bytes(report)
+        self.offline()
+
+    def test_chain_break_refused(self) -> None:
+        self.run_campaign()
+
+        def edit(rec):
+            att = rec["ledgers"]["s"]["attempts"][1]                  # round 2's attempt on S
+            att["baseline_files"] = files_of(self.loser)             # as if it started from round 1's candidate
+        self.forge_report(edit)
+        p = self.refused()
+        self.assertEqual(p.rule, "AN-14")
+        self.assertIn("chain head", p.message)
+
+    def test_attempt_after_close_refused(self) -> None:
+        self.run_campaign(late_round_test=True)
+        p = self.refused()
+        self.assertEqual(p.rule, "AN-14")
+        self.assertIn("after its closing test", p.message)
+
+    def test_offline_limit_stated(self) -> None:
+        self.run_campaign()
+        self.assertIn(CAMPAIGN_OFFLINE_LIMIT, campaign_warnings(self.offline()))
+
+    def test_same_user_keeper_is_consistency_only(self) -> None:
+        self.run_campaign()
+        with serving(self.st, same_user=True) as sock:
+            out = verify_campaign(self.root, keeper=sock, fingerprint=None)
+        self.assertEqual((out["anchor"], out["same_user"]), ("keeper", True))
+        self.assertIn(SAME_USER_KEEPER, campaign_warnings(out))
+        self.assertFalse(campaign_exit_ok({**out, "projects_not_found": []}))
+
+    def test_tampered_ledger_wealth_refused(self) -> None:
+        self.run_campaign()
+
+        def edit(rec):
+            att = rec["ledgers"]["s"]["attempts"][0]
+            settle = att["envelopes"]["settle"]
+            att["envelopes"]["settle"] = self.resign(settle, wealth_after=settle["record"]["wealth_after"] + 0.01)
+        self.forge_report(edit)
+        p = self.refused()
+        self.assertEqual(p.rule, "AN-15")
+        self.assertIn("ledgers.s", p.field)
+
+    def test_regression_set_missing_for_held_round_refused(self) -> None:
+        self.run_campaign()
+
+        def edit(rec):                                                # bound by the signed round field only
+            lg = rec["ledgers"]["regression"][1]
+            att = lg["attempts"][0]
+            self.assertEqual(att["envelopes"]["claim"]["record"]["round"], 2)
+            att["envelopes"] = {k: self.resign(e, round=3) for k, e in att["envelopes"].items()}
+        self.forge_report(edit)
+        p = self.refused()
+        self.assertEqual(p.rule, "AN-14")
+        self.assertIn("round 2", p.message)
+        self.assertIn("code", p.field)
+
+    def test_closing_baseline_not_start_files_refused(self) -> None:
+        self.run_campaign()
+
+        def edit(rec):
+            rec["ledgers"]["c"]["attempts"][0]["baseline_files"] = files_of(self.cand)
+        self.forge_report(edit)
+        p = self.refused()
+        self.assertEqual(p.rule, "AN-14")
+        self.assertIn("start files", p.message)
+
+    def test_round_result_from_another_campaign_refused(self) -> None:
+        self.run_campaign()
+        records = lines_of(self.root / "records.jsonl")
+        mine = [e for e in records if e["kind"] == "round_result"][-1]
+        # another campaign's round 2 on this keeper, signed earlier with the same numbers: only utc differs
+        foreign = signing.sign(self.st.key, "round_result", {**mine["record"], "utc": "2026-01-01T00:00:00Z"})
+        write_lines(self.root / "records.jsonl", records + [foreign])
+        p = self.refused()
+        self.assertEqual(p.rule, "AN-14")
+        self.assertIn("round result", p.message)
+        with serving(self.st, same_user=False) as sock:
+            p = self.refused(verify_campaign, self.root, keeper=sock, fingerprint=None)
+        self.assertIn("did not sign", p.message)
+
+    def test_not_closed_campaign_refused(self) -> None:
+        self.run_campaign()
+        os.unlink(self.root / "report.json")
+        p = self.refused()
+        self.assertEqual((p.rule, p.field), ("AN-26", "report.json"))
+
+
+@skip_unless_linux
+class RoundProjectsVerifyTest(KeeperProject, unittest.TestCase):
+    """A waived campaign with one accepted round run through the stage machine, closed by `CampaignTrust`."""
+
+    def setUp(self) -> None:
+        self.start()
+        inject_file_pack(self)
+        start = self.tmp / "models" / "start"
+        start.mkdir(parents=True)
+        files = []
+        for name in ("model.safetensors", "config.json"):
+            (start / name).write_bytes(f"start:{name}".encode())
+            files.append({"path": str(start / name), "sha256": sha256_bytes(f"start:{name}".encode())})
+        _FilesBase.start = files
+        _FilesTrain.where = self.tmp / "models"
+        self.addCleanup(setattr, _FilesBase, "start", [])
+        self.addCleanup(setattr, _FilesTrain, "where", None)
+        self.start_files = files
+
+    def run_campaign(self) -> Path:
+        root = self.tmp / "campaign"
+        trust = CampaignTrust.bind(root, self.kp.socket)
+        trust.open(TOY, claim={"scorer": "exact_match", "scorer_params": {}, "direction": "higher_is_better",
+                               "round_margin": ROUND_MARGIN, "closing_margin": 0.0},
+                   caps={"max_rounds": 3, "max_consecutive_fails": 2}, gpu_hours=4.0,
+                   start_files=[{"name": os.path.basename(f["path"]), "sha256": f["sha256"]}
+                                for f in self.start_files],
+                   accept_inconclusive=True, no_regression_guard=True)
+        trust.confirm(confirmation_sentence(trust.setup(), trust.round_plan()))
+        trust.approve_round(1, approval_sentence(trust.campaign_id, trust.round_plan()))
+        proj = self.make("round1")
+        trust.round_open(driver_project_id(proj), project=proj.root)
+        for ref in STAGES:
+            self.go(proj, ref)
+        self.proj = proj
+        final, base = self.read(proj, "train", "model"), self.read(proj, "choose_task_and_base", "base")
+        report = trust.close(arm(final), arm(base))
+        self.assertEqual(report["record"]["headline"], "PASS")
+        return root
+
+    def fp(self) -> str:
+        return signing.fingerprint(self.public())
+
+    def test_verify_accepts_clean_campaign(self) -> None:
+        root = self.run_campaign()
+        held = {signing.envelope_sha256(e) for e in self.kp.client.call("campaign_records", CID_OF(root), {})}
+        self.assertEqual({signing.envelope_sha256(e) for e in lines_of(root / "records.jsonl")}, held)
+        out = verify_campaign(root, keeper=None, fingerprint=self.fp())
+        self.assertEqual(out["projects_verified"], [1])
+        self.assertEqual(out["projects_not_found"], [])
+        self.assertEqual(out["regression_guard"], "waived")
+        code, doc = cli_json("campaign", "verify", str(root), "--fingerprint", self.fp())
+        self.assertEqual((code, doc["problems"]), (1, []), doc)          # the same-user test keeper's report
+        self.assertEqual(doc["warnings"], [CAMPAIGN_OFFLINE_LIMIT, SAME_USER_REPORT, texts.REGRESSION_WAIVED])
+        # the round project's round result must be the campaign's: an edited one is refused
+        path = self.proj.root / "stages/report/report.json"
+        path.write_bytes(canonical_json({**json.loads(path.read_bytes()), "accepted": False}))
+        code, doc = cli_json("campaign", "verify", str(root), "--fingerprint", self.fp())
+        self.assertEqual(code, 3)
+        self.assertEqual(doc["problems"][0]["rule"], "AN-14")
+
+    def test_same_user_keeper_is_consistency_only(self) -> None:
+        root = self.run_campaign()
+        out = verify_campaign(root, keeper=self.kp.socket, fingerprint=None)
+        self.assertEqual((out["anchor"], out["same_user"]), ("keeper", True))   # the test keeper is the owner's uid
+        code, doc = cli_json("campaign", "verify", str(root), "--keeper", str(self.kp.socket))
+        self.assertEqual(code, 1)
+        self.assertFalse(doc["ok"])
+        self.assertIn(SAME_USER_KEEPER, doc["warnings"])
+
+    def test_offline_limit_stated(self) -> None:
+        root = self.run_campaign()
+        code, doc = cli_json("campaign", "verify", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn(CONSISTENCY_ONLY, doc["warnings"])
+        self.assertIn(CAMPAIGN_OFFLINE_LIMIT, doc["warnings"])
+
+    def test_campaign_files_are_private(self) -> None:
+        root = self.run_campaign()
+        self.assertEqual(stat.S_IMODE(os.stat(root).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(root / "records.jsonl").st_mode), 0o600)
+
+
+def CID_OF(root: Path) -> str:                                        # noqa: N802
+    return json.loads((root / "campaign.json").read_bytes())["campaign_id"]
+
+
+if __name__ == "__main__":
+    unittest.main()

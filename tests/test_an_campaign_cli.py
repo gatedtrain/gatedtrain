@@ -8,9 +8,9 @@ import contextlib
 import hashlib
 import io
 import json
-import sys
+import os
+import stat
 import tempfile
-import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -333,30 +333,51 @@ class CampaignCliTest(unittest.TestCase):
         code, doc = run(["campaign", "close", str(root), "--final", str(self.base / "missing.json")])
         self.assertEqual(code, 3)
 
-    def test_verify_without_the_module_exits_1(self) -> None:
+    def test_verify_before_close_is_refused(self) -> None:
         root = self.confirmed()
-        with mock.patch.dict(sys.modules, {"gatedtrain.ainative.verify_campaign": None}):
-            code, doc = run(["campaign", "verify", str(root)])
-        self.assertEqual(code, 1)
+        code, doc = run(["campaign", "verify", str(root), "--keeper", str(self.kp.socket)])
+        self.assertEqual(code, 3)
         self.assertFalse(doc["ok"])
-        self.assertIn("not available yet", json.dumps(doc))
+        self.assertEqual((doc["problems"][0]["rule"], doc["problems"][0]["field"]), ("AN-26", "report.json"))
 
-    def test_verify_calls_verify_campaign_when_present(self) -> None:
+    def test_verify_exit_codes_follow_verify(self) -> None:
         root = self.confirmed()
         calls = []
+        clean = {"anchor": "keeper", "fingerprint": "sha256:" + "0" * 64, "same_user": False, "root_docker": False,
+                 "campaign_id": "sha256:" + "1" * 64, "checked": 4, "headline": "PASS", "regression_guard": "checked",
+                 "rounds": 1, "projects_verified": [1], "projects_not_found": [], "report_guarantees": [],
+                 "gpu": {"keeper": {"label": "keeper", "gpu_hours": 0.5, "source": "s"},
+                         "driver_reported": {"label": "driver-reported", "gpu_hours": 1.0, "source": "d"},
+                         "budget_gpu_hours": 4.0}}
 
-        def fake(root_, *, keeper, fingerprint):
-            calls.append((root_, keeper, fingerprint))
-            return {"anchor": "keeper", "checked": 4}
+        def fake(out):
+            def verify_campaign(root_, *, keeper, fingerprint):
+                calls.append((root_, keeper, fingerprint))
+                return out
+            return verify_campaign
 
-        module = types.ModuleType("gatedtrain.ainative.verify_campaign")
-        module.verify_campaign = fake
-        with mock.patch.dict(sys.modules, {"gatedtrain.ainative.verify_campaign": module}):
-            code, doc = run(["campaign", "verify", str(root), "--keeper", str(self.kp.socket), "--fingerprint",
-                             "abc"])
-        self.assertEqual(code, 0, doc)
-        self.assertEqual(calls, [(root, self.kp.socket, "abc")])
-        self.assertEqual(doc["data"]["checked"], 4)
+        cases = [(clean, 0), ({**clean, "anchor": "fingerprint", "same_user": None, "root_docker": None}, 0),
+                 ({**clean, "same_user": True}, 1), ({**clean, "root_docker": True}, 1),
+                 ({**clean, "anchor": "none"}, 1), ({**clean, "projects_not_found": [2]}, 1),
+                 ({**clean, "report_guarantees": ["an unknown guarantee"]}, 1),
+                 ({**clean, "regression_guard": "waived"}, 0)]
+        for out, want in cases:
+            with mock.patch("gatedtrain.ainative.verify_campaign.verify_campaign", fake(out)):
+                code, doc = run(["campaign", "verify", str(root), "--keeper", str(self.kp.socket), "--fingerprint",
+                                 "abc"])
+            self.assertEqual((code, doc["ok"]), (want, want == 0), out)
+            self.assertEqual(doc["data"]["checked"], 4)
+        self.assertEqual(calls[0], (root, self.kp.socket, "abc"))
+        with mock.patch("gatedtrain.ainative.verify_campaign.verify_campaign", fake(clean)):
+            code, out, _err = run_text(["campaign", "verify", str(root), "--keeper", str(self.kp.socket)])
+        self.assertEqual(code, 0)
+        for part in ("verified against the keeper", "GPU hours, keeper: 0.5", "GPU hours, driver-reported"):
+            self.assertIn(part, out)
+
+    def test_campaign_directory_is_private(self) -> None:
+        root = self.confirmed()
+        self.assertEqual(stat.S_IMODE(os.stat(root).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(root / "records.jsonl").st_mode), 0o600)
 
     # ---- CampaignTrust --------------------------------------------------------------------------------------------
 

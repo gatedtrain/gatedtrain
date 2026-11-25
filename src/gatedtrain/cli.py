@@ -1023,6 +1023,7 @@ def cmd_campaign_round_open(args) -> int:
     try:
         trust = CampaignTrust(Path(args.root))
         project_id = args.project_id
+        project_dir = None
         if project_id is None:
             from .ainative.keeper_trust import load_binding
             from .ainative.project import Project
@@ -1035,7 +1036,8 @@ def cmd_campaign_round_open(args) -> int:
                 raise Refused([Problem("AN-14", "--project", "the project is bound to another keeper key than the "
                                        "campaign", "bind the project to the campaign's keeper")])
             project_id = binding.project_id
-        result = trust.round_open(project_id)
+            project_dir = Path(args.project)
+        result = trust.round_open(project_id, project=project_dir)
     except Refused as exc:
         return _krefuse(args, exc.problems)
     sha = signing.envelope_sha256(result["round_open"])
@@ -1141,23 +1143,29 @@ def cmd_campaign_report(args) -> int:
 
 
 def cmd_campaign_verify(args) -> int:
-    try:
-        from .ainative.verify_campaign import verify_campaign
-    except ImportError as exc:
-        if exc.name != "gatedtrain.ainative.verify_campaign":
-            raise
-        return _kfinish(args, {}, ok=False, exit_code=EXIT_NOT_PASS,
-                        warnings=["campaign verify is not available yet in this version"])
+    """AN-14 for a closed campaign, with the exit codes of `gatedtrain verify`: 0 when every check passes against an
+    anchor (the keeper's key or --fingerprint) and every submitted round's project was found and verified; 1 when
+    only consistency was checked (no anchor, a same-user keeper or one whose owner reaches a rootful daemon), a
+    report states another guarantee, or a round project was not found; 3 on a bad signature or a mismatch (and on a
+    campaign that is not closed). A waived regression guard is stated as a warning."""
+    from .ainative.verify_campaign import campaign_exit_ok, campaign_warnings, verify_campaign
+
     try:
         out = verify_campaign(Path(args.root).absolute(), keeper=Path(args.keeper) if args.keeper else None,
                               fingerprint=args.fingerprint)
     except Refused as exc:
         return _krefuse(args, exc.problems)
-    anchor = out.get("anchor")
-    if anchor in (None, "none") or out.get("same_user") or out.get("root_docker"):
-        return _kfinish(args, out, f"consistent, not anchored: {out.get('checked')} records\n", ok=False,
-                        exit_code=EXIT_NOT_PASS)
-    return _kfinish(args, out, f"verified against the {anchor}: {out.get('checked')} records\n")
+    gpu = out["gpu"]
+    lines = [f"headline: {out['headline']}; {out['rounds']} round(s); regression guard {out['regression_guard']}",
+             f"GPU hours, {gpu['keeper']['label']}: {gpu['keeper']['gpu_hours']}"]
+    if gpu["driver_reported"] is not None:
+        lines.append(f"GPU hours, {gpu['driver_reported']['label']} (not checked): "
+                     f"{gpu['driver_reported']['gpu_hours']}")
+    ok = campaign_exit_ok(out)
+    head = (f"verified against the {out['anchor']}" if ok else f"consistent ({out['anchor']} anchor, see warnings)") \
+        + f": {out['checked']} records under key {out['fingerprint']}"
+    return _kfinish(args, out, "\n".join([head, *lines]) + "\n", ok=ok, exit_code=EXIT_OK if ok else EXIT_NOT_PASS,
+                    warnings=campaign_warnings(out))
 
 
 def _add_campaign(sub) -> None:

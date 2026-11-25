@@ -17,6 +17,7 @@ environment record once.
 taking exactly the args it names; and the campaign ops `campaign_open` (`data_b64`, `data_sha256`, `claim`, `caps`,
 `gpu_hours`, `start_files`, optional `round_mde`, `accept_inconclusive` and `no_regression_guard`),
 `campaign_add_regression` (`name`, `data_b64`, `data_sha256`, optional `margin`, `scorer` and `scorer_params`), `campaign_confirm` (`sentence`, owner uid only), `campaign_status`,
+`campaign_records` (every envelope signed for the campaign, which `campaign verify --keeper` compares),
 `campaign_round_open` (`project_id`: the round's new project, enrolled by the op), `campaign_round_abandon`
 (`round`) and `campaign_check_regression` (`round`, `baseline`: model_0's record, `candidate`: the round's; returns
 `{held}` only) and `campaign_close` (optional `final`: the chain head's record, `baseline`: model_0's,
@@ -204,6 +205,7 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     "campaign_confirm": _state_op(lambda st, pr, a, peer: st.campaign_confirm(pr, a["sentence"], peer),
                                   ("sentence",)),
     "campaign_status": _state_op(lambda st, pr, a, peer: st.campaign_status(pr)),
+    "campaign_records": _state_op(lambda st, pr, a, peer: st.campaign_records(pr)),
     "campaign_round_plan": _state_op(lambda st, pr, a, peer: st.campaign_round_plan(pr)),
     # the person's step (owner uid only, checked by the state): the CLI calls it, no MCP tool wraps it
     "campaign_approve_round": _state_op(lambda st, pr, a, peer: st.campaign_approve_round(

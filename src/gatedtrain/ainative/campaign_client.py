@@ -8,7 +8,13 @@ Root layout (written by the driver; the keeper's records stay the authority):
   size, the regression sets), from which the confirmation sentence is built. Nothing here is sealed-derived.
 - `records.jsonl`: every signed envelope the keeper returned (confirmation, approvals, round opens, the report),
   verified against `keeper.pub` first, one canonical JSON object per line.
-- `report.json`: the signed campaign report envelope, once the campaign is closed.
+- `report.json`: the signed campaign report envelope, once the campaign is closed. The close also fetches every
+  envelope the keeper signed for the campaign (`campaign_records`: the campaign open and the round results too) into
+  `records.jsonl`, so `campaign verify --keeper` finds exactly the keeper's list.
+- `projects.json`: where each round project's directory is (`round_open` with `project`), a hint for `campaign
+  verify`, which checks each project's own binding; nothing in it is trusted.
+
+The directory is made mode 0700 and `records.jsonl` 0600 (the other files are written through temp files, 0600).
 
 Every call first asks the keeper's key (`hello`) and refuses (AN-14) another key than the binding's. Failures are
 `Refused`; the CLI shows them as exit 3.
@@ -39,6 +45,8 @@ PUBLIC_KEY = "keeper.pub"
 SETUP = "setup.json"
 RECORDS = "records.jsonl"
 REPORT = "report.json"
+PROJECTS = "projects.json"
+PROJECTS_SCHEMA = "gatedtrain.ainative.campaign_projects"
 BINDING_SCHEMA = "gatedtrain.ainative.campaign_binding"
 SETUP_SCHEMA = "gatedtrain.ainative.campaign_setup"
 SCHEMA_VERSION = 1
@@ -118,6 +126,18 @@ def approval_sentence(campaign_id: str, plan: dict) -> str:
             f"{_num(plan['gpu_hours'])} (the closing test needs {_num(plan['closing_gpu_hours'])}).")
 
 
+def read_projects(root: Path) -> dict[str, str]:
+    """The round projects' directories noted in `projects.json` (a hint, never trusted): `{project_id: path}`."""
+    raw = _read(Path(root), PROJECTS)
+    try:
+        doc = json.loads(raw.decode("utf-8")) if raw is not None else None
+    except (UnicodeDecodeError, ValueError):
+        doc = None
+    if not (isinstance(doc, dict) and doc.get("schema") == PROJECTS_SCHEMA and isinstance(doc.get("projects"), dict)):
+        return {}
+    return {k: v for k, v in doc["projects"].items() if isinstance(k, str) and isinstance(v, str)}
+
+
 class CampaignTrust:
     """One campaign's keeper ops. Construction reads the binding and the key copy and refuses (AN-14) when either is
     missing or they disagree; it does not connect."""
@@ -164,6 +184,9 @@ class CampaignTrust:
                 raise _anchor(BINDING, "the campaign is already bound to a keeper with another key",
                               "a campaign stays with the keeper it was bound to; use another directory")
             return existing
+        if not root.exists():
+            root.mkdir(mode=0o700, parents=True)
+            os.chmod(root, 0o700)                # the campaign's records are the person's: no other uid reads them
         for rel in (PUBLIC_KEY, BINDING):
             _refuse_links(root, rel)
         _write_atomic(root / PUBLIC_KEY, pem)
@@ -197,7 +220,7 @@ class CampaignTrust:
         held = (_read(self.root, RECORDS) or b"").split(b"\n")
         if line not in held:
             path = self.root / RECORDS
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             try:
                 os.write(fd, line + b"\n")
                 os.fsync(fd)
@@ -281,12 +304,25 @@ class CampaignTrust:
 
     # ---- the rounds -----------------------------------------------------------------------------------------------
 
-    def round_open(self, project_id: str) -> dict:
+    def round_open(self, project_id: str, project: Path | None = None) -> dict:
+        """`campaign_round_open` for the project; `project`, its directory, is noted in `projects.json` for
+        `campaign verify`."""
         result = self._call("campaign_round_open", {"project_id": project_id})
         env = result.get("round_open") if isinstance(result, dict) else None
         if env is not None:
             self._keep(env, "round_open")
+        if project is not None:
+            known = self.projects()
+            if known.get(project_id) != str(Path(project).absolute()):
+                _refuse_links(self.root, PROJECTS)
+                _write_atomic(self.root / PROJECTS, canonical_json({
+                    "schema": PROJECTS_SCHEMA, "schema_version": SCHEMA_VERSION,
+                    "projects": {**known, project_id: str(Path(project).absolute())}}))
         return result
+
+    def projects(self) -> dict[str, str]:
+        """`{project_id: directory}` from `projects.json` (empty when there is none or it is malformed: a hint only)."""
+        return read_projects(self.root)
 
     def round_abandon(self, n: int) -> dict:
         return self._call("campaign_round_abandon", {"round": n})
@@ -321,7 +357,20 @@ class CampaignTrust:
         self._keep(env, "campaign_report")
         _refuse_links(self.root, REPORT)
         _write_atomic(self.root / REPORT, canonical_json(env))
+        self.fetch_records()
         return env
+
+    def fetch_records(self) -> int:
+        """Append every envelope the keeper signed for the campaign (`campaign_records`) that the records lack, each
+        verified first; returns how many it added."""
+        held = self._call("campaign_records")
+        if not isinstance(held, list):
+            raise _anchor("campaign_records", "the keeper's record list is malformed", "check the keeper")
+        before = len((_read(self.root, RECORDS) or b"").splitlines())
+        for env in held:
+            kind = env.get("kind") if isinstance(env, dict) else None
+            self._keep(env, kind if isinstance(kind, str) else "")
+        return len((_read(self.root, RECORDS) or b"").splitlines()) - before
 
     def stored_report(self) -> dict | None:
         """The report envelope kept at close, verified against the bound key; None before the close."""

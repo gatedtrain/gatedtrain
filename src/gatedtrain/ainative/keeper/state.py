@@ -978,6 +978,12 @@ class KeeperState:
                                "a confirmed campaign is fixed; open a new campaign on new data to change it")
             return env
 
+    def campaign_records(self, campaign_id: str) -> list[dict]:
+        """Every envelope the keeper signed for the campaign, in order (design section 5.2, F11): `campaign verify
+        --keeper` checks that the campaign directory holds exactly these. Campaign-owned attempts and registrations
+        are not among them (they reach the driver only in the signed campaign report)."""
+        return self.campaigns.records(campaign_id)
+
     def campaign_status(self, campaign_id: str) -> dict:
         """What the agent may see of a campaign (design section 5.5): its state, chain head, each round's shown state
         (`SHOWN_ROUND_STATES`: planned, submitted, settled or abandoned; never FAIL versus INCONCLUSIVE) and one
