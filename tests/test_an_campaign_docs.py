@@ -1,5 +1,5 @@
 """The campaign feature is documented where a reader looks for it, honestly, and without host paths (design
-revision 27, 05 section 18 campaigns).
+revision 28, 05 section 18 campaigns).
 
 The documents are read as text: the README section lists the person's steps and the limits, the changelog has an
 0.8.0 entry for the behaviour changes, the guide quotes the keeper's current guarantee, and CI and the
@@ -49,7 +49,7 @@ class CampaignDocsTest(unittest.TestCase):
         entry = " ".join(_section(raw, "## Changes in 0.8.0").split())
         for text in ("gatedtrain campaign", "registration.clause.type", "non_inferiority", "equivalence",
                      "campaign_check_regression", "after the close", "report", "FAIL", "INCONCLUSIVE",
-                     "under the campaign root", "LONG_OPS", "design revision 27", "0.0815", "OFFLINE_ROUND_LIMIT"):
+                     "under the campaign root", "LONG_OPS", "design revision 28", "AN-35", "0.0815", "OFFLINE_ROUND_LIMIT"):
             self.assertIn(text, entry, text)
 
     def test_guide_has_a_campaign_section_and_quotes_the_current_guarantee(self):

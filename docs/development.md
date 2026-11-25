@@ -43,8 +43,8 @@ mkdocs serve
 
 This version implements revision 26 of [gatedtrain-design](https://github.com/gatedtrain/gatedtrain-design), except
 the training-seed unit of revision 20 (05 §3.3).
-The campaign work (rounds against sealed sets, 05 §18) is revision 27 of the design; its text is not in a published
-revision yet, so CI stays at `rev-26` until the design repository carries `rev-27`.
+The campaign work (rounds against sealed sets, 05 §18) is revision 28 of the design; its text is not in a published
+revision yet, so CI stays at `rev-26` until the design repository carries `rev-28`.
 The local specifications cover the [CPU demo](../MVP-SPEC.md), [Tier B helpers](../TIER-B-SPEC.md) and
 [external adapters](../MULTIMODAL-SPEC.md). The [findings log](findings.md) records design questions and
 regression fixes.

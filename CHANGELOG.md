@@ -6,7 +6,7 @@ each rule to its tests.
 
 ## Changes in 0.8.0
 
-Campaigns for the AI-native path (design revision 27, published with this release; see
+Campaigns for the AI-native path (design revision 28, published with this release; see
 [Campaigns](docs/ai-native.md#campaigns)). The analysis code version stays `gatedtrain 0.3.0`: `gates.py` and the
 statistics did not change. Scenario packs and the agent that use campaigns pin `gatedtrain>=0.8,<0.9`; a keeper older
 than 0.8.0 does not serve the campaign ops.
@@ -22,7 +22,7 @@ New:
   signed `campaign_report`.
 - Keeper op `campaign_round_base`, addressed by an enrolled round project (not by the campaign), and
   `KeeperTrust.chain_head()`: the file names and sha256 the round's baseline must list (round 1: the start files;
-  later: the last accepted round's candidate), refused (AN-27) for a project that is not enrolled or a round that is
+  later: the last accepted round's candidate), refused (AN-35) for a project that is not enrolled or a round that is
   no longer planned. A pipeline stage that only knows its project gets the chain head without a path from the agent;
   the client checks it against the project's own signed `round_open` record (AN-14 on a mismatch), and the
   in-process trust backend refuses it.
@@ -88,7 +88,7 @@ Known limits (read before running a campaign):
   are the driver's job and not yet wired. The GPU budget is fixed at the confirmation.
 - Reports and the confirmation do not yet state the decoding mode (the 0.6.0 known limit stays).
 
-Rules: AN-6, AN-7, AN-8, AN-12, AN-14, AN-15, AN-16, AN-18, AN-27 (the campaign rules; AN-26 stays the
+Rules: AN-6, AN-7, AN-8, AN-12, AN-14, AN-15, AN-16, AN-18, AN-35 (the campaign rules; AN-26 stays the
 greedy-decoding rule of 0.6.0).
 
 ## Changes in 0.6.0
