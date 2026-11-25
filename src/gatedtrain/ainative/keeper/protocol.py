@@ -18,7 +18,8 @@ fit (900 s + 2 time limits + 600 s); the ops that may run several sealed tests i
 (`SEQUENTIAL_TEST_OPS`: campaign_check_regression, campaign_close, and report, which runs an enrolled round's
 regression check) get one such deadline per test they may run,
 `LONG_OP_TIMEOUT_S * (1 + MAX_REGRESSION_SETS)` (`sequential_op_timeout_s`); all are idempotent, so a client that
-gives up can send the same request again; every other op keeps `SOCKET_TIMEOUT_S`. A client that
+gives up can send the same request again; every other op (the reads, such as campaign_status and the round project's
+campaign_round_base) keeps `SOCKET_TIMEOUT_S`. A client that
 gives up while its request waits behind another is not served: the keeper drops a request whose peer has already
 closed. A client that gives up during its own evaluation can send the identical request again and gets the stored
 claim.

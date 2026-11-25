@@ -957,7 +957,7 @@ def cmd_campaign_create(args) -> int:
             trust.open(raw, claim=claim, caps=caps, gpu_hours=gpu_hours, start_files=start,
                        round_mde=args.round_mde, accept_inconclusive=args.accept_inconclusive,
                        no_regression_guard=args.no_regression_guard, round_gpu_hours=args.round_gpu_hours,
-                       closing_gpu_hours=args.closing_gpu_hours)
+                       closing_gpu_hours=args.closing_gpu_hours, start_model_dir=Path(args.start_model))
         except Refused as exc:
             # the keeper refused before it stored anything (any refusal but a transport or state one, AN-12): undo
             # the binding this call made, so the directory is not left bound to a campaign that does not exist

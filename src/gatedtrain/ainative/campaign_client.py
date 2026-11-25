@@ -5,8 +5,10 @@ Root layout (written by the driver; the keeper's records stay the authority):
 - `campaign.json`: the binding (`BINDING_SCHEMA`): the keeper's socket, the key fingerprint it served and the campaign id.
 - `keeper.pub`: the public key the keeper served when the campaign was bound.
 - `setup.json`: the driver's own note of what it sent at create and add-regression (data hash, claim, caps, budget,
-  the sealed size, the regression sets). Nothing here is sealed-derived, and nothing the person confirms is read from
-  it: the confirmation sentence is built from the keeper's `campaign_confirmation_plan`, the values the keeper signs.
+  the sealed size, the regression sets) and `start_model_dir`, the absolute path of `--start-model DIR` (a hint for
+  the pack's `use_chain_head` stage, which checks every byte by sha256 against the keeper's chain head). Nothing here
+  is sealed-derived, and nothing the person confirms is read from it: the confirmation sentence is built from the
+  keeper's `campaign_confirmation_plan`, the values the keeper signs.
 - `records.jsonl`: every signed envelope the keeper returned (confirmation, approvals, round opens, the report),
   verified against `keeper.pub` first, one canonical JSON object per line.
 - `report.json`: the signed campaign report envelope, once the campaign is closed. The close also fetches every
@@ -273,6 +275,20 @@ class CampaignTrust:
             raise _anchor(SETUP, "the campaign's setup record is malformed", "restore it or create the campaign again")
         return doc
 
+    def start_model_dir(self) -> Path | None:
+        """The start model's directory as `campaign create --start-model` named it (absolute), or None for a root
+        made before the hint existed or without a setup record. A hint, never a trust anchor: a stage that reads
+        bytes from it checks each file's sha256 against the keeper's chain head (`KeeperTrust.chain_head`) and
+        refuses a mismatch. Refused (AN-14) when it is not an absolute path."""
+        setup = self.setup()
+        if setup is None or "start_model_dir" not in setup:
+            return None
+        value = setup["start_model_dir"]
+        if not (isinstance(value, str) and os.path.isabs(value)):
+            raise _anchor(f"{SETUP}.start_model_dir", "the start model directory noted at create is not an absolute "
+                          "path", "restore setup.json, or pass the start model's directory yourself")
+        return Path(value)
+
     def _save_setup(self, doc: dict) -> None:
         _refuse_links(self.root, SETUP)
         _write_atomic(self.root / SETUP, canonical_json({"schema": SETUP_SCHEMA, "schema_version": SCHEMA_VERSION,
@@ -282,8 +298,11 @@ class CampaignTrust:
 
     def open(self, raw: bytes, *, claim: dict, caps: dict, gpu_hours: float, start_files: list[dict],
              round_mde: float | None = None, accept_inconclusive: bool = False, no_regression_guard: bool = False,
-             round_gpu_hours: float | None = None, closing_gpu_hours: float | None = None) -> dict:
-        """`campaign_open`: seal S and C from the target file. Keeps what the person is shown for the sentence."""
+             round_gpu_hours: float | None = None, closing_gpu_hours: float | None = None,
+             start_model_dir: Path | None = None) -> dict:
+        """`campaign_open`: seal S and C from the target file. Keeps the driver's note of what it sent, and
+        `start_model_dir` (made absolute), the directory `start_files` were hashed from, as a hint
+        (`start_model_dir()`)."""
         args: dict[str, Any] = {"data_b64": base64.b64encode(raw).decode("ascii"), "data_sha256": sha256_bytes(raw),
                                 "claim": claim, "caps": caps, "gpu_hours": gpu_hours, "start_files": start_files,
                                 "accept_inconclusive": accept_inconclusive,
@@ -294,6 +313,8 @@ class CampaignTrust:
                 args[key] = value
         result = self._call("campaign_open", args)
         previous = self.setup() or {}
+        if start_model_dir is not None:
+            previous["start_model_dir"] = str(Path(start_model_dir).absolute())
         self._save_setup({**previous, "data_sha256": args["data_sha256"], "claim": claim, "caps": caps,
                           "gpu_hours": gpu_hours,
                           "start_files": sorted([f["name"], f["sha256"]] for f in start_files),
@@ -425,6 +446,6 @@ class CampaignTrust:
         return env
 
     def chain_head(self) -> list[dict]:
-        """The keeper's current chain-head files as `[{name, sha256}]`: the model the next round starts from (the pack's
-        `use_chain_head` stage reads it)."""
+        """The keeper's current chain-head files as `[{name, sha256}]`: the model the next round starts from (the
+        campaign's view; a round project's pipeline asks its own round's base with `KeeperTrust.chain_head`)."""
         return [{"name": name, "sha256": sha} for name, sha in self.status()["chain_head"]]

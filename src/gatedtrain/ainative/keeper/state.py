@@ -1389,6 +1389,30 @@ class KeeperState:
                                "no longer be abandoned", "gate the attempt; its result settles the round")
             return {"round": n, "state": "abandoned"}
 
+    def campaign_round_base(self, project_id: str) -> dict:
+        """The chain head a round project's baseline must list (K15), addressed by the enrolled project itself, so a
+        pipeline stage that only knows its project gets it without a path from the agent: `{round, files}`, `files`
+        the `[{name, sha256}]` the round was opened on (round 1: the start files; later: the last accepted round's
+        candidate files). Refused (AN-27) for a project that is not enrolled in a round and for a round that is no
+        longer planned in an open campaign (only a planned round still trains from its base). Read-only (the round
+        sync repairs what a stop left, as `campaign_status` does); file names and hashes only, as `campaign_status`
+        shows the chain head."""
+        with self._mutex:
+            enrolment = self._project(project_id).get("enrolment")
+            if enrolment is None:
+                raise _problem("AN-27", "project", "the project is not enrolled in a campaign round",
+                               "run the pipeline in the round's project (`gatedtrain campaign round-open`)")
+            campaign_id = enrolment["campaign_id"]
+            doc = self._sync_rounds(campaign_id)
+            found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == enrolment["round"]]
+            if not found or found[0]["project_id"] != project_id:
+                raise _damaged(f"{self._project_rel(project_id)}/project.json")
+            rnd = found[0]
+            if doc["status"] != "open" or rnd["state"] != "planned":
+                raise _problem("AN-27", "round", f"round {rnd['n']} is not a planned round of an open campaign, so "
+                               "it has no base to train from", "open the next round for a new project")
+            return {"round": rnd["n"], "files": [{"name": name, "sha256": sha} for name, sha in rnd["start_files"]]}
+
     def _enrolled_round(self, doc: dict, rec: dict) -> dict | None:
         """At `evaluate`, before anything is spent: None for a project outside any campaign; the project's round for
         an enrolled one; refused (AN-8) for a project that is not enrolled but whose set belongs to a campaign."""

@@ -218,6 +218,12 @@ class InProcessTrust:
             raise _refuse_trust(rel, "the registration no longer matches its hash", "re-register")
         return json.loads(data.decode("utf-8"))
 
+    def chain_head(self) -> list[dict]:
+        """A campaign round's base (`KeeperTrust.chain_head`) is the keeper's: refused here (AN-27)."""
+        raise Refused([Problem("AN-27", "chain_head", "a campaign's chain head is held by the keeper, and this project "
+                               "is not bound to a keeper", "run the round in the project the campaign opened it for "
+                               "(`gatedtrain campaign round-open`), bound to the campaign's keeper")])
+
 
 class FixedAlphaLedger:
     """Step 1 stub: one test at a fixed alpha, then the budget is empty (rule AN-9). The ledger is

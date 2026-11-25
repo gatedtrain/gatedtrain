@@ -20,6 +20,14 @@ New:
   `campaign_round_plan`, `campaign_approve_round`, `campaign_round_open`, `campaign_round_abandon`,
   `campaign_check_regression`, `campaign_account_gpu`, `campaign_close`, `campaign_status`, `campaign_records`, and the
   signed `campaign_report`.
+- Keeper op `campaign_round_base`, addressed by an enrolled round project (not by the campaign), and
+  `KeeperTrust.chain_head()`: the file names and sha256 the round's baseline must list (round 1: the start files;
+  later: the last accepted round's candidate), refused (AN-27) for a project that is not enrolled or a round that is
+  no longer planned. A pipeline stage that only knows its project gets the chain head without a path from the agent;
+  the in-process trust backend refuses it.
+- `campaign create` notes the absolute path of `--start-model DIR` in the campaign's `setup.json`
+  (`CampaignTrust.start_model_dir()`, None for an older root): a hint where the start model's bytes are, never a
+  trust anchor; a stage that reads them checks each file's sha256 against the keeper's chain head.
 - The confirmation sentence names, and the keeper requires, the data hashes and sealed sizes, the claim's scorer and
   direction, both margins, the caps, the GPU budget and every start file's sha256; the CLI builds it from
   `campaign_confirmation_plan`, never from the driver's `setup.json`.

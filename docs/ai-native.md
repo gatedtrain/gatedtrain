@@ -352,6 +352,11 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   `campaign_status` shows each round's state and accepted bit, the alpha wealth of S and C, one bit `r_can_fund`
   (whether every R set can still fund a round test and the closing test; never an R wealth) and the GPU hours used.
   These numbers are not scores, but they tell a round that failed on S from one that passed S and failed on R.
+  A round project's pipeline asks its own round's base with `campaign_round_base` (`KeeperTrust.chain_head()`,
+  addressed by the enrolled project): the file names and sha256 its baseline must list, while the round is planned
+  in an open campaign (AN-27 otherwise). `campaign create` notes `--start-model DIR` in `setup.json` as
+  `start_model_dir`, a hint where the start model's bytes are; the stage that reads them checks every file's sha256
+  against that list.
 - **Confirmation.** The keeper signs, and the person's sentence must name, the target's and every regression file's
   sha256 and sealed sizes, the claim's scorer and direction, both margins, `max_rounds` (at most 8),
   `max_consecutive_fails`, the GPU budget (with a per-round and a closing estimate) and every start file's sha256.
