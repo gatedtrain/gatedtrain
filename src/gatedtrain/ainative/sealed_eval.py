@@ -194,6 +194,28 @@ def _rows(items: list[dict]) -> list[dict]:
     return [{"input": r["input"], "label": r["label"]} for r in items]
 
 
+def campaign_size(planning_alpha: float, *, round_mde: float, closing_margin: float) -> dict:
+    """The size plan of a campaign's target file: `n_needed`, the rows each of S and C needs (the larger superiority
+    plan's n: S at `round_mde`, C at `closing_margin + round_mde` over a null at `closing_margin`), and `rows`, the
+    distinct rows a file needs for both in full (twice `n_needed` over `MAX_SEALED_FRACTION`). The one place this is
+    computed: `split_campaign` and the keeper's messages use it."""
+    pilot = {"sigma": PILOT_SIGMA, "source": PILOT_SOURCE}
+    needed = max(gates.plan(clause, pilot, n_available=1)["n_required"] for clause in (
+        power_clause(planning_alpha, mde=round_mde),
+        power_clause(planning_alpha, mde=round_mde, margin=closing_margin)))
+    return {"n_needed": needed, "rows": int(round(2 * needed / MAX_SEALED_FRACTION))}
+
+
+def regression_size(planning_alpha: float, *, margin: float) -> dict:
+    """The size plan of a regression file: `n_needed`, the non-inferiority plan's n at `margin` (true difference 0),
+    and `rows`, the distinct rows a file needs for it (over `MAX_SEALED_FRACTION`). Used by `split_regression` and
+    the keeper's messages."""
+    pilot = {"sigma": PILOT_SIGMA, "source": PILOT_SOURCE}
+    clause = power_clause(planning_alpha, mde=0.0, margin=margin, kind="non_inferiority")
+    needed = gates.plan(clause, pilot, n_available=1)["n_required"]
+    return {"n_needed": needed, "rows": int(round(needed / MAX_SEALED_FRACTION))}
+
+
 def split_campaign(raw: bytes, digest: str, *, planning_alpha: float, round_mde: float, closing_margin: float,
                    train_only: frozenset[str] = frozenset()) -> dict:
     """Dedup, size and split a campaign's target file into S (round gates), C (closing) and the released rest.
@@ -209,9 +231,8 @@ def split_campaign(raw: bytes, digest: str, *, planning_alpha: float, round_mde:
     n = len(unique)
     pilot = {"sigma": PILOT_SIGMA, "source": PILOT_SOURCE}
     s_clause = power_clause(planning_alpha, mde=round_mde)
-    c_clause = power_clause(planning_alpha, mde=round_mde, margin=closing_margin)
-    needed = max(gates.plan(s_clause, pilot, n_available=n)["n_required"],
-                 gates.plan(c_clause, pilot, n_available=n)["n_required"])
+    size = campaign_size(planning_alpha, round_mde=round_mde, closing_margin=closing_margin)
+    needed = size["n_needed"]
     order = _order(unique, digest, train_only)
     each = min(needed, int(n * MAX_SEALED_FRACTION) // 2, len(order) // 2)
     s, c = order[:each], order[each:2 * each]
@@ -219,7 +240,7 @@ def split_campaign(raw: bytes, digest: str, *, planning_alpha: float, round_mde:
     train = [r for r in unique if r["ihash"] not in sealed_ids]
     return {"digest": digest, "n_unique": n, "n_removed": removed, "n_needed": needed, "n_sealed_each": each,
             "mde": gates.plan(s_clause, pilot, n_available=each)["mde"], "conclusive": each >= needed,
-            "more": max(0, int(round(2 * needed / MAX_SEALED_FRACTION)) - n),
+            "more": max(0, size["rows"] - n),
             "s": _rows(s), "c": _rows(c), "train": _rows(train), "input_hashes": [r["ihash"] for r in unique],
             "s_input_hashes": [r["ihash"] for r in s], "c_input_hashes": [r["ihash"] for r in c]}
 
@@ -233,7 +254,8 @@ def split_regression(raw: bytes, digest: str, *, planning_alpha: float, margin: 
     n = len(unique)
     pilot = {"sigma": PILOT_SIGMA, "source": PILOT_SOURCE}
     clause = power_clause(planning_alpha, mde=0.0, margin=margin, kind="non_inferiority")
-    needed = gates.plan(clause, pilot, n_available=n)["n_required"]
+    size = regression_size(planning_alpha, margin=margin)
+    needed = size["n_needed"]
     order = _order(unique, digest, train_only)
     n_sealed = min(needed, int(n * MAX_SEALED_FRACTION), len(order))
     sealed = order[:n_sealed]
@@ -241,7 +263,7 @@ def split_regression(raw: bytes, digest: str, *, planning_alpha: float, margin: 
     train = [r for r in unique if r["ihash"] not in sealed_ids]
     return {"digest": digest, "n_unique": n, "n_removed": removed, "n_needed": needed, "n_sealed": n_sealed,
             "mde": gates.plan(clause, pilot, n_available=n_sealed)["mde"], "conclusive": n_sealed >= needed,
-            "more": max(0, int(round(needed / MAX_SEALED_FRACTION)) - n),
+            "more": max(0, size["rows"] - n),
             "sealed": _rows(sealed), "train": _rows(train), "input_hashes": [r["ihash"] for r in unique],
             "sealed_input_hashes": [r["ihash"] for r in sealed]}
 

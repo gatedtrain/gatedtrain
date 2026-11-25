@@ -288,12 +288,14 @@ class CampaignTrust:
         """The start model's directory as `campaign create --start-model` named it (absolute), or None for a root
         made before the hint existed or without a setup record. A hint, never a trust anchor: a stage that reads
         bytes from it checks each file's sha256 against the keeper's chain head (`KeeperTrust.chain_head`) and
-        refuses a mismatch. Refused (AN-14) when it is not an absolute path."""
+        refuses a mismatch. Refused (AN-14) when it is not an absolute path or holds a control character (NUL
+        among them)."""
         setup = self.setup()
         if setup is None or "start_model_dir" not in setup:
             return None
         value = setup["start_model_dir"]
-        if not (isinstance(value, str) and os.path.isabs(value)):
+        if not (isinstance(value, str) and os.path.isabs(value) and
+                not any(ord(c) < 32 or ord(c) == 127 for c in value)):
             raise _anchor(f"{SETUP}.start_model_dir", "the start model directory noted at create is not an absolute "
                           "path", "restore setup.json, or pass the start model's directory yourself")
         return Path(value)

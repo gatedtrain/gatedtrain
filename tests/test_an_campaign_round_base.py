@@ -174,12 +174,33 @@ class KeeperTrustChainHeadTest(KeeperProject, unittest.TestCase):
             self.kp.client.call("campaign_round_base", driver_project_id(proj), {"campaign": CID})
         self.assertEqual(cm.exception.problems[0].field, "args.campaign")
 
+    def test_an_answer_other_than_the_signed_round_open_is_refused(self) -> None:
+        proj = self.make("round1")
+        approve(self.kp.client, CID, 1)
+        self.kp.client.call("campaign_round_open", CID, {"project_id": driver_project_id(proj)})
+        trust = KeeperTrust(proj)
+        other = [{"name": "model.safetensors", "sha256": sha256_bytes(b"other weights")}]
+        for bad in ({"round": 1, "files": other}, {"round": 2, "files": START}):
+            real = trust.client.call
+            trust.client.call = lambda op, pr, args, bad=bad: bad if op == "campaign_round_base" else real(op, pr, args)
+            try:
+                with self.assertRaises(Refused) as cm:
+                    trust.chain_head()
+            finally:
+                trust.client.call = real
+            p = cm.exception.problems[0]
+            self.assertEqual((p.rule, p.field), ("AN-14", "campaign_round_base"), bad)
+            self.assertIn("round_open", p.message)
+        self.assertEqual(trust.chain_head(), START)                  # the signed one agrees
+
     def test_a_malformed_answer_is_refused(self) -> None:
         proj = self.make("round1")
         trust = KeeperTrust(proj)
         for bad in ({"round": 1, "files": [{"name": "x"}]}, {"round": 0, "files": START}, [], {"files": START},
                     {"round": 1, "files": [{"name": "a/b", "sha256": START[0]["sha256"]}]},
-                    {"round": 1, "files": []}):
+                    {"round": 1, "files": []}, {"round": 1, "files": [START[0], START[0]]},
+                    {"round": 1, "files": [{"name": "a\nb", "sha256": START[0]["sha256"]}]},
+                    {"round": 1, "files": [{"name": "a\x00b", "sha256": START[0]["sha256"]}]}):
             real = trust.client.call
             trust.client.call = lambda op, pr, args, bad=bad: bad if op == "campaign_round_base" else real(op, pr, args)
             try:
@@ -254,7 +275,7 @@ class StartModelHintTest(unittest.TestCase):
         root = self.base / "campaign-bad"
         self.create(root, str(self.model))
         setup = json.loads((root / SETUP).read_bytes())
-        for bad in ("model", 7, ""):
+        for bad in ("model", 7, "", "/a\x00b", "/a\nb"):
             (root / SETUP).write_bytes(canonical_json({**setup, "start_model_dir": bad}))
             with self.assertRaises(Refused) as cm:
                 CampaignTrust(root).start_model_dir()

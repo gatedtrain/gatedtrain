@@ -24,7 +24,8 @@ New:
   `KeeperTrust.chain_head()`: the file names and sha256 the round's baseline must list (round 1: the start files;
   later: the last accepted round's candidate), refused (AN-27) for a project that is not enrolled or a round that is
   no longer planned. A pipeline stage that only knows its project gets the chain head without a path from the agent;
-  the in-process trust backend refuses it.
+  the client checks it against the project's own signed `round_open` record (AN-14 on a mismatch), and the
+  in-process trust backend refuses it.
 - `campaign create` notes the absolute path of `--start-model DIR` in the campaign's `setup.json`
   (`CampaignTrust.start_model_dir()`, None for an older root): a hint where the start model's bytes are, never a
   trust anchor; a stage that reads them checks each file's sha256 against the keeper's chain head.
@@ -39,6 +40,11 @@ New:
   never PASS. When a close that stopped had already tested C, that close shows C's result (`closing.c`, checked by
   `campaign verify`). The model copies the closing tests share are read-only while they are scored (files 0400,
   directories 0500).
+- A campaign whose signed confirmation cannot be adopted (signed twice, a signature that fails, or other values than
+  the campaign document) no longer stops the keeper: the keeper starts, `campaign_status` shows the state `damaged`
+  (the states are `awaiting_confirmation`, `open`, `closing`, `closed` and `damaged`), and every other op of that
+  campaign, its rounds' registration and evaluation too, refuses with AN-12 until the state directory is restored
+  from a backup. The keeper writes no log, so nothing is printed at start; `campaign status` is where it shows.
 - A signed confirmation is noted only when it holds the campaign's current values, and `campaign confirm` refuses
   (AN-14) a signed confirmation whose values are not the ones its sentence was built from. `campaign create` removes
   the binding it made only when the keeper refused the open itself, and the binding file first, so a failed removal

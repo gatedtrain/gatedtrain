@@ -158,6 +158,9 @@ ROUND_STATES = {gates.PASS: "passed", gates.FAIL: "failed", gates.INCONCLUSIVE: 
 # What `campaign_status` shows of a round's state (design section 5.5): a settled round is `settled` whatever its
 # gate status, so FAIL, INCONCLUSIVE and a crash look the same; its one bit is `accepted`.
 SHOWN_ROUND_STATES = {"planned": "planned", "submitted": "submitted", "abandoned": "abandoned"}
+# A campaign's state as `campaign_status` shows it: `damaged` when its signed confirmation cannot be adopted
+# (`CampaignDamaged`; every other op of the campaign refuses with AN-12).
+CAMPAIGN_STATES = ("awaiting_confirmation", "open", "closing", "closed", "damaged")
 ROUND_RESULT_KEYS = ("round", "accepted", "alpha_spent", "alpha_earned", "wealth_after", "utc")
 # A campaign-owned attempt (a regression set's test, design section 5.2, 5.6): `owner` names the campaign, `purpose`
 # is `round` (the round's regression check, `round` = n) or `closing` (K8), in place of a project id.
@@ -212,6 +215,18 @@ def _num(x: Any) -> bool:
 def _damaged(rel: str) -> Refused:
     return _problem("AN-12", rel, "a keeper state file is damaged",
                     "restore the keeper's state directory from a backup")
+
+
+class CampaignDamaged(Refused):
+    """A campaign whose signed confirmation cannot be adopted (AN-12): the keeper still starts, `campaign_status`
+    shows the campaign `damaged` and every op that uses it refuses with this problem."""
+
+
+def _confirmation_damaged(rel: str) -> CampaignDamaged:
+    return CampaignDamaged([Problem(
+        "AN-12", rel, "the campaign's signed confirmation does not agree with its records or its campaign document "
+        "(signed twice, a signature that fails, or other values); the campaign's operations refuse",
+        "restore the keeper's state directory from a backup")])
 
 
 def _gpu_estimates(gpu_hours: float, max_rounds: int, round_hours: Any = None,
@@ -617,21 +632,15 @@ class KeeperState:
 
     @staticmethod
     def _regression_rows(margin: float) -> int:
-        """Rows a regression file needs at `margin` (true difference 0): twice the non-inferiority plan's n."""
-        pilot = {"sigma": sealed_eval.PILOT_SIGMA, "source": sealed_eval.PILOT_SOURCE}
-        clause = sealed_eval.power_clause(PLANNING_ALPHA, mde=0.0, margin=margin, kind="non_inferiority")
-        return int(round(gates.plan(clause, pilot, n_available=1)["n_required"] / sealed_eval.MAX_SEALED_FRACTION))
+        """Rows a regression file needs at `margin` (true difference 0): twice the non-inferiority plan's n
+        (`sealed_eval.regression_size`)."""
+        return sealed_eval.regression_size(PLANNING_ALPHA, margin=margin)["rows"]
 
     @staticmethod
     def _campaign_rows(round_mde: float, closing_margin: float) -> int:
-        """Distinct rows a target file needs for S and C in full at `round_mde` and `closing_margin`, as
-        `sealed_eval.split_campaign` sizes them (the larger superiority plan's n for each of S and C, over the sealed
-        fraction); its `more` is this minus the rows a file has."""
-        pilot = {"sigma": sealed_eval.PILOT_SIGMA, "source": sealed_eval.PILOT_SOURCE}
-        needed = max(gates.plan(clause, pilot, n_available=1)["n_required"] for clause in (
-            sealed_eval.power_clause(PLANNING_ALPHA, mde=round_mde),
-            sealed_eval.power_clause(PLANNING_ALPHA, mde=round_mde, margin=closing_margin)))
-        return int(round(2 * needed / sealed_eval.MAX_SEALED_FRACTION))
+        """Distinct rows a target file needs for S and C in full at `round_mde` and `closing_margin`
+        (`sealed_eval.campaign_size`, the plan `split_campaign` uses)."""
+        return sealed_eval.campaign_size(PLANNING_ALPHA, round_mde=round_mde, closing_margin=closing_margin)["rows"]
 
     def _seal_campaign(self, campaign_id: str, raw: bytes, data_sha256: str, round_mde: float,
                        closing_margin: float, accept_inconclusive: bool) -> dict:
@@ -990,20 +999,24 @@ class KeeperState:
     def _adopt_confirmation(self, campaign_id: str) -> dict:
         """The signed confirmation is committed when it is appended to the campaign's records; a stop before the
         campaign document noted it leaves `confirmation` null. Note the one signed confirmation now, only when it holds
-        the campaign's current values (`_confirmation_values`); more than one, or other values, is damage. Returns the
-        campaign document."""
+        the campaign's current values (`_confirmation_values`); more than one, a signature that fails or other values
+        is damage (`CampaignDamaged`, AN-12). Returns the campaign document."""
         doc = self.campaigns.get(campaign_id)
         if doc.get("confirmation") is not None:
             return doc
         signed = [env for env in self.campaigns.records(campaign_id) if env.get("kind") == "campaign_confirmation"]
         if not signed:
             return doc
+        rel = self.campaigns._rel(campaign_id)
         if len(signed) != 1:
-            raise _damaged(f"{self.campaigns._rel(campaign_id)}/records.jsonl")
-        record = signing.verify(signed[0], self.key.public_key(), kind="campaign_confirmation")
+            raise _confirmation_damaged(rel)
+        try:
+            record = signing.verify(signed[0], self.key.public_key(), kind="campaign_confirmation")
+        except Refused:
+            raise _confirmation_damaged(rel) from None
         if {k: v for k, v in record.items() if k not in ("sentence", "peer_uid", "utc")} != \
                 self._confirmation_values(doc):
-            raise _damaged(f"{self.campaigns._rel(campaign_id)}/campaign.json")
+            raise _confirmation_damaged(rel)
         doc = {**doc, "confirmation": signing.envelope_sha256(signed[0])}
         self.campaigns.update(campaign_id, doc)
         return doc
@@ -1069,9 +1082,13 @@ class KeeperState:
         can still fund a round test and the closing test after it, `campaign_rules.r_can_fund`; null when the guard
         was waived: one bit, so no set's wealth or which set ran low is shown) and the GPU hours used (the
         driver-reported ones plus the keeper's own, two decimals); never a score, effect, interval or status
-        reason."""
+        reason. `state` is one of `CAMPAIGN_STATES`: a campaign whose signed confirmation cannot be adopted
+        (`CampaignDamaged`) shows `damaged`, and its other ops refuse (AN-12)."""
         with self._mutex:
-            doc = self._sync_rounds(campaign_id)
+            try:
+                doc, damaged = self._sync_rounds(campaign_id), False
+            except CampaignDamaged:
+                doc, damaged = self.campaigns.get(campaign_id), True
             rounds = [{"n": r.get("n", i), "state": self._shown_state(r), "accepted": r.get("accepted") is True}
                       for i, r in enumerate(self.campaigns.rounds(campaign_id), 1)]
             regs = doc["regression"] if isinstance(doc["regression"], list) else []
@@ -1079,8 +1096,8 @@ class KeeperState:
                       "c": self._wealth(self._attempts(doc["closing_sealed_id"])),
                       "r_can_fund": all(r_can_fund(self._wealth(self._attempts(r["sealed_id"]))) for r in regs)
                       if regs else None}
-            shown = doc["status"] if doc["status"] != "open" or doc["confirmation"] is not None else \
-                "awaiting_confirmation"
+            shown = "damaged" if damaged else doc["status"] if doc["status"] != "open" or \
+                doc["confirmation"] is not None else "awaiting_confirmation"
             return {"state": shown,
                     "chain_head": doc["chain_head"], "rounds": rounds, "caps": doc["caps"], "wealth": wealth,
                     "gpu_hours_used": _shown_hours(sum(self._gpu_seconds(doc)) / 3600.0)}
@@ -1101,8 +1118,9 @@ class KeeperState:
         settle and the round's update is repaired by the next call. A round whose project holds an S attempt is
         `submitted` while the attempt is open, else `passed`, `failed`, `inconclusive` or `crashed` (MISSING).
         `accepted` is True for a pass when the regression guard was waived, False for a non-pass, and stays None
-        for a pass that the regression sets still have to hold (K7). Only an accepted round moves the head."""
-        doc = self.campaigns.get(campaign_id)
+        for a pass that the regression sets still have to hold (K7). Only an accepted round moves the head. A
+        confirmation signed but not noted is adopted first; one that cannot be is refused (`CampaignDamaged`)."""
+        doc = self._adopt_confirmation(campaign_id)
         atts = None
         head = doc["start_files"]
         first = None                                 # the campaign's first granted attempt: it fixes the deployment
@@ -1675,7 +1693,7 @@ class KeeperState:
                                "and margin are not the confirmed regression set's",
                                "build the regression registration from the campaign's confirmation")
         elif doc.get("enrolment") is not None:            # a round project: the campaign's confirmation, only
-            campaign = self.campaigns.get(doc["enrolment"]["campaign_id"])
+            campaign = self._adopt_confirmation(doc["enrolment"]["campaign_id"])
             claim = campaign["claim"]
             if campaign["confirmation"] is None or (claim["scorer"], claim["scorer_params"], claim["direction"],
                                                     claim["round_margin"]) != \
@@ -1862,8 +1880,8 @@ class KeeperState:
         envelope (`campaign_open`, `round_open` with step `open`): append each envelope a stored document holds to the
         campaign's records and, for a round, enrol its project and copy the envelope into the project's records; note
         a confirmation that was appended but not noted (`_adopt_confirmation`). Repeated safely; a document that holds
-        no envelope (a damaged or foreign one) is left alone, and so is a confirmation that cannot be adopted (its
-        campaign's ops refuse; the keeper still starts)."""
+        no envelope (a damaged or foreign one) is left alone, and so is a confirmation that cannot be adopted
+        (`CampaignDamaged`: the keeper still starts, the campaign shows `damaged` and its ops refuse)."""
         for campaign_id in self.campaigns.ids():
             doc = self.campaigns.get(campaign_id)
             if isinstance(doc.get("open_envelope"), dict):
@@ -1871,7 +1889,7 @@ class KeeperState:
             if "confirmation" in doc:
                 try:
                     self._adopt_confirmation(campaign_id)
-                except Refused:
+                except CampaignDamaged:              # `campaign_status` shows it damaged; its ops refuse (AN-12)
                     pass
             for r in self.campaigns.rounds(campaign_id):
                 env, pid, n = r.get("open_envelope"), r.get("project_id"), r.get("n")

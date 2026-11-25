@@ -64,6 +64,12 @@ def _anchor(field: str, message: str, fix: str = "check the keeper; a project st
     return _refuse("AN-14", field, message, fix)
 
 
+def _plain_name(name: Any) -> bool:
+    """A file name of 1 to 255 characters without a path, `.`/`..` or a control character."""
+    return isinstance(name, str) and 0 < len(name) <= 255 and "/" not in name and name not in (".", "..") and \
+        not any(ord(c) < 32 or ord(c) == 127 for c in name)
+
+
 def project_id(project: Project) -> str:
     """The id the keeper knows the project by: the sha256 of the canonical JSON of the project document (goal, data,
     pipeline, budget, creation time), so a copy of the binding in another project does not match."""
@@ -461,16 +467,24 @@ class KeeperTrust:
     def chain_head(self) -> list[dict]:
         """The files `[{name, sha256}]` this round project's baseline must list (`campaign_round_base`, K15): the
         campaign's chain head when the round was opened (round 1: the start files). Refused (AN-27) by the keeper when
-        the project is not enrolled or its round is no longer planned; a malformed answer is refused (AN-14). The
-        hashes are what the pipeline checks its baseline bytes against; a path never comes from the keeper."""
+        the project is not enrolled or its round is no longer planned; a malformed answer (a name with a path, a
+        control character or twice) is refused (AN-14), and so is one that is not the round and the start files of the
+        project's own signed `round_open` receipt (brought in by `sync`). The hashes are what the pipeline checks its
+        baseline bytes against; a path never comes from the keeper."""
         out = self._call("campaign_round_base")
         files = out.get("files") if isinstance(out, dict) else None
         n = out.get("round") if isinstance(out, dict) else None
         if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1 and isinstance(files, list) and files and
-                all(isinstance(f, dict) and set(f) == {"name", "sha256"} and isinstance(f["name"], str) and
-                    f["name"] and "/" not in f["name"] and f["name"] not in (".", "..") and isinstance(f["sha256"], str)
-                    and _SHA.fullmatch(f["sha256"]) for f in files)):
+                all(isinstance(f, dict) and set(f) == {"name", "sha256"} and _plain_name(f["name"]) and
+                    isinstance(f["sha256"], str) and _SHA.fullmatch(f["sha256"]) for f in files) and
+                len({f["name"] for f in files}) == len(files)):
             raise _anchor("campaign_round_base", "the keeper's chain head is malformed", "check the keeper")
+        self.sync()
+        opened = self.receipt("round_open", step="open", project_id=self.binding.project_id)
+        if opened is None or opened["record"].get("round") != n or \
+                opened["record"].get("start_files") != [[f["name"], f["sha256"]] for f in files]:
+            raise _anchor("campaign_round_base", "the keeper's chain head is not the round and start files of the "
+                          "project's signed round_open record", "check the keeper (`gatedtrain verify`)")
         return [{"name": f["name"], "sha256": f["sha256"]} for f in files]
 
     def alpha(self) -> dict:

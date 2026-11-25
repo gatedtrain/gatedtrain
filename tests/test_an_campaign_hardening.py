@@ -29,14 +29,17 @@ import test_an_campaign_verify as tv
 from test_an_campaign_cli import rows, run
 from test_an_campaign_close import Close
 from test_an_campaign_ops import CID, sentence_for
+from test_an_campaign_enrol import Rounds, approve_in_process
 from test_an_campaign_regression import TOY
+from test_an_keeper_attempts import arm
+from test_an_keeper_intake import project_id
 from gatedtrain.ainative import campaign_client, campaign_rules, sealed_eval, signing
 from gatedtrain.ainative.alpha_investing import PLANNING_ALPHA
 from gatedtrain.ainative.campaign_client import CampaignTrust
 from gatedtrain.ainative.keeper import state as state_mod
 from gatedtrain.ainative.keeper import texts
 from gatedtrain.ainative.keeper.state import KeeperState
-from gatedtrain.canonical import sha256_bytes
+from gatedtrain.canonical import canonical_json, sha256_bytes
 from gatedtrain.errors import Problem, Refused
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,6 +160,37 @@ class SkipAfterCTest(Close, unittest.TestCase):
             self.assertIn("closing", p.field)
             shutil.rmtree(self.root)
             self.root = self.write_root(env)
+
+    def test_skip_after_a_crashed_c_test(self) -> None:
+        """A C test left open by a stop while scoring settles as not passed at start; the skip close shows it."""
+        self.campaign(prefixes=("q",))
+        cand = self.accepted_round()
+        c_id = self.c_id()
+        real = KeeperState._score
+
+        def crash(state, att, *a, **kw):
+            if att.get("sealed_id") == c_id:
+                raise SystemExit("stopped while scoring C")
+            return real(state, att, *a, **kw)
+        KeeperState._score = crash
+        try:
+            with self.assertRaises(SystemExit):
+                self.close(cand)
+        finally:
+            KeeperState._score = real
+        (open_att,) = self.set_attempts(c_id)
+        self.assertIsNone(open_att.get("settle"))                   # left open by the stop
+        self.restart()
+        self.st.keeper_uid = os.getuid() + 1
+        env = self.st.campaign_close(CID, skip_closing_test=True, peer_uid=os.getuid())["report"]
+        rep = self.report(env)
+        (c_att,) = self.set_attempts(c_id)
+        self.assertIs(c_att["settle"]["record"]["passed"], False)
+        self.assertEqual(rep["headline"], "closing_test_not_run")
+        self.assertEqual((rep["closing"]["c"]["attempt_id"], rep["closing"]["c"]["passed"]),
+                         (c_att["attempt_id"], False))
+        self.root = self.write_root(env)
+        self.assertEqual(self.offline()["headline"], "closing_test_not_run")
 
     def test_skip_without_c_keeps_no_closing_row(self) -> None:       # unchanged: nothing tested, no row
         self.campaign(prefixes=("q",))
@@ -323,6 +357,91 @@ class CreateUnbindTest(unittest.TestCase):
         self.assertEqual((p["rule"], p["field"]), ("AN-14", "campaign_confirmation"))
         code, doc = run(["campaign", "confirm", str(root), "--yes"])            # the values as signed: confirmed
         self.assertEqual(code, 0, doc)
+
+
+# ---- fix round 1 of the K15 review --------------------------------------------------------------------------------
+
+
+class DamagedCampaignTest(Close, unittest.TestCase):
+    """A campaign whose signed confirmation cannot be adopted (it disagrees with the campaign document, is signed
+    twice, or its signature fails): the keeper starts, `campaign_status` says `damaged`, and every op that would use
+    the campaign refuses with AN-12 before anything is spent."""
+
+    def setUp(self) -> None:
+        self.setUp_campaign()
+
+    def damage(self, how: str) -> str:
+        self.campaign(prefixes=("q",))
+        pid = self.round(1, self.model0)                            # round 1 opened, intake and registration done
+        doc = self.st.campaigns.get(CID)
+        rel = self.dir / self.st.campaigns._rel(CID) / "records.jsonl"
+        envs = self.st.campaigns.records(CID)
+        (conf,) = [e for e in envs if e["kind"] == "campaign_confirmation"]
+        if how == "mismatch":
+            doc = {**doc, "train_rows": doc["train_rows"] + 1}
+        elif how == "duplicate":
+            twin = signing.sign(self.st.key, "campaign_confirmation", {**conf["record"], "utc": "2026-11-25T00:00:00Z"})
+            envs = [*envs, twin]
+        else:                                                       # bad signature: the record was edited
+            envs = [{**e, "record": {**e["record"], "sentence": e["record"]["sentence"] + " Edited."}}
+                    if e is conf else e for e in envs]
+        rel.write_bytes(b"".join(canonical_json(e) + b"\n" for e in envs))
+        self.st.campaigns.update(CID, {**doc, "confirmation": None})
+        self.restart()                                              # the keeper still starts
+        return pid
+
+    def assert_damaged(self, p: Problem) -> None:
+        self.assertEqual(p.rule, "AN-12", p)
+        self.assertIn("records", p.message)
+        self.assertIn("campaign document", p.message)
+        self.assertIn("backup", p.fix)
+
+    def check(self, how: str) -> None:
+        pid = self.damage(how)
+        status = self.status()
+        self.assertEqual(status["state"], "damaged")
+        self.assertEqual(set(status), {"state", "chain_head", "rounds", "caps", "wealth", "gpu_hours_used"})
+        s_before = len(self.set_attempts(self.s_id))
+        self.assert_damaged(self.refused(self.st.campaign_round_plan, CID))
+        self.assert_damaged(self.refused(approve_in_process, self.st, CID, 2))
+        other = project_id("round-x")
+        self.st.open_project(other)
+        self.assert_damaged(self.refused(self.st.campaign_round_open, CID, other))
+        self.assert_damaged(self.refused(self.st.campaign_round_base, pid))
+        self.assert_damaged(self.refused(self.st.register, pid, Rounds.registration(self.s_id, self.model0)))
+        self.assert_damaged(self.refused(self.st.evaluate, pid, self.reg_hash, arm(self.model0),
+                                         arm(self.candidate())))
+        self.assertEqual(len(self.set_attempts(self.s_id)), s_before)              # nothing granted
+        self.assertIsNone(self.st.campaigns.get(CID)["confirmation"])
+
+    def test_the_documented_campaign_states(self) -> None:
+        self.assertEqual(state_mod.CAMPAIGN_STATES, ("awaiting_confirmation", "open", "closing", "closed", "damaged"))
+        self.campaign(prefixes=("q",))
+        self.assertIn(self.status()["state"], state_mod.CAMPAIGN_STATES)
+
+    def test_mismatching_confirmation(self) -> None:
+        self.check("mismatch")
+
+    def test_duplicate_confirmation(self) -> None:
+        self.check("duplicate")
+
+    def test_bad_signature(self) -> None:
+        self.check("signature")
+
+
+class SharedSizingTest(unittest.TestCase):
+    def test_one_sizing_function_per_kind(self) -> None:
+        c = sealed_eval.campaign_size(PLANNING_ALPHA, round_mde=0.05, closing_margin=0.0)
+        self.assertEqual(c, {"n_needed": 1595, "rows": 6380})
+        self.assertEqual(KeeperState._campaign_rows(0.05, 0.0), c["rows"])
+        r = sealed_eval.regression_size(PLANNING_ALPHA, margin=0.05)
+        self.assertEqual(r["rows"], 3190)
+        self.assertEqual(KeeperState._regression_rows(0.05), r["rows"])
+        raw = rows(1000, "z")
+        s = sealed_eval.split_campaign(raw, sha256_bytes(raw), planning_alpha=PLANNING_ALPHA, round_mde=0.1,
+                                       closing_margin=0.02)
+        size = sealed_eval.campaign_size(PLANNING_ALPHA, round_mde=0.1, closing_margin=0.02)
+        self.assertEqual((s["n_needed"], s["more"]), (size["n_needed"], max(0, size["rows"] - 1000)))
 
 
 class ChangelogTest(unittest.TestCase):

@@ -354,9 +354,9 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   These numbers are not scores, but they tell a round that failed on S from one that passed S and failed on R.
   A round project's pipeline asks its own round's base with `campaign_round_base` (`KeeperTrust.chain_head()`,
   addressed by the enrolled project): the file names and sha256 its baseline must list, while the round is planned
-  in an open campaign (AN-27 otherwise). `campaign create` notes `--start-model DIR` in `setup.json` as
-  `start_model_dir`, a hint where the start model's bytes are; the stage that reads them checks every file's sha256
-  against that list.
+  in an open campaign (AN-27 otherwise), checked against the project's signed `round_open`. `campaign create` notes
+  `--start-model DIR` in `setup.json` as `start_model_dir`, a hint where the start model's bytes are; the stage that
+  reads them checks every file's sha256 against that list.
 - **Confirmation.** The keeper signs, and the person's sentence must name, the target's and every regression file's
   sha256 and sealed sizes, the claim's scorer and direction, both margins, `max_rounds` (at most 8),
   `max_consecutive_fails`, the GPU budget (with a per-round and a closing estimate) and every start file's sha256.
@@ -370,17 +370,21 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   final model from the last accepted round); a record sent with `--baseline`, `--final` or `campaign_check_regression`
   must list the right files but is not run. Before the campaign turns `closing` the keeper checks every closing
   registration, the generator and the evaluator, and copies and hashes both models; a refused close leaves the
-  campaign open, and the closing tests run on those copies, read-only while they are scored. With no accepted round the headline is `no_gain_found` and
-  nothing is tested. A round that passed S but whose regression check is still pending refuses the close, unless the
-  person passes `--abandon-pending`. When the closing test can never run, the person may pass `--skip-closing-test`:
-  nothing more is tested, and the report's `closing_test` names the reason class; a C test that a stopped close had
-  already run is shown as `closing.c`. After the close
+  campaign open, and the closing tests run on those copies, read-only while they are scored. With no accepted round
+  the headline is `no_gain_found` and nothing is tested. A round that passed S but whose regression check is still
+  pending refuses the close, unless the person passes `--abandon-pending`. When the closing test can never run, the
+  person may pass `--skip-closing-test`: nothing more is tested, and the report's `closing_test` names the reason
+  class; a C test that a stopped close had already run is shown as `closing.c`. After the close
   `campaign_check_regression` is refused. The headline is one of `PASS`, `no_gain_found`, `closing_test_not_passed`,
   `regression_guard_not_completed`, `regression_not_held` and `closing_test_not_run` (never a PASS); a waived guard is
   stated first in every summary.
 - **Repairs at start.** A keeper that stopped between storing a campaign or a round and appending its signed open
   envelope appends it (and enrols the round's project) when it starts; a confirmation signed before a stop is noted
-  then too.
+  then too. A campaign whose signed confirmation cannot be adopted (signed twice, a signature that fails, or other
+  values than the campaign document) does not stop the keeper: it starts, `campaign_status` shows the state `damaged`
+  (the states are `awaiting_confirmation`, `open`, `closing`, `closed` and `damaged`), and every other op of the
+  campaign, its rounds' registration and evaluation too, refuses with AN-12 until the keeper's state directory is
+  restored from a backup. The keeper keeps no log, so nothing is printed at start; `campaign status` shows it.
 - **Ordinary projects cannot register a non-inferiority or an equivalence clause** (`AN-7`, `registration.clause.type`):
   only a campaign's regression sets, which the keeper builds itself, use them.
 
