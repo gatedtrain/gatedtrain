@@ -331,6 +331,76 @@ rootful-access check does not cover sudo.
 
 Rules: AN-9, AN-22 to AN-24 (see the [test reference](../tests/README.md)).
 
+## Campaigns
+
+A campaign runs several rounds of improving one model against sealed sets that the keeper holds (design revision 27, 05
+section 18). The [README](../README.md#campaigns-preview) lists the person's steps and the defaults; this section says what
+the keeper enforces, what it exports and where the limits are. It needs a keeper (step 2).
+
+### Sets, rounds and the close
+
+- **Sets.** `campaign create` splits the target file into **S** (gates each round), **C** (the closing test, run once)
+  and the released rest, and each regression file into a sealed **R** set and its released rest. A campaign has at most
+  three R sets. The keeper holds every sealed row; the driver sees the released rows only.
+- **A round** is a project that the campaign enrols (`campaign round-open`, after the person's `campaign approve`).
+  The project's sealed test is on S, with the current best model as baseline. It must live under the campaign root and
+  cannot be one that was enrolled before, holds a sealed attempt or took in data. A round that passes S is checked on
+  every R set against the **start** model (`campaign_check_regression`; the enrolled project's `report` runs it and
+  returns the final round result). A round is accepted when S passed and every R set held. The signed round result
+  states only the accepted bit and the alpha numbers; the agent sees nothing else, and `gate` and `status` of an enrolled
+  project no longer show FAIL against INCONCLUSIVE.
+- **Caps** are signed when the person confirms: `max_rounds` (at most 8), `max_consecutive_fails`, the margins, the
+  sampler and the seeds (pinned across the rounds), and the GPU budget with a per-round and a closing estimate. R takes
+  at most `max_rounds` round tests and one closing test per set, S at most `max_rounds`, C exactly one.
+- **The close** (`campaign close`) tests the final model against the start model once on C (superiority at the closing
+  margin) and once on every R set (non-inferiority), signs the report and closes S, C and R. With no accepted round the
+  headline is `no_gain_found` and nothing is tested. A round that passed S but whose regression check is still pending
+  refuses the close, unless the person passes `--abandon-pending`. After the close `campaign_check_regression` is
+  refused. The headline is one of `PASS`, `no_gain_found`, `closing_test_not_passed`, `regression_guard_not_completed`
+  and `regression_not_held`; a waived guard is stated first in every summary.
+- **Ordinary projects cannot register a non-inferiority or an equivalence clause** (`AN-7`, `registration.clause.type`):
+  only a campaign's regression sets, which the keeper builds itself, use them.
+
+### The signed report and `campaign verify`
+
+The report lists every round (state, reason, alpha spent and earned), the closing test on C with its effect, interval and
+power, every R set's closing test, every attempt on S, C and R with its signed claim, grant, summary and settle
+envelopes (never the gate records or any item text), every campaign registration, the GPU hours (the keeper's own and the
+driver-reported ones, labelled) and the known-limit texts. `campaign verify` checks, against the keeper (`--keeper`) or a
+fingerprint, that every record is signed and names this campaign, the confirmation equals the open, one approval and one
+open exist per round, the chain of models is unbroken by file hash, every ledger replays and every grant equals the
+bid, the counts are within the caps, each held round has exactly one R test per set against the start model, the
+headline is recomputed, and every round project verifies. Exit 0 needs a keeper under another OS user without rootful
+Docker access; a same-user or rootful keeper, no anchor, or a round project that was not found gives exit 1.
+
+The keeper's guarantee (see [Guarantee](#guarantee)) carries a campaign clause: a campaign's round set is scored only for
+the round projects it enrolled, its closing and regression sets only by its own operations within the confirmed caps,
+and the closing set only once. `verify` still accepts the revision 25 text of 0.5.0 and 0.6.0 reports.
+
+### Limits
+
+- **Statistical resolution.** With 600 sealed rows per set (the smallest campaign) the smallest gain that can be seen
+  is about 0.08 (0.0815). A candidate whose R answers equal the start model's exactly has a zero-width interval; the
+  gate returns INCONCLUSIVE, the set counts as not held and the test costs R's alpha wealth.
+- **Cooperative parts.** The person's confirmation and approvals are only as strong as the user's account.
+  `campaign_account_gpu` takes driver-reported GPU seconds; the per-round GPU cap (1.5 times the estimate) and the
+  backend budget setting are the driver's job and not wired yet.
+- **Offline verify** cannot see a deleted record that nothing else names, and binds a round result to its round by number,
+  alpha numbers and time (`OFFLINE_ROUND_LIMIT`); the keeper's own GPU seconds cannot be recomputed offline.
+- **Crashes.** A crash in the middle of a round leaves an open attempt; the next `round-open` is refused until
+  `report` (or `gate`) settles it. A round that crashed during the sealed test gets no signed round result; its row says
+  `crashed`.
+- **Decoding mode.** A campaign pins the sampler and the seeds, but reports and the confirmation sentence do not yet say
+  whether the registered decoding is sampled or greedy (a 0.6.0 known limit).
+- **Stages.** Run the regression check before the `report` stage: a stage that is done is not rerun by `rerun`, so a
+  stale round result would not be refreshed. Round projects made in one second with the same goal, data and pipeline
+  share an id, so put the round number in the goal.
+- **Long operations.** `campaign_open`, `campaign_add_regression`, `campaign_check_regression` and `campaign_close` use the
+  long timeout (added to `LONG_OPS`); the ops that may run several sealed tests (`campaign_check_regression`,
+  `campaign_close`, `report`) wait one deadline per test.
+
+Rules: AN-7, AN-8, AN-14, AN-18, AN-26.
+
 ## Scenario packs
 
 A scenario pack is a distribution that registers its stages in the entry point group `gatedtrain.stages` (one class

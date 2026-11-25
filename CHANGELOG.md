@@ -4,6 +4,49 @@ Release notes, newest first. Each release lists what is new and what changes for
 "Rules" line at the end of a release names the rules behind the changes; the [test reference](tests/README.md) maps
 each rule to its tests.
 
+## Unreleased
+
+Campaigns for the AI-native path (design revision 27; see [Campaigns](docs/ai-native.md#campaigns)). The analysis code
+version stays `gatedtrain 0.3.0`: `gates.py` and the statistics did not change.
+
+New:
+
+- `gatedtrain campaign create | add-regression | confirm | approve | round-open | abandon | status | close | report |
+  verify`: several rounds of improving one model against sealed sets that the keeper holds (S for the rounds, C once at
+  the close, R regression sets), with per-round approval, signed caps, a signed closing report and a verifier.
+- Keeper ops `campaign_open`, `campaign_add_regression`, `campaign_confirm`, `campaign_round_plan`,
+  `campaign_approve_round`, `campaign_round_open`, `campaign_check_regression`, `campaign_account_gpu`,
+  `campaign_close`, `campaign_status`, `campaign_records`, and the signed `campaign_report`.
+- `campaign_open`, `campaign_add_regression`, `campaign_check_regression` and `campaign_close` are in `LONG_OPS`; the ops
+  that may run several sealed tests wait one long deadline per test.
+
+Changes for existing users:
+
+- **Ordinary projects can no longer register a `non_inferiority` or `equivalence` clause** (`AN-7`,
+  `registration.clause.type`). Only a campaign's regression sets use them. Reports never showed the clause type.
+- `campaign_check_regression` is refused after the close, even where a stored result exists.
+- The enrolled project's `report` runs the regression check and returns the final round result.
+- `gate` and `status` of an enrolled project no longer show FAIL against INCONCLUSIVE.
+- The keeper's guarantee text has a campaign clause. `verify` still accepts the previous text, so 0.5.0 and 0.6.0
+  reports verify as before.
+- Round projects must live under the campaign root.
+
+Known limits (read before running a campaign):
+
+- The smallest campaign (600 sealed rows per set) can see a gain of about 0.08 (0.0815), not 0.05.
+- A candidate whose R answers equal the start model's exactly has a zero-width interval and gets INCONCLUSIVE; the set
+  counts as not held and the test costs R's alpha wealth.
+- Confirmations and approvals are cooperative: they are only as strong as the user's account.
+- Offline `verify` cannot detect a deleted record that nothing else names and binds a round result to its round by number
+  and alpha numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both.
+- A crash that leaves an open attempt blocks `round-open` until `report` runs.
+- The sampler and the seeds are pinned across the rounds.
+- GPU hours are driver-reported; the per-round project GPU cap (1.5 times the estimate) and the backend budget setting
+  are the driver's job and not yet wired.
+- Reports and the confirmation do not yet state the decoding mode (the 0.6.0 known limit stays).
+
+Rules: AN-7, AN-8, AN-14, AN-18, AN-26.
+
 ## Changes in 0.6.0
 
 The analysis code version stays `gatedtrain 0.3.0`: `gates.py` did not change, and the one change in `registration.py`

@@ -75,6 +75,65 @@ report and shows control runs that FAIL or come out INCONCLUSIVE on purpose.
 | External training runs | You train with your own framework (for example TRL or NeMo RL) on your GPU. A recipe repository's adapter reads the run's outputs, and `ext-collect` gates them. gatedtrain does not start the training itself. | [External runs](https://github.com/gatedtrain/gatedtrain/blob/main/docs/external-runs.md) |
 | AI-native projects (preview) | `gatedtrain project` runs one goal through fixed stages and seals part of your data for the test itself. On Linux, a keeper (a service under its own OS user) can hold the sealed data and sign every record. | [AI-native projects](https://github.com/gatedtrain/gatedtrain/blob/main/docs/ai-native.md) |
 
+## Campaigns (preview)
+
+A campaign lets an agent improve a model over several rounds against sealed test data, with a keeper that counts every
+look at that data. One campaign seals three kinds of set from your labelled data: **S**, which gates each round's
+candidate, **C**, which is tested once, at the close, on the final model, and **R**, one or more regression sets that
+the final model must not fall below by more than a stated margin. Each round is an ordinary project that the campaign
+enrols; a round is accepted only if it passes S against the current best model and the R check holds against the start
+model. The agent sees only whether a round was accepted, never a score.
+
+The person takes these steps (every `campaign` command takes the campaign directory, `root`):
+
+```sh
+gatedtrain campaign create ROOT --keeper SOCKET --data target.jsonl --scorer NAME --start-model DIR \
+    --regression-data other.jsonl --regression-name math     # seals S, C and R and shows what to confirm
+gatedtrain campaign add-regression ROOT --regression-data more.jsonl --regression-name code   # before confirm
+gatedtrain campaign confirm ROOT                             # you read the sentence and type yes
+gatedtrain campaign approve ROOT                             # per-round approval: shows this round's GPU estimate
+gatedtrain campaign round-open ROOT --project ROUND_PROJECT  # the round project lives under ROOT
+gatedtrain campaign status ROOT                              # state, rounds, caps and GPU hours, never a score
+gatedtrain campaign close ROOT --final FINAL.json --baseline START.json   # the one test on C, then the signed report
+gatedtrain campaign report ROOT                              # print the closed campaign's signed report
+gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint FP
+```
+
+- **Caps and defaults.** `--max-rounds 3` (at most 8) and `--max-consecutive-fails 2`: the campaign stops being open
+  to new rounds after that many rounds in a row that were not accepted. `--round-margin 0` (the gain a round must show
+  on S), `--closing-margin 0.05` (the gain the final model must show on C), `--regression-margin 0.05` (the largest
+  drop that still counts as held), `--round-mde 0.05` (the gain the sets are sized for). The GPU budget defaults to
+  (rounds x 0.8 + 0.5) x 1.25 hours; `--no-regression-guard` waives the regression check and every report says so
+  first. A target file needs about 6,380 distinct rows for a 0.05 gain and 3,190 more for a regression set;
+  with less, `--accept-inconclusive` plans the sets for the largest gain the rows support and says so.
+- **Per-round approval.** Every round needs your own `campaign approve`, which shows the round's cost and the hours
+  left. The keeper accepts it only from your OS user, and one approval serves one round.
+- **What it guarantees.** The sealed sets are held and scored by the keeper under its own OS user. A round set is
+  scored only for the projects the campaign enrolled, C only once, R only by the campaign's own operations and within
+  the caps you confirmed. The agent cannot change the caps, the scorer or the margins after your confirmation. The
+  closing report is signed, lists every attempt on S, C and R, and `campaign verify` replays the alpha ledgers and
+  checks the chain of models, the caps and the counts. With a keeper under another OS user and no rootful Docker
+  access, the guarantee is the one in [AI-native projects](https://github.com/gatedtrain/gatedtrain/blob/main/docs/ai-native.md#guarantee).
+- **Limits, stated honestly.**
+  - At 600 sealed rows per set (the smallest campaign, about 2,400 rows) the smallest gain that can be seen is about
+    0.08 (0.0815), not 0.05.
+  - A candidate whose answers on R equal the start model's exactly gets a zero-width interval, which is INCONCLUSIVE,
+    and counts as not held; its test also costs R's alpha wealth.
+  - Approvals and confirmations are cooperative: they are only as strong as your OS account. GPU hours are
+    driver-reported (the keeper adds the hours it saw itself); the per-round project cap (1.5 times the estimate) and
+    the backend budget setting are the driver's job and are not wired yet.
+  - `verify` run offline cannot detect a deleted round result and binds a round result to its round by number and alpha
+    numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both. Attempts exist only in the signed report.
+  - A crash that leaves an open attempt blocks the next `round-open` until the round's `report` runs.
+  - The sampler and the seeds are pinned across the rounds. The decoding mode (sampled or greedy) is not yet stated in
+    reports or in your confirmation sentence.
+  - A campaign is not a proof that the model improved for any purpose beyond C and R: the false-pass rate of an
+    agent that hill-climbs on noise is bounded by the alpha rule and was simulated (0 of 200 campaigns with no true
+    gain), not proved for every agent.
+
+See [AI-native projects](https://github.com/gatedtrain/gatedtrain/blob/main/docs/ai-native.md#campaigns) for the
+details.
+
 ## Learn more
 
 The guides below are also published as a website: <https://gatedtrain.github.io/gatedtrain/>.

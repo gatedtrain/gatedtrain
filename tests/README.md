@@ -2024,3 +2024,18 @@ rootful launch rules keep their golden commands, configuration hashes and labels
 | AN-14 (extended) | `verify` exits 1 when the keeper's `hello` says `owner_has_root_docker` (a `hello` without the field counts as true), and under any anchor on a report stating any guarantee but the separate-user one (the downgraded, the revision 23, the same-user or an unknown text), each named in a warning; the driver sends `compute` with the report only when the backend recorded a job, and unreadable job records send none and warn | `tests/test_an_rootful.py`, `tests/test_an_keeper_cli.py` |
 | AN-19 (extended) | `setup keeper --inference-image sha256:<64 hex> --eval-tree DIR --docker-host URL` prints the options into `ExecStart=` | `tests/test_an_setup_host.py`, `tests/test_an_keeper_cli.py` |
 | all | End to end with fake runtimes: the batch pipeline with a keeper and the backend to a PASS report (`compute.keeper.containers` 2, `compute.backend.jobs` 1, one `0.00` GPU log row, `verify --keeper` exit 1 for the same-user keeper); a preempted train job retried once; a driver killed while the train job runs, then the stage run again in a new process reattaches; no sealed input in any output, project file, job log, job record, output directory or fake daemon state; `ext-launch` on the stand-in adapter with a rootless host file prints `--user 0:0` and `--device nvidia.com/gpu=all`; the test switches of `run_cli.py` make the Docker CLI runtime and the `nvidia-smi` probe raise (and every subprocess finds a `docker` and an `nvidia-smi` on its `PATH` that only leave a mark); the stand-in distribution's entry points resolve | `tests/test_an_backend_e2e.py` |
+
+## 15. Campaigns (design revision 27, 05 section 18)
+
+A campaign runs rounds of improving one model against sealed sets S (rounds), C (closing, once) and R (regression sets). The test files below read the keeper through its real socket where noted.
+
+| Area | What is checked | Tests |
+|---|---|---|
+| Sets and sizing | the split of the target file and of each regression file, the data-too-small check (AN-6) and the sizes the planner gives | `tests/test_an_campaign_sizing.py`, `tests/test_an_campaign_store.py` |
+| Rules and caps | round admission (max rounds, consecutive fails, hard ceiling of 8, GPU reserve) | `tests/test_an_campaign_rules.py` |
+| Open and confirm | the campaign document, regression sets, the person-only confirmation | `tests/test_an_campaign_ops.py` |
+| Rounds | enrolment of round projects, chain head by file hash, per-round approval and GPU accounting, the signed round result | `tests/test_an_campaign_enrol.py`, `tests/test_an_campaign_approval.py`, `tests/test_an_campaign_round_result.py` |
+| Regression and close | the non-inferiority check against the start model, the closing test on C and R, the signed report, refusals after the close | `tests/test_an_campaign_regression.py`, `tests/test_an_campaign_close.py` |
+| CLI and verify | `gatedtrain campaign ...`, the exit codes of `campaign verify`, the offline checks of the signed records | `tests/test_an_campaign_cli.py`, `tests/test_an_campaign_verify.py` |
+| End to end, leakage | a three-round campaign with a crash round on a real keeper process, no sealed input or score in any output; a simulation of an agent that hill-climbs on noise (0 of 200 campaigns with no true gain end in PASS) | `tests/test_an_campaign_e2e.py`, `tests/test_an_campaign_leakage.py` |
+| Docs | the README section, the changelog entry, the guide's guarantee text and the design revision named by CI and the development guide agree; no host paths | `tests/test_an_campaign_docs.py` |
