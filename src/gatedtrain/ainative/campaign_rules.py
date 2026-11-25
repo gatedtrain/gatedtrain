@@ -1,0 +1,66 @@
+"""AN-26 (campaign): pure admission rules for the next round of a self-rewriting campaign (design section 5.4).
+
+No I/O. Refusals carry the rule, the field and a fix; they never quote sealed-derived values (wealth, scores).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ..errors import Problem
+from .alpha_investing import bid, can_bid, settle
+
+RULE = "AN-26"
+HARD_CEILING = 8
+
+
+@dataclass(frozen=True)
+class Caps:
+    max_rounds: int = 3
+    max_consecutive_fails: int = 2
+    ceiling: int = 8
+
+
+def failed_bids(wealth: float) -> list[float]:
+    """The bids of consecutive non-pass attempts from `wealth`, until no bid is allowed (the planning bids)."""
+    out: list[float] = []
+    while can_bid(wealth):
+        alpha = bid(wealth)
+        out.append(alpha)
+        wealth = settle(wealth, alpha, False)["wealth_after"]
+    return out
+
+
+def _problem(field: str, message: str, fix: str) -> Problem:
+    return Problem(RULE, field, message, fix)
+
+
+def admit_round(*, rounds_submitted: int, consecutive_fails: int, caps: Caps, s_wealth: float,
+                r_wealths: list[float], gpu_hours_left: float, round_gpu_hours: float,
+                closing_gpu_hours: float, any_passed: bool) -> list[Problem]:
+    """Problems that forbid starting another round; an empty list means the round is admitted.
+
+    `any_passed` does not relax any check: the round about to start may itself be the first pass, so the closing
+    reserves (R wealth, GPU hours) are always required."""
+    problems: list[Problem] = []
+    limit = min(caps.max_rounds, caps.ceiling, HARD_CEILING)
+    if rounds_submitted >= limit:
+        problems.append(_problem("max_rounds", "the campaign has used all the sealed round attempts it allows",
+                                 "close the campaign with the closing test, or stop"))
+    if consecutive_fails >= caps.max_consecutive_fails:
+        problems.append(_problem("max_consecutive_fails", "the last rounds did not pass, so the campaign must stop",
+                                 "close the campaign; a new campaign needs new sealed data"))
+    if not can_bid(s_wealth):
+        problems.append(_problem("s_wealth", "the round set's alpha wealth cannot fund another attempt",
+                                 "close the campaign; the alpha ledger of this set has run out"))
+    for wealth in r_wealths:
+        alpha = bid(wealth) if can_bid(wealth) else 0.0
+        after = settle(wealth, alpha, False)["wealth_after"] if alpha else wealth
+        if not can_bid(wealth) or not can_bid(after):
+            problems.append(_problem("r_wealth", "a regression set could not fund the closing test after a failed "
+                                     "round test", "close the campaign without starting another round"))
+            break
+    if gpu_hours_left < round_gpu_hours + closing_gpu_hours:
+        problems.append(_problem("gpu_hours", "the remaining GPU budget does not cover one more round plus the "
+                                 "closing test", "close the campaign, or raise gpu_hours before starting"))
+    return problems
