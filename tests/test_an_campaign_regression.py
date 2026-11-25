@@ -19,6 +19,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -34,7 +35,7 @@ from gatedtrain.ainative import scorers, signing, trust_stages
 from gatedtrain.ainative.alpha_investing import INITIAL_WEALTH, PLANNING_ALPHA
 from gatedtrain.ainative.keeper.state import KeeperState
 from gatedtrain.canonical import canonical_json, sha256_bytes
-from gatedtrain.errors import Refused
+from gatedtrain.errors import Problem, Refused
 from gatedtrain.testing import synthetic_pack as pack
 from _support import FIXTURES
 
@@ -544,6 +545,45 @@ class ReportRunsTheCheckTest(Campaign, unittest.TestCase):
         self.assertEqual(self.check(1, cand), {"held": True})               # the fix: model_0 sent by hand, by hash
         self.assertIs(self.round_result(pid)["accepted"], True)
 
+    def test_refused_evaluate_keeps_no_record(self) -> None:
+        self.campaign(prefixes=("q",))
+        cand = self.candidate(q=HOLD)
+        pid = self.round(1, self.model0)
+        real = KeeperState._grant
+
+        def refuse(state, *a, **kw):
+            raise Refused([Problem("AN-15", "alpha", "test: refused before the grant", "none")])
+        KeeperState._grant = refuse
+        try:
+            self.refused(self.st.evaluate, pid, self.reg_hash, arm(self.model0), arm(cand))
+        finally:
+            KeeperState._grant = real
+        self.assertFalse(self.kept_dir().exists())                          # nothing pinned by a refusal
+        att = self.st.evaluate(pid, self.reg_hash, arm(self.model0), arm(cand))
+        self.st.gate(pid, att["attempt_id"])
+        self.assertEqual((self.kept("model_0"), self.kept("round-1")), (arm(self.model0), arm(cand)))
+
+    def test_stop_between_acceptance_and_round_result_signs_it_once(self) -> None:
+        self.campaign(prefixes=("q",))
+        cand = self.candidate(q=HOLD)
+        pid, _ = self.submit(1, self.model0, cand)
+        real = KeeperState._finish_regression
+
+        def stop(state, *a, **kw):                     # the acceptance is committed, its round result not signed
+            raise RuntimeError("test: a stop")
+        KeeperState._finish_regression = stop
+        try:
+            with self.assertRaises(RuntimeError):
+                self.check(1, cand)
+        finally:
+            KeeperState._finish_regression = real
+        self.assertIs(self.round_result(pid)["accepted"], True)
+        time.sleep(1.1)                     # a later second: a second signing would differ (utc), not deduplicate
+        self.assertIs(self.round_result(pid)["accepted"], True)
+        self.assertEqual(self.check(1, cand), {"held": True})
+        self.assertEqual([e["record"]["accepted"] for e in self.st.records(pid) if e["kind"] == "round_result"],
+                         [True])                                             # signed once
+        self.assertEqual(len(self.r_attempts("q")), 1)
 
 if __name__ == "__main__":
     unittest.main()

@@ -173,6 +173,8 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
                 mock.patch("sys.stdin", io.StringIO("")):
             code = cli.main(list(argv))
         self.outputs += [out.getvalue(), err.getvalue()]
+        if code == 0:
+            self.assertEqual(err.getvalue(), "", argv)          # a command that succeeds writes nothing to stderr
         return code, out.getvalue(), err.getvalue()
 
     def file(self, name: str, raw: bytes) -> Path:
@@ -265,9 +267,10 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
         self.assertEqual(files_of(model0), files_of({"files": model0_files}))
         self.go(p1, "report")
         self.assertEqual(self.status(root)["rounds"], [{"n": 1, "state": "settled", "accepted": False}])
-        with self.assertRaises(Exception) as cm:                 # no regression check after a round that failed
+        with self.assertRaises(Refused) as cm:                   # no regression check after a round that failed
             trust.check_regression(1, arm(model0), arm(self.read(p1, "train", "model")))
-        self.refusals.append([pr.line() for pr in getattr(cm.exception, "problems", [])])
+        self.assertEqual((cm.exception.problems[0].rule, cm.exception.problems[0].field), ("AN-26", "round"))
+        self.refusals.append([pr.line() for pr in cm.exception.problems])
 
         models = self.kp.state / "campaigns" / cid.removeprefix("sha256:") / "models"
         self.assertEqual(sorted(p.name for p in models.iterdir()), ["model_0.json", "round-1.json"])
@@ -397,17 +400,24 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
         # output the agent can read, or in anything the CLI printed
         sealed = self.sealed_inputs()
         self.assertGreater(len(sealed), 3 * 1595 - 1)
-        quoted = {json.dumps(s) for s in sealed}
+        # raw strings, whole tokens: `t3-17` is found in any text (JSON, markdown, plain CLI output), `t3-170` is not it
+        found = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, sorted(sealed))) + r")(?![\w-])").findall
+        one = sorted(sealed)[0]
+        self.assertEqual((found(f"a {one}."), found(f"{one}0 x{one}")), ([one], []))
         visible = [*self.outputs, json.dumps(self.refusals)]
-        visible.append(json.dumps([self.kp.client.call("records", driver_project_id(p), {}) for p in projects.values()]))
+        visible.append(json.dumps([self.kp.client.call("records", driver_project_id(p), {})
+                                   for p in projects.values()]))
         visible.append(json.dumps(self.kp.client.call("campaign_records", cid, {})))
         visible.append(json.dumps(self.kp.client.call("campaign_status", cid, {})))
         for i, text in enumerate(visible):
-            self.assertEqual([q for q in quoted if q in text], [], f"output {i} holds a sealed input")
-        for path in root.rglob("*"):
+            self.assertEqual(found(text), [], f"output {i} holds a sealed input")
+        scanned = 0
+        for path in root.rglob("*"):                   # every file: JSON, JSONL, YAML, markdown, logs
             if path.is_file():
                 text = path.read_text(encoding="utf-8", errors="replace")
-                self.assertEqual([q for q in quoted if q in text], [], f"{path.relative_to(root)} holds a sealed input")
+                self.assertEqual(found(text), [], f"{path.relative_to(root)} holds a sealed input")
+                scanned += 1
+        self.assertGreater(scanned, 40)
 
 
 if __name__ == "__main__":

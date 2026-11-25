@@ -1996,9 +1996,6 @@ class KeeperState:
                                    f"are not the {len(rnd['start_files'])} files of round {rnd['n']}'s start model "
                                    "(the campaign's chain head)", "materialise the base from the chain head the "
                                    "keeper reports (`campaign_status`), not from another directory")
-                if rnd is not None:                         # the records the round's regression check runs on
-                    self._keep_round_models(doc["enrolment"]["campaign_id"], rnd["n"], files["baseline"],
-                                            (base_rec, base_sha), (cand_rec, cand_sha))
                 wealth = self._wealth(atts)
                 if not ai.can_bid(wealth):
                     raise _problem("AN-15", "alpha", f"the next bid {ai.bid(wealth):.6g} is below the smallest "
@@ -2010,6 +2007,10 @@ class KeeperState:
                                   len(atts) + 1, full, ev, files=files if rnd is not None else None)
                 if rnd is not None:
                     self._sync_rounds(doc["enrolment"]["campaign_id"])         # the round is submitted
+                    # after the grant, so a refusal before it never keeps a record: the records the round's
+                    # regression check runs on (model_0 only from a granted attempt on the start files)
+                    self._keep_round_models(doc["enrolment"]["campaign_id"], rnd["n"], files["baseline"],
+                                            (base_rec, base_sha), (cand_rec, cand_sha))
                 try:
                     self._score(att, full, found, fn, runs["baseline"], runs["candidate"], ev, copies, batch=gen)
                 except Exception as exc:                    # after the grant: the attempt settles, not passed
@@ -2273,6 +2274,10 @@ class KeeperState:
         accepted until K7 signs the final result (`_put_round_result` again). The set is never closed."""
         pid = doc["project_id"]
         cid, n = doc["enrolment"]["campaign_id"], doc["enrolment"]["round"]
+        done = [r for r in self.campaigns.rounds(cid) if r["n"] == n and r.get("project_id") == pid and
+                isinstance(r.get("regression"), dict) and isinstance(r["regression"].get("held"), bool)]
+        if done:              # the check finished: its final result, signed now if a stop came before (never twice)
+            self._finish_regression(cid, done[0])
         stored = self._read_json(self._round_result_rel(pid), SCHEMA_STORED_ROUND_RESULT)
         if stored is not None:
             signing.verify(stored["envelope"], self.key.public_key(), kind="round_result")
@@ -2330,10 +2335,11 @@ class KeeperState:
 
     def _keep_round_models(self, campaign_id: str, n: int, base_files: list, base: tuple[dict, str],
                            cand: tuple[dict, str]) -> None:
-        """At `evaluate` of round n, before the grant, with both arms' records hash-checked and their files copied
-        and hashed by the keeper: keep the candidate's record as `round-<n>`, and the baseline's as `model_0` when
-        its files are the campaign's start files and no model_0 is kept yet (a later round's baseline is the chain
-        head). The keeper's own `report` runs the round's regression check on them; they are never sent back."""
+        """At `evaluate` of round n, right after the grant (a refused request keeps nothing), with both arms' records
+        hash-checked and their files copied and hashed by the keeper: keep the candidate's record as `round-<n>`, and
+        the baseline's as `model_0` when its files are the campaign's start files and no model_0 is kept yet (a later
+        round's baseline is the chain head). The keeper's own `report` runs the round's regression check on them;
+        they are never sent back."""
         doc = self.campaigns.get(campaign_id)
         if base_files == doc["start_files"] and self._campaign_model(campaign_id, "model_0") is None:
             self._write_json(self._campaign_model_rel(campaign_id, "model_0"), {

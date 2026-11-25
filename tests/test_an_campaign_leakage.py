@@ -36,6 +36,19 @@ CAPS = Caps(max_rounds=HARD_CEILING, max_consecutive_fails=HARD_CEILING)      # 
 NOMINAL = 0.05                           # alpha_investing.TARGET_ALPHA, the level the report's guarantee names
 CPU_BUDGET_S = 120.0
 SEED = 20261124
+# the negative control and the closing-test stress: fewer trials and a smaller bootstrap (the registration's own
+# `bootstrap.replicates`, a parameter `decide` reads), so the file stays within about two minutes of CPU
+CONTROL_CAMPAIGNS, CONTROL_ROUNDS, CONTROL_ALPHA, CONTROL_REPLICATES = 60, 8, 0.05, 500
+STRESS_CAMPAIGNS, STRESS_ROUNDS, STRESS_REPLICATES = 400, 3, 2000
+
+
+def _bound(n: int) -> float:
+    """0.05 + 3 standard errors of a rate of 0.05 over n campaigns."""
+    return NOMINAL + 3 * math.sqrt(NOMINAL * (1 - NOMINAL) / n)
+
+
+def _replicates(full: dict, n: int) -> dict:
+    return {**full, "bootstrap": {**full["bootstrap"], "replicates": n}}
 
 
 def _rows(prefix: str, n: int) -> bytes:
@@ -176,6 +189,48 @@ def _campaign(k: int, n_s: int, n_r: int, stats: dict) -> bool:
     return bool(c_pass) and r_held is True
 
 
+def _flip(rng: np.random.Generator, head: np.ndarray, p: float) -> np.ndarray:
+    flips = rng.random(len(head)) < p
+    if not flips.any():
+        flips[0] = True                                  # the keeper refuses a candidate equal to its baseline
+    return head ^ flips
+
+
+def _broken_campaign(k: int, n_s: int) -> bool:
+    """The NEGATIVE CONTROL, a deliberately broken procedure: the same adaptive agent and the same models as
+    `_campaign`, but every round is tested on S at a fixed alpha of 0.05 (no alpha-investing, no wealth), up to 8
+    rounds, and the headline is PASS as soon as any round's S test passes (no closing test on fresh data). Real
+    `decide` and the real S registration, with a smaller bootstrap."""
+    rng = np.random.default_rng([SEED, 1, k])
+    model0 = rng.random(n_s) < 0.5
+    full = _replicates(_Registrations(k).s, CONTROL_REPLICATES)
+    head, p = model0, 0.1
+    for n in range(1, CONTROL_ROUNDS + 1):
+        cand = _flip(rng, head, p)
+        if _gate(full, head, cand, alpha=CONTROL_ALPHA, tag=f"{k}:broken:{n}"):
+            return True
+        p = min(0.5, p * 2)
+    return False
+
+
+def _accept_all_campaign(k: int, n_s: int) -> bool:
+    """The closing-test stress: a stub in place of the S stage accepts EVERY round (true gain 0, so a broken round
+    gate at its worst), the agent's head moves every round, and the headline rests on the closing test alone: one
+    test of the final head against model_0 on C, on C's fresh ledger (`bid(INITIAL_WEALTH)`), with the keeper's own
+    `_closing_registration` and the real `decide` (smaller bootstrap). The regression guard is waived here, so R
+    cannot mask a false PASS on C."""
+    rng = np.random.default_rng([SEED, 2, k])
+    model0 = rng.random(2 * n_s) < 0.5
+    s, c = slice(0, n_s), slice(n_s, 2 * n_s)
+    head, p = model0, 0.1
+    for _ in range(STRESS_ROUNDS):
+        head = _flip(rng, head, p)                      # accepted by the stub, whatever S says
+        p = max(0.005, p / 2)
+    assert (head[s] != model0[s]).any() and (head[c] != model0[c]).any()
+    c_ledger = _Ledger()
+    return bool(c_ledger.test(_replicates(_Registrations(k).c, STRESS_REPLICATES), model0[c], head[c], f"{k}:C"))
+
+
 class HillClimbingLeakageTest(unittest.TestCase):
     def test_hill_climbing_agent_false_pass_rate(self) -> None:
         """Evidence for I2 (design section 5.5), not a proof: 200 campaigns of an agent that adapts to the one-bit
@@ -201,7 +256,15 @@ class HillClimbingLeakageTest(unittest.TestCase):
         same bit); the margins are the most permissive the CLI allows (round and closing margin 0, regression margin
         0.05) and one regression set is used. Not modelled: an agent with other information than the round bits,
         correlated items, or near-duplicates of sealed items in the released rows (stated in the report's
-        known_limits)."""
+        known_limits).
+
+        Where the bound comes from: here it is carried mainly by S's alpha-investing, which lets only a few campaigns
+        (5 of 200) accept any round, so the closing test is reached rarely and this test alone could not catch a
+        broken closing test. Two more tests in this file cover that: the negative control (below) shows the harness
+        does detect a broken procedure, and the accept-every-round variant (below) stresses the closing test on C by
+        itself. The closing test's own correctness (one test on
+        C, against model_0, at its registered margin) is covered by the K8 unit tests
+        (`tests/test_an_campaign_close.py`)."""
         start = time.process_time()
         n_s, n_r = _sizes()
         self.assertEqual((n_s, n_r), (1595, 1595))
@@ -218,6 +281,30 @@ class HillClimbingLeakageTest(unittest.TestCase):
         self.assertGreater(min(stats["s_gain"]), 0.0)          # every accepted head is better on S than model_0 ...
         self.assertLess(abs(float(np.mean(stats["c_gain"]))), 0.03)    # ... and not on C
         self.assertLess(time.process_time() - start, CPU_BUDGET_S)
+
+    def test_negative_control_broken_procedure_exceeds_bound(self) -> None:
+        """The harness can fail: the broken procedure of `_broken_campaign` (fixed alpha 0.05 per round, 8 rounds,
+        headline = any round's S PASS), with the same adaptive agent and true gain 0, gives a false-PASS rate far
+        above the bound the real procedure is held to (asserted with a margin: at least twice the bound for 200
+        campaigns)."""
+        start = time.process_time()
+        n_s, _ = _sizes()
+        passes = sum(_broken_campaign(k, n_s) for k in range(CONTROL_CAMPAIGNS))
+        rate = passes / CONTROL_CAMPAIGNS
+        self.assertGreater(rate, 2 * _bound(N_CAMPAIGNS), passes)
+        self.assertLess(time.process_time() - start, 30.0)
+
+    def test_closing_test_holds_the_level_when_every_round_is_accepted(self) -> None:
+        """What the closing test is for: even when every round is accepted with a true gain of 0 (a stub in place of
+        the S stage), the headline, which then rests on the one closing test on fresh C (real `decide`, the keeper's
+        real closing registration, C's fresh alpha-investing bid; bootstrap of 2,000 replicates), is a false PASS in
+        at most 0.05 + 3 standard errors of 400 campaigns. Evidence, not a proof; the regression guard is waived in
+        this variant."""
+        start = time.process_time()
+        n_s, _ = _sizes()
+        passes = sum(_accept_all_campaign(k, n_s) for k in range(STRESS_CAMPAIGNS))
+        self.assertLessEqual(passes / STRESS_CAMPAIGNS, _bound(STRESS_CAMPAIGNS), passes)
+        self.assertLess(time.process_time() - start, 40.0)
 
 
 if __name__ == "__main__":
