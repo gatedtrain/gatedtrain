@@ -14,7 +14,10 @@ environment record once.
 `open_project`, `intake` (optional `accept_inconclusive`), `sealed_summary`, `confirm_metric`, `register`,
 `registration`, `latest_registration`, `records`, `has_record`, and the attempt ops `alpha`, `evaluate`
 (`registration_hash`, `baseline`, `candidate`), `gate` (`attempt_id`) and `report` (optional `compute`, AN-10), each
-taking exactly the args it names. A refusal after a spend (`RefusedAfterSpend`) carries the spend's signed envelopes
+taking exactly the args it names; and the campaign ops `campaign_open` (`data_b64`, `data_sha256`, `claim`, `caps`,
+`gpu_hours`, `start_files`, optional `round_mde` and `accept_inconclusive`), `campaign_add_regression` (`name`,
+`data_b64`, `data_sha256`, optional `margin`), `campaign_confirm` (`sentence`, owner uid only) and `campaign_status`,
+whose request carries the campaign id in its `project` field. A refusal after a spend (`RefusedAfterSpend`) carries the spend's signed envelopes
 in `result`.
 
 `hello` also states the rootful-access detection (AN-21, `rootful.owner_root_docker` on `Keeper.host_view`, run per
@@ -133,16 +136,32 @@ def _state_op(fn: Callable[[KeeperState, str, dict, int], object], required: tup
     return handler
 
 
-def _intake(state: KeeperState, project: str, args: dict, peer: int) -> dict:
+def _data(args: dict) -> bytes:
     text = args["data_b64"]
     try:
         if not isinstance(text, str):
             raise ValueError("not text")
-        raw = base64.b64decode(text.encode("ascii"), validate=True)
+        return base64.b64decode(text.encode("ascii"), validate=True)
     except (ValueError, binascii.Error, UnicodeEncodeError):
         raise protocol.refused("args.data_b64", "the data are not standard base64 text",
                                "send the data file's bytes in standard base64") from None
-    return state.intake(project, raw, args["data_sha256"], accept_inconclusive=args.get("accept_inconclusive", False))
+
+
+def _intake(state: KeeperState, project: str, args: dict, peer: int) -> dict:
+    return state.intake(project, _data(args), args["data_sha256"],
+                        accept_inconclusive=args.get("accept_inconclusive", False))
+
+
+def _campaign_open(state: KeeperState, campaign: str, args: dict, peer: int) -> dict:
+    return state.campaign_open(campaign, _data(args), args["data_sha256"], claim=args["claim"], caps=args["caps"],
+                               gpu_hours=args["gpu_hours"], start_files=args["start_files"],
+                               round_mde=args.get("round_mde", 0.05),
+                               accept_inconclusive=args.get("accept_inconclusive", False))
+
+
+def _campaign_add_regression(state: KeeperState, campaign: str, args: dict, peer: int) -> dict:
+    return state.campaign_add_regression(campaign, _data(args), args["data_sha256"], name=args["name"],
+                                         margin=args.get("margin", 0.05))
 
 
 def _confirm(state: KeeperState, project: str, args: dict, peer: int) -> dict:
@@ -167,6 +186,14 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
                           ("registration_hash", "baseline", "candidate")),
     "gate": _state_op(lambda st, pr, a, peer: st.gate(pr, a["attempt_id"]), ("attempt_id",)),
     "report": _state_op(lambda st, pr, a, peer: st.report(pr, a.get("compute")), (), ("compute",)),
+    # campaigns: the request's `project` field carries the campaign id
+    "campaign_open": _state_op(_campaign_open, ("data_b64", "data_sha256", "claim", "caps", "gpu_hours",
+                                                "start_files"), ("round_mde", "accept_inconclusive")),
+    "campaign_add_regression": _state_op(_campaign_add_regression, ("name", "data_b64", "data_sha256"),
+                                         ("margin",)),
+    "campaign_confirm": _state_op(lambda st, pr, a, peer: st.campaign_confirm(pr, a["sentence"], peer),
+                                  ("sentence",)),
+    "campaign_status": _state_op(lambda st, pr, a, peer: st.campaign_status(pr)),
 }
 
 

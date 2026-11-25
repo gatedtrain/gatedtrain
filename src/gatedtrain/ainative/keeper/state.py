@@ -10,7 +10,10 @@ Layout under the state directory (every file mode 0600, every directory 0700, ne
 
 - `intakes/<data hex>.json`: one per data file taken in; the commit point of an intake. Holds the training rows, the
   sealed summary and power bodies, the first project that took it in, the sorted input hashes of the sealed rows and
-  of the rows released as training.
+  of the rows released as training. A campaign's target file (`campaign_open`) also names its closing set C as
+  `closing_sealed_id` (S is `sealed_id`, both sets' inputs count as sealed) and the first project is the campaign id;
+  a campaign's regression file is an intake record of its own whose first project is the campaign id.
+- `campaigns/<hex>/`: the campaign document, its rounds and records (`campaigns.CampaignStore`, design section 5.2).
 - `sets/<sealed hex>/items.json`: the sealed items (canonical JSON; the file's sha256 is the sealed set id);
   `sets/<sealed hex>/closed`: present once a report closed the set;
   `sets/<sealed hex>/root_docker_seen.json`: written once, at the first check on the set that found rootful access
@@ -73,6 +76,7 @@ from __future__ import annotations
 import errno
 import fcntl
 import json
+import math
 import os
 import pwd
 import re
@@ -91,6 +95,7 @@ from ... import gates
 from ...errors import Problem, Refused
 from ...registration import check_contents, resolved_evaluator_hash
 from .. import alpha_investing as ai, scorers, sealed_eval, signing
+from ..campaign_rules import HARD_CEILING
 from ..batch import BatchGenerator, BatchRunner
 from ..alpha_investing import PLANNING_ALPHA
 from ..project import _utc_now, _write_atomic
@@ -117,6 +122,8 @@ NEW_DATA_FIX = "a new test needs new labelled data"
 PASSED_FIX = "this project passed; write its report"
 MAX_SENTENCE_CHARS = 4000
 CONFIRMED_KEYS = ("scorer", "scorer_params", "direction", "margin")
+CAMPAIGN_CLAIM_KEYS = ("scorer", "scorer_params", "direction", "round_margin", "closing_margin")
+MAX_REGRESSION_SETS = 3
 
 _SHA = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -160,6 +167,8 @@ class KeeperState:
             self.key = self._signing_key()
             self._remove_copies(self.dir / MODELS_DIR)          # leftovers of a keeper that stopped while scoring
             self._load_index()
+            from .campaigns import CampaignStore              # lazy: campaigns imports this module
+            self.campaigns = CampaignStore(self)
         except BaseException:
             self.close()
             raise
@@ -436,7 +445,354 @@ class KeeperState:
             self._check_set(rec["sealed_id"])
             return self._result(rec, doc["reused"])["sealed_summary"]
 
-    # ---- rootful-access detection (AN-21) ------------------------------------------------------------------------
+    # ---- campaigns (design section 5.2, 5.4a, 5.5) --------------------------------------------------------------
+
+    def _check_data(self, raw: Any, data_sha256: Any) -> None:
+        _check_sha(data_sha256, "data_sha256", "AN-16")
+        if not isinstance(raw, bytes) or len(raw) > MAX_DATA_BYTES:
+            raise _problem("AN-6", "data", f"the data file is larger than 64 MiB ({MAX_DATA_BYTES} bytes)",
+                           "split the data or use a smaller sample")
+        if sha256_bytes(raw) != data_sha256:
+            raise _problem("AN-16", "data_sha256", "the data received do not have the sha256 that was sent",
+                           "send the data file and its sha256 unchanged")
+
+    def _distinct_inputs(self, raw: bytes) -> tuple[int, int]:
+        """(distinct rows, rows that may be sealed) of a data file; refuses (AN-16) inputs sealed before, by count.
+        Checked before a split, so nothing is stored and the split's own sizing never sees an empty set."""
+        unique, _ = sealed_eval.dedup(sealed_eval.parse_rows(raw))
+        inputs = {r["ihash"] for r in unique}
+        again = len(inputs & self._sealed)
+        if again:
+            raise _problem("AN-16", "data", f"{again:,} of the {len(inputs):,} distinct inputs were sealed in an "
+                           "earlier sealed set (the item is the input; a changed label or order does not make it new)",
+                           NEW_DATA_FIX)
+        return len(inputs), len(inputs - self._released)
+
+    def _summaries(self, sealed: list[dict], train: list[dict], sealed_id: str) -> dict:
+        shown = {str(r["label"]) for r in train}
+        counts: dict[str, int] = {}
+        for item in sealed:
+            key = str(item["label"])
+            if key in shown:                             # no label text that only the sealed part holds
+                counts[key] = counts.get(key, 0) + 1
+        return {"n": len(sealed), "manifest_sha256": sealed_id, "label_counts": counts,
+                "label_counts_other": len(sealed) - sum(counts.values())}
+
+    def _store_set(self, rows: list[dict]) -> str:
+        items = canonical_json(rows)
+        sealed_id = sha256_bytes(items)
+        self._write(f"sets/{_hex(sealed_id)}/items.json", items)
+        return sealed_id
+
+    @staticmethod
+    def _regression_rows(margin: float) -> int:
+        """Rows a regression file needs at `margin` (true difference 0): twice the non-inferiority plan's n."""
+        pilot = {"sigma": sealed_eval.PILOT_SIGMA, "source": sealed_eval.PILOT_SOURCE}
+        clause = sealed_eval.power_clause(PLANNING_ALPHA, mde=0.0, margin=margin, kind="non_inferiority")
+        return int(round(gates.plan(clause, pilot, n_available=1)["n_required"] / sealed_eval.MAX_SEALED_FRACTION))
+
+    def _seal_campaign(self, campaign_id: str, raw: bytes, data_sha256: str, round_mde: float,
+                       closing_margin: float, accept_inconclusive: bool) -> dict:
+        """Split the target file into S, C and the released rows (`split_campaign`), refusing before anything is
+        stored; then write both sets and the intake record (the commit point), which names C as
+        `closing_sealed_id` and holds both sets' inputs as sealed."""
+        n, eligible = self._distinct_inputs(raw)
+        if min(int(n * sealed_eval.MAX_SEALED_FRACTION) // 2, eligible // 2) < 1:
+            raise _problem("AN-6", "data", f"the target data have {n:,} distinct rows ({eligible:,} that may be "
+                           "sealed), too few to seal one row in each of the round set S and the closing set C",
+                           "add labelled rows (at the default round_mde of 0.05 a campaign needs 6,380 distinct rows)")
+        s = sealed_eval.split_campaign(raw, data_sha256, planning_alpha=PLANNING_ALPHA, round_mde=round_mde,
+                                       closing_margin=closing_margin, train_only=frozenset(self._released))
+        each = s["n_sealed_each"]
+        if not s["conclusive"] and not accept_inconclusive:        # as intake's AN-6; nothing is stored yet
+            total = int(round(2 * s["n_needed"] / sealed_eval.MAX_SEALED_FRACTION))
+            points = f"{s['mde'] * 100:.1f}"
+            raise _problem("AN-6", "accept_inconclusive",
+                           f"the target data have {n:,} distinct rows; a campaign that can reliably see a gain of "
+                           f"{round_mde * 100:g} points needs {total:,} ({2 * s['n_needed']:,} sealed in S and C, as "
+                           f"many released), plus {self._regression_rows(0.05):,} for each regression set at the "
+                           f"default margin; short by {s['more']:,}. With these rows S and C get {each:,} sealed "
+                           f"items each, which can see a gain of about {points} points (accept_inconclusive)",
+                           f"add {s['more']:,} labelled rows, or send accept_inconclusive true, which plans S and C for "
+                           f"the largest effect these rows support (about {points} points) and says so in every "
+                           "report")
+        s_id, c_id = self._store_set(s["s"]), self._store_set(s["c"])
+        sealed_hashes = set(s["s_input_hashes"]) | set(s["c_input_hashes"])
+        rec = {"schema": SCHEMA_INTAKE, "schema_version": STATE_SCHEMA_VERSION, "data_sha256": data_sha256,
+               "sealed_id": s_id, "closing_sealed_id": c_id, "first_project_id": campaign_id, "utc": _utc_now(),
+               "train_rows": s["train"], "sealed_summary": self._summaries(s["s"], s["train"], s_id),
+               "closing_summary": self._summaries(s["c"], s["train"], c_id),
+               "power": {"n_unique": s["n_unique"], "n_sealed": each, "n_needed": s["n_needed"], "mde": s["mde"],
+                         "target_mde": round_mde, "alpha": PLANNING_ALPHA, "power": sealed_eval.DEFAULT_POWER,
+                         "sigma": sealed_eval.PILOT_SIGMA, "conclusive_expected": s["conclusive"],
+                         "n_more_examples": s["more"], "planning_alpha": PLANNING_ALPHA,
+                         "closing_margin": closing_margin},
+               "sealed_input_hashes": sorted(sealed_hashes),
+               "released_input_hashes": sorted(set(s["input_hashes"]) - sealed_hashes)}
+        self._write_json(f"intakes/{_hex(data_sha256)}.json", rec)       # the commit point
+        self._index_intake(rec)
+        return rec
+
+    def _seal_regression(self, campaign_id: str, raw: bytes, data_sha256: str, margin: float) -> dict:
+        n, eligible = self._distinct_inputs(raw)
+        if min(int(n * sealed_eval.MAX_SEALED_FRACTION), eligible) < 1:
+            raise _problem("AN-6", "data", f"the regression data have {n:,} distinct rows ({eligible:,} that may be "
+                           "sealed), too few to seal one row", "add labelled rows")
+        s = sealed_eval.split_regression(raw, data_sha256, planning_alpha=PLANNING_ALPHA, margin=margin,
+                                         train_only=frozenset(self._released))
+        if not s["conclusive"]:
+            rows = int(round(s["n_needed"] / sealed_eval.MAX_SEALED_FRACTION))
+            raise _problem("AN-6", "data", f"the regression data have {n:,} distinct rows; a regression set at a "
+                           f"margin of {margin * 100:g} points needs {rows:,} ({s['n_needed']:,} sealed, as many "
+                           f"released); short by {s['more']:,}",
+                           f"add {s['more']:,} labelled rows, or choose a larger margin")
+        r_id = self._store_set(s["sealed"])
+        sealed_hashes = set(s["sealed_input_hashes"])
+        rec = {"schema": SCHEMA_INTAKE, "schema_version": STATE_SCHEMA_VERSION, "data_sha256": data_sha256,
+               "sealed_id": r_id, "first_project_id": campaign_id, "utc": _utc_now(), "train_rows": s["train"],
+               "sealed_summary": self._summaries(s["sealed"], s["train"], r_id),
+               "power": {"n_unique": s["n_unique"], "n_sealed": s["n_sealed"], "n_needed": s["n_needed"],
+                         "mde": s["mde"], "margin": margin, "alpha": PLANNING_ALPHA,
+                         "power": sealed_eval.DEFAULT_POWER, "sigma": sealed_eval.PILOT_SIGMA,
+                         "conclusive_expected": s["conclusive"], "n_more_examples": s["more"],
+                         "planning_alpha": PLANNING_ALPHA},
+               "sealed_input_hashes": sorted(sealed_hashes),
+               "released_input_hashes": sorted(set(s["input_hashes"]) - sealed_hashes)}
+        self._write_json(f"intakes/{_hex(data_sha256)}.json", rec)       # the commit point
+        self._index_intake(rec)
+        return rec
+
+    @staticmethod
+    def _campaign_claim(claim: Any) -> dict:
+        if not isinstance(claim, dict) or set(claim) != set(CAMPAIGN_CLAIM_KEYS):
+            raise _problem("AN-18", "claim", "the claim is not {scorer, scorer_params, direction, round_margin, "
+                           "closing_margin}", "send the scorer, its parameters, the direction and both margins")
+        spec = scorers.resolve(claim["scorer"])
+        params = scorers.evaluator_entry(spec, claim["scorer_params"]).get("params", {})
+        if claim["direction"] != spec.direction:
+            raise _problem("AN-7", "claim.direction", f"scorer {spec.name} is {spec.direction}",
+                           f"use direction {spec.direction}, or pick another scorer")
+        for key in ("round_margin", "closing_margin"):
+            if not (_num(claim[key]) and 0 <= claim[key] <= MAX_MARGIN):
+                raise _problem("AN-7", f"claim.{key}", f"the margin is not a number from 0 to {MAX_MARGIN}",
+                               "give the smallest gain that counts, as a fraction of the score (0.05 is 5 points)")
+        return {"scorer": spec.name, "scorer_params": params, "direction": spec.direction,
+                "round_margin": float(claim["round_margin"]), "closing_margin": float(claim["closing_margin"])}
+
+    @staticmethod
+    def _campaign_caps(caps: Any) -> dict:
+        if not isinstance(caps, dict) or set(caps) != {"max_rounds", "max_consecutive_fails"} or \
+                not all(isinstance(v, int) and not isinstance(v, bool) for v in caps.values()):
+            raise _problem("AN-26", "caps", "the caps are not {max_rounds, max_consecutive_fails} as whole numbers",
+                           "send max_rounds (default 3) and max_consecutive_fails (default 2)")
+        if not 1 <= caps["max_rounds"] <= HARD_CEILING:
+            raise _problem("AN-26", "caps.max_rounds", f"max_rounds is not from 1 to {HARD_CEILING}",
+                           f"choose at most {HARD_CEILING} rounds (default 3)")
+        if not 1 <= caps["max_consecutive_fails"] <= caps["max_rounds"]:
+            raise _problem("AN-26", "caps.max_consecutive_fails", "max_consecutive_fails is not from 1 to max_rounds",
+                           "choose a number from 1 to max_rounds (default 2)")
+        return {"max_rounds": caps["max_rounds"], "max_consecutive_fails": caps["max_consecutive_fails"]}
+
+    @staticmethod
+    def _start_files(files: Any) -> list[list[str]]:
+        """The start model's files as sorted `[name, sha256]` pairs (the chain head's form)."""
+        if not (isinstance(files, list) and files and all(isinstance(f, dict) and set(f) == {"name", "sha256"}
+                                                          for f in files)):
+            raise _problem("AN-26", "start_files", "start_files is not a non-empty list of {name, sha256}",
+                           "send each file of the start model with its sha256")
+        pairs = []
+        for f in files:
+            name = f["name"]
+            if not (isinstance(name, str) and 0 < len(name) <= 255 and "/" not in name and "\0" not in name
+                    and name not in (".", "..")):
+                raise _problem("AN-26", "start_files.name", "a file name is not a plain name of 1 to 255 characters",
+                               "send the file names of the model directory, without a path")
+            pairs.append([name, _check_sha(f["sha256"], "start_files.sha256", "AN-26")])
+        if len({p[0] for p in pairs}) != len(pairs):
+            raise _problem("AN-26", "start_files.name", "a file name appears twice", "send each file once")
+        return sorted(pairs)
+
+    def _campaign_result(self, doc: dict) -> dict:
+        rec = self._intake_record(doc["data_sha256"])
+        if rec is None or rec.get("closing_sealed_id") != doc["closing_sealed_id"]:
+            raise _damaged(f"{self.campaigns._rel(doc['campaign_id'])}/campaign.json")
+        self._check_set(rec["sealed_id"])
+        out = self._result(rec, False)
+        out["sealed_summary"]["closing"] = rec["closing_summary"]
+        return {"campaign_id": doc["campaign_id"], "s_sealed_id": rec["sealed_id"],
+                "c_sealed_id": rec["closing_sealed_id"], "train_rows": out["train_rows"],
+                "sealed_summary": out["sealed_summary"], "power": out["power"], "reused": False}
+
+    def campaign_open(self, campaign_id: str, raw: bytes, data_sha256: str, *, claim: dict, caps: dict,
+                      gpu_hours: float, start_files: list, round_mde: float = 0.05,
+                      accept_inconclusive: bool = False) -> dict:
+        """Open a campaign on a target data file: seal S (round gates) and C (closing test), release the rest as
+        training rows and store the campaign with its claim, caps, GPU budget and start files (chain head). Every
+        argument is checked and the data are sized before anything is stored (AN-6, AN-16, AN-26). The same open
+        again returns the stored result; one campaign runs per target set, whatever its id. Returns
+        `{campaign_id, s_sealed_id, c_sealed_id, train_rows, sealed_summary, power, reused}`."""
+        with self._mutex:
+            _check_sha(campaign_id, "campaign", "AN-26")
+            if not isinstance(accept_inconclusive, bool):
+                raise _problem("AN-6", "accept_inconclusive", "accept_inconclusive is not true or false",
+                               "send true or false, or leave it out")
+            self._check_data(raw, data_sha256)
+            settings = {"data_sha256": data_sha256, "claim": self._campaign_claim(claim),
+                        "caps": self._campaign_caps(caps), "start_files": self._start_files(start_files),
+                        "accept_inconclusive": accept_inconclusive}
+            if not (_num(round_mde) and 0 < round_mde <= MAX_MARGIN):
+                raise _problem("AN-6", "round_mde", f"round_mde is not a number above 0 and at most {MAX_MARGIN}",
+                               "give the smallest round gain the sets are sized for (default 0.05)")
+            if not (_num(gpu_hours) and math.isfinite(gpu_hours) and gpu_hours > 0):
+                raise _problem("AN-26", "gpu_hours", "gpu_hours is not a positive number",
+                               "send the campaign's GPU budget in hours")
+            settings.update(round_mde=float(round_mde), gpu_hours=float(gpu_hours))
+            existing = self.campaigns._load(campaign_id)
+            if existing is not None:
+                if {k: existing.get(k) for k in settings} != settings:
+                    raise _problem("AN-26", "campaign", "this campaign is already open with other settings",
+                                   "use the stored campaign (`campaign_status`), or open a new one on new data")
+                self.campaigns.append_record(campaign_id, existing["open_envelope"])
+                return self._campaign_result(existing)
+            rec = self._intake_record(data_sha256)
+            if rec is not None:
+                if self.campaigns.by_target_set(rec["sealed_id"]) is not None:
+                    raise _problem("AN-26", "data", "these data already have a campaign (open or closed)",
+                                   "use that campaign; " + NEW_DATA_FIX)
+                if rec.get("closing_sealed_id") is None or rec["first_project_id"] != campaign_id:
+                    raise _problem("AN-16", "data", "these data were taken in before, so their sealed rows cannot "
+                                   "be a campaign's", NEW_DATA_FIX)
+            else:                                                  # (else: an open that stopped after the seal)
+                rec = self._seal_campaign(campaign_id, raw, data_sha256, settings["round_mde"],
+                                          settings["claim"]["closing_margin"], accept_inconclusive)
+            heads = settings["start_files"]
+            body = {"campaign_id": campaign_id, "target_sealed_id": rec["sealed_id"],
+                    "closing_sealed_id": rec["closing_sealed_id"], **settings, "approval": "per_round",
+                    "utc": _utc_now()}
+            env = signing.sign(self.key, "campaign_open", body)
+            doc = {**body, "created_utc": body["utc"], "n_unique": rec["power"]["n_unique"],
+                   "n_sealed_each": rec["power"]["n_sealed"], "train_rows": len(rec["train_rows"]),
+                   "regression": [], "status": "open", "confirmation": None, "chain_head": heads,
+                   "gpu_hours_used": 0.0, "open_envelope": env}
+            del doc["utc"]
+            self.campaigns.open(campaign_id, doc)
+            self.campaigns.append_record(campaign_id, env)
+            return self._campaign_result(doc)
+
+    def campaign_add_regression(self, campaign_id: str, raw: bytes, data_sha256: str, *, name: str,
+                                margin: float = 0.05) -> dict:
+        """Seal a regression set R from a regression file (non-inferiority plan at `margin`); at most
+        `MAX_REGRESSION_SETS` per campaign, each name once, only before the confirmation. Refused before anything
+        is stored. Returns `{regression_sealed_id, train_rows, power}`."""
+        with self._mutex:
+            doc = self.campaigns.get(campaign_id)
+            if not (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name)):
+                raise _problem("AN-26", "name", "the name is not 1 to 64 letters, digits, '_', '.' or '-'",
+                               "name the regression set, such as math")
+            if not (_num(margin) and 0 < margin <= MAX_MARGIN):
+                raise _problem("AN-7", "margin", f"the margin is not a number above 0 and at most {MAX_MARGIN}",
+                               "give the largest loss that still counts as held (default 0.05, 5 points)")
+            self._check_data(raw, data_sha256)
+            margin = float(margin)
+            for reg in doc["regression"]:
+                if reg["name"] == name:
+                    if (reg["data_sha256"], reg["margin"]) != (data_sha256, margin):
+                        raise _problem("AN-26", "name", "the campaign has a regression set of this name",
+                                       "give each regression set its own name")
+                    return self._regression_result(reg)
+            if doc["confirmation"] is not None or doc["status"] != "open":
+                raise _problem("AN-26", "regression", "the campaign's regression sets were fixed at its confirmation",
+                               "open a new campaign on new data for other regression sets")
+            if len(doc["regression"]) >= MAX_REGRESSION_SETS:
+                raise _problem("AN-26", "regression", f"the campaign has {MAX_REGRESSION_SETS} regression sets, "
+                               "the most it takes", "drop a regression set from the plan")
+            rec = self._intake_record(data_sha256)
+            if rec is not None:
+                if rec["first_project_id"] != campaign_id or rec.get("closing_sealed_id") is not None or \
+                        any(r["data_sha256"] == data_sha256 for r in doc["regression"]):
+                    raise _problem("AN-16", "data", "these data were taken in before, so their sealed rows cannot "
+                                   "be a new regression set", NEW_DATA_FIX)
+            else:                                                  # (else: an add that stopped after the seal)
+                rec = self._seal_regression(campaign_id, raw, data_sha256, margin)
+            reg = {"name": name, "data_sha256": data_sha256, "n_unique": rec["power"]["n_unique"],
+                   "sealed_id": rec["sealed_id"], "n_sealed": rec["power"]["n_sealed"], "margin": margin}
+            self.campaigns.update(campaign_id, {**doc, "regression": [*doc["regression"], reg]})
+            return self._regression_result(reg)
+
+    def _regression_result(self, reg: dict) -> dict:
+        rec = self._intake_record(reg["data_sha256"])
+        if rec is None or rec["sealed_id"] != reg["sealed_id"]:
+            raise _damaged(f"intakes/{_hex(reg['data_sha256'])}.json")
+        self._check_set(rec["sealed_id"])
+        out = self._result(rec, False)
+        return {"regression_sealed_id": rec["sealed_id"], "train_rows": out["train_rows"], "power": out["power"]}
+
+    def campaign_confirm(self, campaign_id: str, sentence: str, peer_uid: int) -> dict:
+        """Record and sign the owner's confirmation of the campaign (`campaign_confirmation`): the claim and margins,
+        every data file's hash and sizes, the caps, the GPU budget and the start files. The sentence shown to the
+        person must name every data file's sha256 and every sealed set's size. Returns the envelope; the same
+        confirmation again returns the one on record."""
+        with self._mutex:
+            doc = self.campaigns.get(campaign_id)
+            if peer_uid != self.owner_uid:
+                raise _problem("AN-18", "peer", "the confirmation did not come from the owner uid",
+                               "confirm the campaign as the user the keeper serves")
+            if not (isinstance(sentence, str) and sentence.strip() and len(sentence) <= MAX_SENTENCE_CHARS):
+                raise _problem("AN-18", "sentence", f"the sentence is not a text of 1 to {MAX_SENTENCE_CHARS} "
+                               "characters", "send the plain sentence that was shown to the user")
+            named = [("the target data's sha256", doc["data_sha256"]),
+                     ("the size of S and C", doc["n_sealed_each"])]
+            for reg in doc["regression"]:
+                named += [(f"regression set {reg['name']}'s sha256", reg["data_sha256"]),
+                          (f"regression set {reg['name']}'s size", reg["n_sealed"])]
+            for what, value in named:
+                forms = (value,) if isinstance(value, str) else (f"{value:,}", str(value))
+                if not any(f in sentence for f in forms):
+                    raise _problem("AN-18", "sentence", f"the sentence does not name {what}",
+                                   "show the person every data file's sha256 and every sealed set's size, and send "
+                                   "that sentence")
+            record = {"campaign_id": campaign_id, "claim": doc["claim"],
+                      "target": {"data_sha256": doc["data_sha256"], "n_unique": doc["n_unique"],
+                                 "s_sealed_id": doc["target_sealed_id"], "c_sealed_id": doc["closing_sealed_id"],
+                                 "n_sealed_each": doc["n_sealed_each"], "train_rows": doc["train_rows"],
+                                 "round_mde": doc["round_mde"]},
+                      "regression": doc["regression"], "caps": doc["caps"], "gpu_hours": doc["gpu_hours"],
+                      "start_files": doc["start_files"], "accept_inconclusive": doc["accept_inconclusive"],
+                      "approval": doc["approval"], "sentence": sentence, "peer_uid": peer_uid}
+            for env in self.campaigns.records(campaign_id):   # the same confirmation again: the one on record
+                if env.get("kind") == "campaign_confirmation" and \
+                        {k: v for k, v in env["record"].items() if k != "utc"} == record:
+                    break
+            else:
+                if doc["confirmation"] is not None:
+                    raise _problem("AN-26", "campaign", "the campaign was confirmed already",
+                                   "a confirmed campaign is fixed; open a new campaign on new data to change it")
+                env = signing.sign(self.key, "campaign_confirmation", {**record, "utc": _utc_now()})
+                self.campaigns.append_record(campaign_id, env)
+            digest = signing.envelope_sha256(env)
+            if doc["confirmation"] is None:
+                self.campaigns.update(campaign_id, {**doc, "confirmation": digest})
+            elif doc["confirmation"] != digest:
+                raise _problem("AN-26", "campaign", "the campaign was confirmed already",
+                               "a confirmed campaign is fixed; open a new campaign on new data to change it")
+            return env
+
+    def campaign_status(self, campaign_id: str) -> dict:
+        """What the agent may see of a campaign (design section 5.5): its state, chain head, each round's state and
+        one `accepted` bit, the caps, each set's alpha wealth and the GPU hours used; never a score, effect,
+        interval or status reason."""
+        with self._mutex:
+            doc = self.campaigns.get(campaign_id)
+            rounds = [{"n": r.get("n", i), "state": r.get("state"), "accepted": r.get("accepted") is True}
+                      for i, r in enumerate(self.campaigns.rounds(campaign_id), 1)]
+            wealth = {"s": self._wealth(self._attempts(doc["target_sealed_id"])),
+                      "c": self._wealth(self._attempts(doc["closing_sealed_id"])),
+                      "r": [self._wealth(self._attempts(r["sealed_id"])) for r in doc["regression"]]}
+            return {"state": "awaiting_confirmation" if doc["confirmation"] is None else doc["status"],
+                    "chain_head": doc["chain_head"], "rounds": rounds, "caps": doc["caps"], "wealth": wealth,
+                    "gpu_hours_used": float(doc.get("gpu_hours_used", 0.0))}
+
+    # ---- rootful-access detection (AN-21)------------------------------------------------------------------------
 
     def detect_root_docker(self) -> list[str]:
         """The current detection's reasons ([] without a detector); a detector that fails counts as positive."""
