@@ -375,14 +375,14 @@ class InProcessVerifyTest(Close, unittest.TestCase):
 
     def test_round_opened_past_max_rounds_refused(self) -> None:
         self.run_campaign()
-        self.caps(1, 1)
+        self.caps(1, 1)                       # both caps would refuse round 2: max_rounds is checked first
         p = self.refused()
-        self.assertIn("round 2 was opened past the caps", p.message)
+        self.assertIn("round 2 was opened past max_rounds", p.message)
 
     def test_round_opened_past_consecutive_fails_refused(self) -> None:
         self.run_campaign()
-        self.caps(3, 1)
-        self.assertIn("round 2 was opened past the caps", self.refused().message)
+        self.caps(3, 1)                       # max_rounds allows round 2; one round not accepted stops it
+        self.assertIn("round 2 was opened past max_consecutive_fails", self.refused().message)
 
     def test_resigned_headline_refused(self) -> None:
         self.run_campaign()
@@ -454,6 +454,20 @@ class InProcessVerifyTest(Close, unittest.TestCase):
         self.tearDown_root()
         self.run_campaign()
 
+        def r_margin(rec):                   # the round test of regression set code under another margin
+            att = rec["ledgers"]["regression"][1]["attempts"][0]
+            old = att["envelopes"]["claim"]["record"]["registration_hash"]
+            env = next(e for e in rec["registrations"] if e["record"]["hash"] == old)
+            reg = copy.deepcopy(env["record"]["registration"])
+            self.assertEqual(reg["clause"]["type"], "non_inferiority")
+            reg["clause"]["margin"] = 0.3
+            digest = sha256_bytes(canonical_json(reg))
+            rec["registrations"].append(self.resign(env, registration=reg, hash=digest))
+            att["envelopes"]["claim"] = self.resign(att["envelopes"]["claim"], registration_hash=digest)
+        self.refused_after(r_margin, "ledgers.regression.code", "non_inferiority registration")
+        self.tearDown_root()
+        self.run_campaign()
+
         def unused(rec):
             env = rec["registrations"][0]
             reg = copy.deepcopy(env["record"]["registration"])
@@ -520,6 +534,18 @@ class InProcessVerifyTest(Close, unittest.TestCase):
         self.run_campaign()
         self.refused_after(lambda rec: rec["closing"]["c"].pop("passed"), "closing.c")
 
+    def test_regression_closing_test_without_an_accepted_round_refused(self) -> None:
+        self.run_campaign(accept=False)
+
+        def edit(rec):                       # a closing test on R although no round was accepted
+            lg = rec["ledgers"]["regression"][0]
+            self.assertEqual(lg["attempts"], [])
+            lg["attempts"].append(self.dup(rec["ledgers"]["s"]["attempts"][0], "x", sealed_id=lg["sealed_id"],
+                                           project_id=None, owner={"kind": "campaign", "id": CID},
+                                           purpose="closing", round=None))
+            self.relink(lg)
+        self.refused_after(edit, "ledgers.c", "no round was accepted")
+
     def test_closing_rows_without_an_accepted_round_refused(self) -> None:
         rec = signing.verify(self.run_campaign(accept=False), self.st.key.public_key(), kind="campaign_report")
         self.assertEqual((rec["headline"], rec["closing"]["regression"]), ("no_gain_found", []))
@@ -564,7 +590,7 @@ class RoundProjectsVerifyTest(KeeperProject, unittest.TestCase):
                    accept_inconclusive=True, no_regression_guard=True)
         trust.confirm(confirmation_sentence(trust.setup(), trust.round_plan()))
         trust.approve_round(1, approval_sentence(trust.campaign_id, trust.round_plan()))
-        proj = self.make("round1")
+        proj = self.make("campaign/round1")                   # round projects live inside the campaign directory
         trust.round_open(driver_project_id(proj), project=proj.root)
         for ref in STAGES:
             self.go(proj, ref)
@@ -618,13 +644,14 @@ class RoundProjectsVerifyTest(KeeperProject, unittest.TestCase):
     def test_project_hints_are_never_trusted(self) -> None:
         root = self.run_campaign()
         pid = driver_project_id(self.proj)
-        link = self.tmp / "link-to-round1"
-        link.symlink_to(self.proj.root)
+        outside = self.tmp / "round1-outside"                 # the real round project, moved out of the root
+        shutil.move(str(self.proj.root), str(outside))
+        (root / "link").symlink_to(outside)                   # a link below the root leading out of it
         locked = root / "locked"
         locked.mkdir()
         os.chmod(locked, 0)
         self.addCleanup(os.chmod, locked, 0o700)
-        for hint in (str(link), "../round1-missing", "relative/nowhere"):
+        for hint in (str(outside), "../round1-outside", "link", str(root / "link"), "relative/nowhere"):
             (root / "projects.json").write_bytes(canonical_json({"schema": PROJECTS_SCHEMA, "schema_version": 1,
                                                                  "projects": {pid: hint}}))
             out = verify_campaign(root, keeper=None, fingerprint=self.fp())
@@ -634,6 +661,21 @@ class RoundProjectsVerifyTest(KeeperProject, unittest.TestCase):
         code, doc = cli_json("campaign", "verify", str(root), "--fingerprint", self.fp())
         self.assertEqual((code, doc["problems"]), (1, []))
         self.assertTrue(any(w.startswith(ROUND_PROJECT_NOT_FOUND) for w in doc["warnings"]))
+        shutil.move(str(outside), str(root / "round1"))      # back inside the root: found again by its hint
+        (root / "projects.json").write_bytes(canonical_json({"schema": PROJECTS_SCHEMA, "schema_version": 1,
+                                                             "projects": {pid: "round1"}}))
+        self.assertEqual(verify_campaign(root, keeper=None, fingerprint=self.fp())["projects_verified"], [1])
+
+    def test_root_under_a_symlinked_parent_finds_its_projects(self) -> None:
+        root = self.run_campaign()
+        via = self.tmp.parent / f"{self.tmp.name}-via"
+        via.symlink_to(self.tmp)                              # like macOS /tmp -> /private/tmp
+        self.addCleanup(os.unlink, via)
+        out = verify_campaign(via / root.name, keeper=None, fingerprint=self.fp())
+        self.assertEqual((out["projects_verified"], out["projects_not_found"]), ([1], []))
+        (root / "projects.json").unlink()                     # found by the scan of the root alone
+        out = verify_campaign(via / root.name, keeper=None, fingerprint=self.fp())
+        self.assertEqual(out["projects_verified"], [1])
 
     def test_same_user_keeper_is_consistency_only(self) -> None:
         root = self.run_campaign()

@@ -22,8 +22,8 @@ band (`fingerprint`), or none (the directory's own key copy: consistency only). 
     project and start files the open signed. Each attempt on S is the one attempt of a project the campaign enrolled.
     A round result in the records is the result of its round's S settle (same alpha numbers, not older than the
     settle, accepted only if it passed), and the latest one of a round says what the report says. Every round
-    project the verifier finds (a directory under the campaign root or noted in `projects.json`, whose binding names
-    the project the round opened) passes `verify_project` in its enrolled shape, and its `report.json` is the
+    project the verifier finds (a directory inside the campaign root, found there or named in `projects.json`, with
+    no symlink below the root, whose binding names the project the round opened) passes `verify_project` in its enrolled shape, and its `report.json` is the
     campaign's latest round result of that round. A submitted round whose project is not found is named
     (`ROUND_PROJECT_NOT_FOUND`).
 (d) The chain by file hashes: round n opens at, and its S attempt's baseline is, the chain head after the rounds
@@ -81,8 +81,8 @@ CAMPAIGN_OFFLINE_LIMIT = ("offline campaign verify cannot detect a record delete
                           "binds a round result to its round by its round number, alpha numbers and time only; verify "
                           "against the keeper (--keeper) to check that the campaign holds every record the keeper "
                           "signed for it")
-ROUND_PROJECT_NOT_FOUND = ("not verified: the project directory of these submitted rounds was not found (keep it "
-                           "under the campaign directory, or open the round with `campaign round-open --project DIR`)")
+ROUND_PROJECT_NOT_FOUND = ("not verified: the project directory of these submitted rounds was not found inside the "
+                           "campaign directory (keep each round project in it, as a plain directory, not a link)")
 GPU_KEEPER = "keeper"
 CAMPAIGN_KINDS = ("campaign_open", "campaign_confirmation", "round_open", "round_result", "campaign_report")
 _FP = re.compile(r"sha256:[0-9a-f]{64}")
@@ -325,18 +325,36 @@ def _check_registration(regs: dict[str, dict], att: dict, where: str, *, clause_
 
 # ---- round projects ------------------------------------------------------------------------------------------------
 
+def _inside(root: Path, path: Path) -> Path | None:
+    """`path` (absolute, or relative to the campaign root) as a directory inside the root that no symlink below the
+    root leads to, else None. Links above the root (a symlinked parent, macOS /tmp) are allowed: the root is resolved
+    once and the path is taken relative to the root as given or as resolved."""
+    root_abs, root_real = os.path.abspath(root), os.path.realpath(root)
+    cand = os.path.abspath(path if path.is_absolute() else root / path)
+    for base in (root_abs, root_real):
+        if os.path.commonpath([base, cand]) == base and cand != base:
+            rel = os.path.relpath(cand, base)
+            break
+    else:
+        return None
+    want = os.path.join(root_real, rel)
+    return Path(want) if os.path.realpath(cand) == want else None
+
+
 def _project_dirs(root: Path) -> dict[str, Path]:
-    """`{project_id: directory}` of the bound projects under the campaign root and in `projects.json` (hints: each
-    is taken only by its own binding's project id)."""
-    candidates = [p if p.is_absolute() else root / p for p in (Path(x) for x in read_projects(root).values())]
+    """`{project_id: directory}` of the bound projects under the campaign root: its subdirectories and the paths
+    `projects.json` names (hints: each is taken only inside the root, without a symlink below it, and only by its own
+    binding's project id; anything else is not found)."""
+    candidates = [Path(x) for x in read_projects(root).values()]
     try:
         candidates += sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink())
     except OSError:
         pass
     out: dict[str, Path] = {}
-    for path in candidates:
-        try:                     # a hint is never trusted: a link, an unreadable or broken directory is not found
-            if os.path.realpath(path) != os.path.abspath(path) or not (path / KEEPER_BINDING).is_file():
+    for hint in candidates:
+        try:                     # a hint is never trusted: outside the root, a link, an unreadable directory
+            path = _inside(root, hint)
+            if path is None or not (path / KEEPER_BINDING).is_file():
                 continue
             binding = load_binding(Project.load(path))
         except (Refused, OSError, ValueError, UnicodeError):
@@ -504,9 +522,13 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
     # (f) caps at each round's open
     settled, fails = 0, 0
     for r in rows:
-        if settled >= min(max_rounds, HARD_CEILING) or fails >= max_fails:
-            raise _bad(f"{REPORT}.rounds[{r['round'] - 1}]", f"round {r['round']} was opened past the caps "
-                       f"({max_rounds} rounds, {max_fails} not accepted in a row)")
+        where = f"{REPORT}.rounds[{r['round'] - 1}]"
+        if settled >= min(max_rounds, HARD_CEILING):
+            raise _bad(where, f"round {r['round']} was opened past max_rounds ({settled} round(s) submitted before "
+                       f"it, cap {min(max_rounds, HARD_CEILING)})")
+        if fails >= max_fails:
+            raise _bad(where, f"round {r['round']} was opened past max_consecutive_fails ({fails} round(s) in a row "
+                       f"not accepted before it, cap {max_fails})")
         if r["state"] != "abandoned":
             settled += 1
             fails = 0 if r["accepted"] else fails + 1

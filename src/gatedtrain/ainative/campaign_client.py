@@ -12,7 +12,8 @@ Root layout (written by the driver; the keeper's records stay the authority):
   envelope the keeper signed for the campaign (`campaign_records`: the campaign open and the round results too) into
   `records.jsonl`, so `campaign verify --keeper` finds exactly the keeper's list.
 - `projects.json`: where each round project's directory is (`round_open` with `project`), a hint for `campaign
-  verify`, which checks each project's own binding; nothing in it is trusted.
+  verify`, which takes only directories inside the campaign root and checks each project's own binding; nothing in
+  it is trusted.
 
 The directory is made mode 0700 and `records.jsonl` 0600 (the other files are written through temp files, 0600).
 
