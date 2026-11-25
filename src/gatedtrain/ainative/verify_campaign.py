@@ -24,8 +24,8 @@ band (`fingerprint`), or none (the directory's own key copy: consistency only). 
     settle, accepted only if it passed), and the latest one of a round says what the report says. Every round
     project the verifier finds (a directory inside the campaign root, found there or named in `projects.json`, with
     no symlink below the root, whose binding names the project the round opened) passes `verify_project` in its
-    enrolled shape, and its `report.json` is the campaign's latest round result of that round. A submitted round whose project is not found is named
-    (`ROUND_PROJECT_NOT_FOUND`).
+    enrolled shape, and its `report.json` is the campaign's latest round result of that round. A submitted round
+    whose project is not found is named (`ROUND_PROJECT_NOT_FOUND`).
 (d) The chain by file hashes: round n opens at, and its S attempt's baseline is, the chain head after the rounds
     before it (round 1: the start files); only an accepted round moves the head, to its S candidate's files; the
     final model and the candidate of every closing test are the last head.
