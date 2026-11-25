@@ -821,7 +821,7 @@ class KeeperState:
             forms = {f"{value:g}", repr(float(value))}
         # a token that starts with a digit is also not named right after a digit and a comma (`1,458` holds no
         # `458`); a comma after a space or a word (`sizes 1,595, 458`) is only punctuation
-        return any(re.search(rf"(?<![\w.]){'(?<!\d,)' if f[:1].isdigit() else ''}{re.escape(f)}(?!\w|[.,]\d)",
+        return any(re.search(rf"(?<![\w.]){r'(?<!\d,)' if f[:1].isdigit() else ''}{re.escape(f)}(?!\w|[.,]\d)",
                              sentence) for f in forms)
 
     def campaign_confirm(self, campaign_id: str, sentence: str, peer_uid: int) -> dict:
@@ -921,12 +921,18 @@ class KeeperState:
         doc = self.campaigns.get(campaign_id)
         atts = None
         head = doc["start_files"]
+        first = None                                 # the campaign's first granted attempt: it fixes the deployment
         for r in self.campaigns.rounds(campaign_id):
+            if first is None and doc.get("deployment") is None and r["state"] not in ("planned", "abandoned"):
+                atts = self._attempts(doc["target_sealed_id"]) if atts is None else atts
+                first = next((a for a in atts if a["project_id"] == r["project_id"]), None)
             if r["state"] in ("planned", "submitted"):
                 atts = self._attempts(doc["target_sealed_id"]) if atts is None else atts
                 mine = [a for a in atts if a["project_id"] == r["project_id"]]
                 if mine:
                     att = mine[0]
+                    if first is None and doc.get("deployment") is None:
+                        first = att
                     new = {**r, "attempt_id": att["attempt_id"], "baseline_files": att.get("baseline_files"),
                            "candidate_files": att.get("candidate_files"), "state": "submitted"}
                     if att.get("summary") is not None:
@@ -938,10 +944,33 @@ class KeeperState:
                     r = new
             if r.get("accepted") is True:
                 head = r["candidate_files"]
+        update = {}
         if doc["chain_head"] != head:
-            doc = {**doc, "chain_head": head}
+            update["chain_head"] = head
+        if doc.get("deployment") is None and first is not None:
+            update["deployment"] = _deployment(
+                self._stored_registration(first["project_id"], first["registration_hash"])["registration"])
+        if update:
+            doc = {**doc, **update}
             self.campaigns.update(campaign_id, doc)
         return doc
+
+    @staticmethod
+    def _check_deployment(campaign: dict, reg: dict) -> None:
+        """Spec section 5.3: the sampler (decoding, temperature, max tokens, every sampler field), the eval seeds and
+        the samples per item are fixed by the campaign's first granted attempt and identical in every later round;
+        refused (AN-8) naming the differing fields only."""
+        pinned = campaign.get("deployment")
+        if pinned is None:
+            return
+        mine = _deployment(reg)
+        diff = sorted(f"sampler.{k}" for k in set(pinned["sampler"]) | set(mine["sampler"])
+                      if pinned["sampler"].get(k, _MISSING) != mine["sampler"].get(k, _MISSING))
+        diff += [f"clause.{k}" for k in ("eval_seeds", "samples_per_item") if pinned[k] != mine[k]]
+        if diff:
+            raise _problem("AN-8", f"registration.{diff[0]}", f"the registration's {', '.join(diff)} differ from the "
+                           "campaign's first round; every round uses the same sampler and evaluation seeds",
+                           "register with the sampler, eval_seeds and samples_per_item of the campaign's first round")
 
     def _round_approval(self, campaign_id: str, n: int) -> dict | None:
         """The person's signed approval of round n (`round_open`, step `approval`, from the owner uid), or None.
@@ -1035,6 +1064,8 @@ class KeeperState:
     def campaign_round_abandon(self, campaign_id: str, n: int) -> dict:
         """Abandon round n before it is submitted (no sealed attempt was granted): it spends no alpha and does not
         count as a sealed attempt. After the grant the round runs to its result (AN-26)."""
+        if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
+            raise _problem("AN-26", "round", "the round is not a positive whole number", "send a round number it opened")
         with self._mutex:
             self._sync_rounds(campaign_id)
             found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
@@ -1243,6 +1274,7 @@ class KeeperState:
                 raise _problem("AN-18", "registration", "the registration's scorer, parameters, direction and "
                                "margin are not the campaign's confirmed scorer, parameters, direction and round "
                                "margin", "register the campaign's claim (`campaign_status` names the campaign)")
+            self._check_deployment(self._sync_rounds(campaign["campaign_id"]), reg)
         elif not any(c.get("scorer") == spec.name and c.get("scorer_params") == params
                      and c.get("direction") == clause.get("direction") and c.get("margin") == clause.get("margin")
                      for c in self._confirmations(doc["project_id"])):
@@ -1606,6 +1638,8 @@ class KeeperState:
                 raise _problem("AN-8", "registration_hash", "the registration is not the project's latest",
                                "send the hash of the project's latest registration")
             full = self._stored_registration(project_id, registration_hash)["registration"]
+            if rnd is not None:                         # spec 5.3: one deployment for every round, before the spend
+                self._check_deployment(self.campaigns.get(doc["enrolment"]["campaign_id"]), full)
             if base_sha != registered_base(full):
                 raise _problem("AN-8", "baseline.sha256", "the baseline is not the base model that was registered",
                                "send the registered base model's record")
@@ -1618,8 +1652,8 @@ class KeeperState:
             if (fn is None and gen is None) or scenario_pack_of(served[1]) != served[0]:
                 raise _problem("AN-8", "registration.base_model.generator", "the keeper does not serve the registered "
                                "scenario pack and generator", "install the registered scenario pack in the keeper")
-            for arm, rec in (("baseline", base_rec), ("candidate", cand_rec)):
-                if rec.get("generator") != served[1]:
+            for arm, model_rec in (("baseline", base_rec), ("candidate", cand_rec)):
+                if model_rec.get("generator") != served[1]:
                     raise _problem("AN-8", f"{arm}.record.generator", f"the {arm} model names another generator than "
                                    "the registered one", "both models must be served by the registered generator")
             evs = full.get("evaluators")
@@ -1635,8 +1669,8 @@ class KeeperState:
                 (self.dir / MODELS_DIR).mkdir(mode=0o700, exist_ok=True)
                 copies.mkdir(mode=0o700)
                 runs, files = {}, {}
-                for arm, rec in (("baseline", base_rec), ("candidate", cand_rec)):   # before the grant: no spend
-                    runs[arm], files[arm] = self._model_files(arm, rec, copies / arm)
+                for arm, model_rec in (("baseline", base_rec), ("candidate", cand_rec)):   # before the grant
+                    runs[arm], files[arm] = self._model_files(arm, model_rec, copies / arm)
                 if rnd is not None and files["baseline"] != rnd["start_files"]:      # Review Focus 2: the chain head
                     raise _problem("AN-8", "baseline.record.files", f"the baseline's {len(files['baseline'])} files "
                                    f"are not the {len(rnd['start_files'])} files of round {rnd['n']}'s start model "
@@ -1676,9 +1710,8 @@ class KeeperState:
                            "open the next round for a new project")
         campaign = self.campaigns.get(doc["enrolment"]["campaign_id"])
         if campaign["status"] != "open" or rnd["state"] != "planned":
-            raise _problem("AN-8", "round", f"round {rnd['n']} is {rnd['state']} and the campaign is "
-                           f"{campaign['status']}; only a planned round of an open campaign is evaluated",
-                           "open the next round for a new project")
+            raise _problem("AN-8", "round", f"round {rnd['n']} is not a planned round of an open campaign; only "
+                           "such a round is evaluated", "open the next round for a new project")
         files = cand_rec.get("files")
         if not (isinstance(files, list) and files):
             raise _problem("AN-8", "candidate.record.files", "a round's candidate must list its model files (they "
@@ -1955,6 +1988,17 @@ def _keeper_compute(mine: list[dict]) -> dict:
     rows = [r for a in mine for r in (a["gate_record"]["record"].get("inference") or [])]
     return {"containers": len(rows), "seconds": sum(int(r.get("seconds") or 0) for r in rows),
             "gpu_seconds": sum(int(r.get("gpu_seconds") or 0) for r in rows)}
+
+
+_MISSING = object()
+
+
+def _deployment(reg: dict) -> dict:
+    """A registration's deployment settings that a campaign pins across its rounds (spec section 5.3)."""
+    clause = reg.get("clause") or {}
+    sampler = reg.get("sampler")
+    return {"sampler": dict(sampler) if isinstance(sampler, dict) else {}, "eval_seeds": clause.get("eval_seeds"),
+            "samples_per_item": clause.get("samples_per_item")}
 
 
 def _canonical_output(fn: Any) -> Any:

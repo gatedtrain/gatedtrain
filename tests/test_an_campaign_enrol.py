@@ -170,6 +170,8 @@ class EnrolStateTest(unittest.TestCase):
         self.st.open_project(p2)
         self.assertEqual(self.st.campaign_round_open(CID, p2)["round"], 2)
         self.assertEqual(self.refused(self.st.campaign_round_abandon, CID, 3).field, "round")
+        for bad in (True, "1", 1.0, 0):
+            self.assertEqual(self.refused(self.st.campaign_round_abandon, CID, bad).field, "round")
 
 
 # ---- through the keeper process ---------------------------------------------------------------------------------
@@ -217,7 +219,7 @@ class EnrolRoundsTest(Attempts, unittest.TestCase):
                     f"{ROUND_MARGIN:g} and closing margin 0; accept_inconclusive; no-regression-guard.")
         self.call("campaign_confirm", CID, {"sentence": sentence})
 
-    def round(self, n: int, name: str, base: dict) -> str:
+    def round(self, n: int, name: str, base: dict, dep: dict | None = None) -> str:
         """Open round n for a new project, take in the target data and register against `base`."""
         pid = project_id(name)
         self.call("open_project", pid)
@@ -225,15 +227,16 @@ class EnrolRoundsTest(Attempts, unittest.TestCase):
         self.call("campaign_round_open", CID, {"project_id": pid})
         r = self.call("intake", pid, intake_args(TOY))
         self.train[pid], self.sealed[pid] = r["train_rows"], r["sealed_id"]
-        self.reg[pid] = self.call("register", pid, {"registration": self.registration(r["sealed_id"], base)})["hash"]
+        self.reg[pid] = self.call("register", pid,
+                                  {"registration": self.registration(r["sealed_id"], base, dep=dep)})["hash"]
         return pid
 
     @staticmethod
-    def registration(sealed_id: str, base: dict, margin: float = ROUND_MARGIN) -> dict:
+    def registration(sealed_id: str, base: dict, margin: float = ROUND_MARGIN, dep: dict | None = None) -> dict:
         spec = scorers.resolve("exact_match")
         v = {"scorer": "exact_match", "direction": spec.direction, "margin": margin, "alpha": PLANNING_ALPHA}
-        return trust_stages._registration(v, sealed_id, DEP, arm(base)["sha256"], ("synthetic", pack.GENERATOR),
-                                          scorers.evaluator_entry(spec, {}))
+        return trust_stages._registration(v, sealed_id, dep or DEP, arm(base)["sha256"],
+                                          ("synthetic", pack.GENERATOR), scorers.evaluator_entry(spec, {}))
 
     def status(self) -> dict:
         return self.call("campaign_status", CID, {})
@@ -370,6 +373,49 @@ class EnrolRoundsTest(Attempts, unittest.TestCase):
         self.call("confirm_metric", pid, confirm_args(margin=0.0))
         exc = self.refused("register", pid, {"registration": self.registration(self.s_id, base, margin=0.0)})
         self.assertEqual(exc.problems[0].rule, "AN-18")
+
+    def register_refused(self, pid: str, base: dict, dep: dict):
+        exc = self.refused("register", pid, {"registration": self.registration(self.s_id, base, dep=dep)})
+        self.assertEqual(len(exc.problems), 1)
+        return exc.problems[0]
+
+    def test_sampler_and_seeds_pinned_across_rounds(self) -> None:          # spec section 5.3
+        self.campaign()
+        base = self.base(self.start_files)
+        p1 = self.round(1, "r1", base)
+        loser = self.cand(pack.fit(self.train[p1], 1.0), "noise")
+        self.gate(p1, self.evaluate(p1, loser, baseline=base))
+        p2 = self.round(2, "r2", base)
+        before = self.entries(p2)
+        hotter = {**DEP, "sampler": {**DEP["sampler"], "temperature": 0.7}}
+        seeds = {**DEP, "eval_seeds": [21, 22]}
+        p = self.register_refused(p2, base, hotter)
+        self.assertEqual((p.rule, p.field), ("AN-8", "registration.sampler.temperature"))
+        self.assertNotIn("0.7", p.message)
+        p = self.register_refused(p2, base, seeds)
+        self.assertEqual((p.rule, p.field), ("AN-8", "registration.clause.eval_seeds"))
+        self.assertEqual(self.entries(p2), before)                              # nothing spent
+        self.kp.restart()                                                       # the pin survives a restart
+        self.assertEqual(self.register_refused(p2, base, hotter).field, "registration.sampler.temperature")
+        self.reg[p2] = self.call("register", p2, {"registration": self.registration(self.s_id, base)})["hash"]
+        self.assertEqual(self.evaluate(p2, self.cand(pack.fit(self.train[p2], 1.0, noise_seed=2), "n2"),
+                                       baseline=base)["j"], 2)                  # identical settings: granted
+
+    def test_greedy_round_one_pins_greedy(self) -> None:
+        self.campaign()
+        greedy = {"sampler": {"name": "greedy", "decoding": "greedy", "temperature": 0, "max_new_tokens": 1},
+                  "eval_seeds": [11]}
+        base = self.base(self.start_files)
+        p1 = self.round(1, "r1", base, dep=greedy)
+        self.gate(p1, self.evaluate(p1, self.cand(pack.fit(self.train[p1], 1.0), "noise"), baseline=base))
+        p2 = self.round(2, "r2", base, dep=greedy)                               # greedy again: accepted
+        p3_dep = {**DEP}
+        p = self.register_refused(p2, base, p3_dep)
+        self.assertEqual(p.rule, "AN-8")
+        self.assertIn("sampler.decoding", p.message)
+        self.assertIn("clause.eval_seeds", p.message)
+        self.assertEqual(self.evaluate(p2, self.cand(pack.fit(self.train[p2], 1.0, noise_seed=3), "n3"),
+                                       baseline=base)["j"], 2)
 
     def test_pre_campaign_projects_unchanged(self) -> None:
         self.start()
