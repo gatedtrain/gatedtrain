@@ -102,7 +102,19 @@ class TestSigning(unittest.TestCase):
         self.assertEqual(
             signing.KINDS,
             ("registration", "metric_confirmation", "claim", "ledger_entry", "gate_record", "gate_summary",
-             "report", "environment"))
+             "report", "environment", "campaign_open", "campaign_confirmation", "round_open", "round_result",
+             "campaign_report"))
+
+    def test_new_kinds_sign_and_verify(self) -> None:
+        for kind in ("campaign_open", "campaign_confirmation", "round_open", "round_result", "campaign_report"):
+            with self.subTest(kind=kind):
+                env = signing.sign(self.key, kind, {"a": 1})
+                self.assertEqual(signing.verify(env, self.pub, kind=kind), {"a": 1})
+
+    def test_unknown_kind_still_refused(self) -> None:
+        with self.assertRaises(Refused) as cm:
+            signing.sign(self.key, "campaign_closed", {"a": 1})
+        self.assertEqual(cm.exception.problems[0].rule, "AN-14")
 
     def test_round_trip(self) -> None:
         self.assertEqual(signing.verify(self.env, self.pub, kind="claim"), {"a": 1})

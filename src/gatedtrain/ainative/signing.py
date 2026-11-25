@@ -30,7 +30,7 @@ from ..errors import Problem, Refused
 SIGNED_SCHEMA = "gatedtrain.ainative.signed"
 SCHEMA_VERSION = 1
 KINDS = ("registration", "metric_confirmation", "claim", "ledger_entry", "gate_record", "gate_summary", "report",
-         "environment")
+         "environment", "campaign_open", "campaign_confirmation", "round_open", "round_result", "campaign_report")
 
 _ENVELOPE_KEYS = frozenset({"schema", "schema_version", "kind", "key_fingerprint", "record", "signature"})
 _FP_PREFIX = "sha256:"
