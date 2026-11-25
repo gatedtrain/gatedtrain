@@ -75,6 +75,11 @@ def _private_root(root: Path) -> None:
                       "run `chmod 700` on the directory, or pass a new one")
 
 
+class OpenRefused(Refused):
+    """The keeper's own refusal of `campaign_open` (any rule but AN-12, the transport and keeper-state rule): it
+    stored no campaign under the id it was sent. `campaign create` undoes the binding it made only on this."""
+
+
 def _refuse(rule: str, field: str, message: str, fix: str) -> Refused:
     return Refused([Problem(rule, field, message, fix)])
 
@@ -234,6 +239,10 @@ class CampaignTrust:
 
     def _call(self, op: str, args: dict | None = None) -> Any:
         self.check()
+        return self._request(op, args)
+
+    def _request(self, op: str, args: dict | None = None) -> Any:
+        """One op on the keeper (after `check`); a keeper without the op gets a plain hint."""
         try:
             return self.client.call(op, self.campaign_id, args or {})
         except Refused as exc:
@@ -302,7 +311,7 @@ class CampaignTrust:
              start_model_dir: Path | None = None) -> dict:
         """`campaign_open`: seal S and C from the target file. Keeps the driver's note of what it sent, and
         `start_model_dir` (made absolute), the directory `start_files` were hashed from, as a hint
-        (`start_model_dir()`)."""
+        (`start_model_dir()`). The keeper's own refusal of the open is `OpenRefused`."""
         args: dict[str, Any] = {"data_b64": base64.b64encode(raw).decode("ascii"), "data_sha256": sha256_bytes(raw),
                                 "claim": claim, "caps": caps, "gpu_hours": gpu_hours, "start_files": start_files,
                                 "accept_inconclusive": accept_inconclusive,
@@ -311,7 +320,13 @@ class CampaignTrust:
                            ("closing_gpu_hours", closing_gpu_hours)):
             if value is not None:
                 args[key] = value
-        result = self._call("campaign_open", args)
+        self.check()
+        try:
+            result = self._request("campaign_open", args)
+        except Refused as exc:
+            if any(p.rule == protocol.RULE for p in exc.problems):     # transport or keeper state: it may hold it
+                raise
+            raise OpenRefused(exc.problems) from None
         previous = self.setup() or {}
         if start_model_dir is not None:
             previous["start_model_dir"] = str(Path(start_model_dir).absolute())

@@ -7,9 +7,9 @@ each rule to its tests.
 ## Changes in 0.8.0
 
 Campaigns for the AI-native path (design revision 27, published with this release; see
-[Campaigns](docs/ai-native.md#campaigns)). The analysis code
-version stays `gatedtrain 0.3.0`: `gates.py` and the statistics did not change. Scenario packs and the agent that use
-campaigns pin `gatedtrain>=0.8,<0.9`; a keeper older than 0.8.0 does not serve the campaign ops.
+[Campaigns](docs/ai-native.md#campaigns)). The analysis code version stays `gatedtrain 0.3.0`: `gates.py` and the
+statistics did not change. Scenario packs and the agent that use campaigns pin `gatedtrain>=0.8,<0.9`; a keeper older
+than 0.8.0 does not serve the campaign ops.
 
 New:
 
@@ -36,7 +36,13 @@ New:
   `campaign close` are optional and only checked against the chain head's and the start files.
 - `campaign close` checks and copies both models before the campaign turns `closing`, so a refused close leaves it
   open; `--skip-closing-test` (the person's) closes without the closing test, with the headline `closing_test_not_run`,
-  never PASS.
+  never PASS. When a close that stopped had already tested C, that close shows C's result (`closing.c`, checked by
+  `campaign verify`). The model copies the closing tests share are read-only while they are scored (files 0400,
+  directories 0500).
+- A signed confirmation is noted only when it holds the campaign's current values, and `campaign confirm` refuses
+  (AN-14) a signed confirmation whose values are not the ones its sentence was built from. `campaign create` removes
+  the binding it made only when the keeper refused the open itself, and the binding file first, so a failed removal
+  never leaves half a binding.
 - `campaign_status` shows `r_can_fund` (one bit for all regression sets) instead of an R wealth.
 - A keeper that stopped between storing a campaign or round and appending its open envelope, or before noting a signed
   confirmation, repairs this when it starts.

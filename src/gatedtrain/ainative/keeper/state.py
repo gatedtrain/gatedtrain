@@ -120,7 +120,8 @@ from ... import gates
 from ...errors import Problem, Refused
 from ...registration import check_contents, resolved_evaluator_hash
 from .. import alpha_investing as ai, scorers, sealed_eval, signing
-from ..campaign_rules import HARD_CEILING, Caps, admit_round, r_can_fund
+from ..campaign_rules import (DEFAULT_MAX_CONSECUTIVE_FAILS, DEFAULT_MAX_ROUNDS, HARD_CEILING, Caps, admit_round,
+                              r_can_fund)
 from ..batch import BatchGenerator, BatchRunner
 from ..alpha_investing import PLANNING_ALPHA
 from ..project import _utc_now, _write_atomic
@@ -621,6 +622,17 @@ class KeeperState:
         clause = sealed_eval.power_clause(PLANNING_ALPHA, mde=0.0, margin=margin, kind="non_inferiority")
         return int(round(gates.plan(clause, pilot, n_available=1)["n_required"] / sealed_eval.MAX_SEALED_FRACTION))
 
+    @staticmethod
+    def _campaign_rows(round_mde: float, closing_margin: float) -> int:
+        """Distinct rows a target file needs for S and C in full at `round_mde` and `closing_margin`, as
+        `sealed_eval.split_campaign` sizes them (the larger superiority plan's n for each of S and C, over the sealed
+        fraction); its `more` is this minus the rows a file has."""
+        pilot = {"sigma": sealed_eval.PILOT_SIGMA, "source": sealed_eval.PILOT_SOURCE}
+        needed = max(gates.plan(clause, pilot, n_available=1)["n_required"] for clause in (
+            sealed_eval.power_clause(PLANNING_ALPHA, mde=round_mde),
+            sealed_eval.power_clause(PLANNING_ALPHA, mde=round_mde, margin=closing_margin)))
+        return int(round(2 * needed / sealed_eval.MAX_SEALED_FRACTION))
+
     def _seal_campaign(self, campaign_id: str, raw: bytes, data_sha256: str, round_mde: float,
                        closing_margin: float, accept_inconclusive: bool) -> dict:
         """Split the target file into S, C and the released rows (`split_campaign`), refusing before anything is
@@ -630,7 +642,9 @@ class KeeperState:
         if min(int(n * sealed_eval.MAX_SEALED_FRACTION) // 2, eligible // 2) < 1:
             raise _problem("AN-6", "data", f"the target data have {n:,} distinct rows ({eligible:,} that may be "
                            "sealed), too few to seal one row in each of the round set S and the closing set C",
-                           "add labelled rows (at the default round_mde of 0.05 a campaign needs 6,380 distinct rows)")
+                           f"add labelled rows (at round_mde {round_mde:g} and a closing margin of "
+                           f"{closing_margin:g} a campaign needs {self._campaign_rows(round_mde, closing_margin):,} "
+                           "distinct rows)")
         s = sealed_eval.split_campaign(raw, data_sha256, planning_alpha=PLANNING_ALPHA, round_mde=round_mde,
                                        closing_margin=closing_margin, train_only=frozenset(self._released))
         each = s["n_sealed_each"]
@@ -715,13 +729,14 @@ class KeeperState:
         if not isinstance(caps, dict) or set(caps) != {"max_rounds", "max_consecutive_fails"} or \
                 not all(isinstance(v, int) and not isinstance(v, bool) for v in caps.values()):
             raise _problem("AN-27", "caps", "the caps are not {max_rounds, max_consecutive_fails} as whole numbers",
-                           "send max_rounds (default 3) and max_consecutive_fails (default 2)")
+                           f"send max_rounds (default {DEFAULT_MAX_ROUNDS}) and max_consecutive_fails (default "
+                           f"{DEFAULT_MAX_CONSECUTIVE_FAILS})")
         if not 1 <= caps["max_rounds"] <= HARD_CEILING:
             raise _problem("AN-27", "caps.max_rounds", f"max_rounds is not from 1 to {HARD_CEILING}",
-                           f"choose at most {HARD_CEILING} rounds (default 3)")
+                           f"choose at most {HARD_CEILING} rounds (default {DEFAULT_MAX_ROUNDS})")
         if not 1 <= caps["max_consecutive_fails"] <= caps["max_rounds"]:
             raise _problem("AN-27", "caps.max_consecutive_fails", "max_consecutive_fails is not from 1 to max_rounds",
-                           "choose a number from 1 to max_rounds (default 2)")
+                           f"choose a number from 1 to max_rounds (default {DEFAULT_MAX_CONSECUTIVE_FAILS})")
         return {"max_rounds": caps["max_rounds"], "max_consecutive_fails": caps["max_consecutive_fails"]}
 
     @staticmethod
@@ -790,7 +805,7 @@ class KeeperState:
                         "accept_inconclusive": accept_inconclusive, "no_regression_guard": no_regression_guard}
             if not (_num(round_mde) and 0 < round_mde <= MAX_MARGIN):
                 raise _problem("AN-6", "round_mde", f"round_mde is not a number above 0 and at most {MAX_MARGIN}",
-                               "give the smallest round gain the sets are sized for (default 0.05)")
+                               f"give the smallest round gain the sets are sized for (default {DEFAULT_ROUND_MDE:g})")
             if not (_num(gpu_hours) and math.isfinite(gpu_hours) and gpu_hours > 0):
                 raise _problem("AN-27", "gpu_hours", "gpu_hours is not a positive number",
                                "send the campaign's GPU budget in hours")
@@ -860,7 +875,8 @@ class KeeperState:
                                "name the regression set, such as math")
             if not (_num(margin) and 0 < margin <= MAX_MARGIN):
                 raise _problem("AN-7", "margin", f"the margin is not a number above 0 and at most {MAX_MARGIN}",
-                               "give the largest loss that still counts as held (default 0.05, 5 points)")
+                               f"give the largest loss that still counts as held (default "
+                               f"{DEFAULT_REGRESSION_MARGIN:g}, {DEFAULT_REGRESSION_MARGIN * 100:g} points)")
             claim = doc["claim"]
             if scorer is None:
                 found = self._scorer(claim["scorer"], claim["scorer_params"] if scorer_params is None
@@ -973,8 +989,9 @@ class KeeperState:
 
     def _adopt_confirmation(self, campaign_id: str) -> dict:
         """The signed confirmation is committed when it is appended to the campaign's records; a stop before the
-        campaign document noted it leaves `confirmation` null. Note the one signed confirmation now (more than one is
-        damage). Returns the campaign document."""
+        campaign document noted it leaves `confirmation` null. Note the one signed confirmation now, only when it holds
+        the campaign's current values (`_confirmation_values`); more than one, or other values, is damage. Returns the
+        campaign document."""
         doc = self.campaigns.get(campaign_id)
         if doc.get("confirmation") is not None:
             return doc
@@ -983,7 +1000,10 @@ class KeeperState:
             return doc
         if len(signed) != 1:
             raise _damaged(f"{self.campaigns._rel(campaign_id)}/records.jsonl")
-        signing.verify(signed[0], self.key.public_key(), kind="campaign_confirmation")
+        record = signing.verify(signed[0], self.key.public_key(), kind="campaign_confirmation")
+        if {k: v for k, v in record.items() if k not in ("sentence", "peer_uid", "utc")} != \
+                self._confirmation_values(doc):
+            raise _damaged(f"{self.campaigns._rel(campaign_id)}/campaign.json")
         doc = {**doc, "confirmation": signing.envelope_sha256(signed[0])}
         self.campaigns.update(campaign_id, doc)
         return doc
@@ -1842,13 +1862,17 @@ class KeeperState:
         envelope (`campaign_open`, `round_open` with step `open`): append each envelope a stored document holds to the
         campaign's records and, for a round, enrol its project and copy the envelope into the project's records; note
         a confirmation that was appended but not noted (`_adopt_confirmation`). Repeated safely; a document that holds
-        no envelope (a damaged or foreign one) is left alone."""
+        no envelope (a damaged or foreign one) is left alone, and so is a confirmation that cannot be adopted (its
+        campaign's ops refuse; the keeper still starts)."""
         for campaign_id in self.campaigns.ids():
             doc = self.campaigns.get(campaign_id)
             if isinstance(doc.get("open_envelope"), dict):
                 self.campaigns.append_record(campaign_id, doc["open_envelope"])
             if "confirmation" in doc:
-                self._adopt_confirmation(campaign_id)
+                try:
+                    self._adopt_confirmation(campaign_id)
+                except Refused:
+                    pass
             for r in self.campaigns.rounds(campaign_id):
                 env, pid, n = r.get("open_envelope"), r.get("project_id"), r.get("n")
                 if not (isinstance(env, dict) and isinstance(pid, str) and _SHA.fullmatch(pid) and isinstance(n, int)):
@@ -1924,11 +1948,30 @@ class KeeperState:
 
     @staticmethod
     def _remove_copies(path: Path) -> None:
-        """Remove a model copy directory (never following a link); strict, as at start."""
+        """Remove a model copy directory (never following a link); strict, as at start. Directories a close made
+        read-only (`_seal_copies`) are given back their owner's permissions first."""
         if os.path.islink(path) or os.path.isfile(path):
             os.unlink(path)
         elif os.path.isdir(path):
+            for top, _dirs, _files in os.walk(path):          # never follows a link
+                os.chmod(top, 0o700)
             shutil.rmtree(path)
+
+    @staticmethod
+    def _seal_copies(path: Path) -> None:
+        """Make a close's shared model copies read-only while its closing tests score them (files 0400, directories
+        0500), so an in-process generator cannot change what a later closing test reads (the batch container mounts
+        them read-only anyway); `_remove_copies` opens them up again. A failure is a refusal (AN-12) before the close
+        commits `closing`."""
+        try:
+            for top, dirs, files in os.walk(path, topdown=False):
+                for name in files:
+                    if not os.path.islink(os.path.join(top, name)):
+                        os.chmod(os.path.join(top, name), 0o400)
+                os.chmod(top, 0o500)
+        except OSError as exc:
+            raise _problem("AN-12", "models", f"the keeper cannot make its model copies read-only "
+                           f"({type(exc).__name__})", "check the keeper's state directory") from None
 
     @classmethod
     def _discard_copies(cls, path: Path) -> None:
@@ -2945,6 +2988,7 @@ class KeeperState:
                         copies = self.dir / MODELS_DIR / secrets.token_hex(16)
                         runs, files = self._copy_arms(doc, plan["baseline"]["record"], plan["final"]["record"],
                                                       doc["chain_head"], copies)
+                        self._seal_copies(copies)
                         arms = (runs, files, copies)
                 for r in rounds:                                 # the person's abandon_pending: final, not accepted
                     if r["n"] in pending:
@@ -2964,6 +3008,8 @@ class KeeperState:
                 c_att, r_atts = None, []
                 if head is not None and skipped is None:
                     c_att, r_atts = self._closing_tests(campaign_id, doc, plan, regs, arms)
+                elif skipped is not None:                        # a stopped close's C test stays visible
+                    c_att = next(iter(self._closing_attempts(campaign_id, doc["closing_sealed_id"])), None)
                 report = self._build_campaign_report(campaign_id, self.campaigns.get(campaign_id), head, plan, c_att,
                                                      r_atts, skipped=skipped)
             finally:
@@ -3239,7 +3285,8 @@ class KeeperState:
                         "driver_reported": self._driver_reported(campaign_id), "budget_gpu_hours": doc["gpu_hours"]},
                 "sealed_guarantee": guarantee,
                 "known_limits": texts.campaign_known_limits(guarantee, s_attempts=s_count, regression=limits_r,
-                                                            closing_skipped=skipped),
+                                                            closing_skipped=skipped,
+                                                            closing_c_tested=c_att is not None),
                 "alpha_rule": {"rule": ai.RULE, "initial_wealth": ai.INITIAL_WEALTH, "payout": ai.PAYOUT,
                                "min_bid": ai.MIN_BID, "planning_alpha": PLANNING_ALPHA, "guarantee": ai.GUARANTEE},
                 "keeper": {"fingerprint": signing.fingerprint(self.key),

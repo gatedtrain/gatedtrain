@@ -38,8 +38,8 @@ band (`fingerprint`), or none (the directory's own key copy: consistency only). 
     set whose ledger, replayed up to that round, could not fund a test (the keeper then tests nothing and the set
     counts as not held); accepted is S passed and every one of them passed; a round not passed, or closed with its
     check abandoned (`regression_not_checked`), has none. The headline follows from the closing tests; a report
-    whose `closing_test` says the person closed without it (after an accepted round) has no closing rows and the
-    headline `closing_test_not_run`.
+    whose `closing_test` says the person closed without it (after an accepted round) has no regression closing rows,
+    a C row exactly when a stopped close had tested C (that test's numbers), and the headline `closing_test_not_run`.
 (f) Counts and the close: every round was opened within `max_rounds` (at most `HARD_CEILING`) and before
     `max_consecutive_fails` rounds in a row were not accepted; R takes at most `max_rounds` round tests and one
     closing test per set; C takes one test, purpose closing, only when a round was accepted, its baseline the start
@@ -558,16 +558,20 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
         raise _bad(f"{REPORT}.closing_test", "the report's closing_test is not a close without its closing test "
                    "after an accepted round")
     if skipped is not None:
-        # the person closed without the closing test: no closing row; a closing test a stopped close made stays in
-        # the ledgers and is checked below like any other
-        if c_row is not None or _list(closing.get("regression")) or _dict(final).get("files") != head:
-            raise _bad(f"{REPORT}.closing", "a close without its closing test states closing rows or another final "
-                       "model than the chain head")
+        # the person closed without the closing test: no regression closing row; a closing test a stopped close made
+        # stays in the ledgers and is checked below like any other, and C's, when it ran, is shown as `closing.c`
+        if (c_row is not None) != bool(c_atts) or _list(closing.get("regression")) or \
+                _dict(final).get("files") != head:
+            raise _bad(f"{REPORT}.closing", "a close without its closing test states other closing rows than the "
+                       "closing test on C a stopped close made, or another final model than the chain head")
         for c in c_atts:
             if c["baseline_files"] != start or c["candidate_files"] != head:
                 raise _bad("ledgers.c", "the closing test does not compare the chain head with the start files")
             _check_registration(regs, c, "ledgers.c", clause_type="superiority", margin=claim.get("closing_margin"),
                                 scorer=claim.get("scorer"), direction=claim.get("direction"))
+            _numbers(_dict(c_row), c, f"{REPORT}.closing.c")
+            if _dict(c_row).get("sealed_id") != c_id:
+                raise _bad(f"{REPORT}.closing.c", "the closing row is not the closing set's")
     elif not any_accepted:
         if c_atts or final is not None or c_row is not None or _list(closing.get("regression")) or \
                 any(a["purpose"] == "closing" for atts in r_atts.values() for a in atts):

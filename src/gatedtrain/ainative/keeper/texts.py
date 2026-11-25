@@ -163,7 +163,12 @@ LIMIT_CAMPAIGN_STATISTICS = ("across a campaign's rounds the keeper pins the sam
                              "registration only and may differ between rounds")
 
 
-def closing_skipped_text(reason: str) -> str:
+def closing_skipped_text(reason: str, c_tested: bool = False) -> str:
+    """`c_tested`: a close that stopped had already run the closing test on C (its result is in `closing.c`)."""
+    if c_tested:
+        return (f"the closing tests were not completed: the person closed the campaign without them (reason class "
+                f"{reason}) after a close that stopped had run the closing test on C, whose result is in closing.c; "
+                "this close ran no further closing test, so this report is never a PASS")
     return (f"the closing test was not run: the person closed the campaign without it (reason class {reason}); "
             "nothing in this report shows that the final model beats the start model")
 
@@ -197,9 +202,10 @@ def regression_tests_text(sets: list[dict]) -> str:
 
 
 def campaign_known_limits(guarantee: str, *, s_attempts: int, regression: list[dict] | None,
-                          closing_skipped: str | None = None) -> list[dict]:
+                          closing_skipped: str | None = None, closing_c_tested: bool = False) -> list[dict]:
     """The known limits of a campaign report. `regression`: `[{name, tests, alphas}]` per regression set, None when
-    the person waived the guard; `closing_skipped`: the reason class of a close without its closing test."""
+    the person waived the guard; `closing_skipped`: the reason class of a close without its closing test;
+    `closing_c_tested`: that close shows the C test a stopped close had run."""
     out = [{"id": "sealed_guarantee", "text": guarantee},
            {"id": "round_set_uses", "attempts": s_attempts, "text": round_set_uses_text(s_attempts)},
            {"id": "near_duplicates", "text": LIMIT_NEAR_DUPLICATES},
@@ -217,5 +223,5 @@ def campaign_known_limits(guarantee: str, *, s_attempts: int, regression: list[d
         out.append({"id": "regression_tests", "sets": regression, "text": regression_tests_text(regression)})
     if closing_skipped is not None:
         out.append({"id": "closing_test_not_run", "reason": closing_skipped,
-                    "text": closing_skipped_text(closing_skipped)})
+                    "text": closing_skipped_text(closing_skipped, closing_c_tested)})
     return out

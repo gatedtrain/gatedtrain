@@ -866,8 +866,19 @@ def _campaign_os_problem(exc: OSError) -> Problem:
 
 
 def _unbind(made: list[Path]) -> None:
-    """Remove the binding files (and the empty directory) a refused `campaign create` made; best effort."""
-    for path in reversed(made):
+    """Remove what a `campaign create` made when the keeper refused the open itself (it stored nothing under the new
+    id): the binding `campaign.json` first, so the directory is no longer a campaign, then the key copy and the
+    directory. When the binding cannot be removed nothing else is: the directory keeps a whole binding, which the next
+    `create` resumes. The rest is best effort."""
+    from .ainative.campaign_client import BINDING
+
+    try:
+        for path in made:
+            if path.name == BINDING:
+                path.unlink()
+    except OSError:
+        return
+    for path in reversed([p for p in made if p.name != BINDING]):
         try:
             if path.is_dir() and not path.is_symlink():
                 path.rmdir()
@@ -927,7 +938,7 @@ def _campaign_human(root, summary: dict, sentence: str, extra: str = "") -> str:
 
 def cmd_campaign_create(args) -> int:
     from .ainative import scorers
-    from .ainative.campaign_client import CampaignTrust, confirmation_sentence
+    from .ainative.campaign_client import CampaignTrust, OpenRefused, confirmation_sentence
     from .ainative.keeper import state as keeper_state
 
     try:
@@ -958,11 +969,11 @@ def cmd_campaign_create(args) -> int:
                        round_mde=args.round_mde, accept_inconclusive=args.accept_inconclusive,
                        no_regression_guard=args.no_regression_guard, round_gpu_hours=args.round_gpu_hours,
                        closing_gpu_hours=args.closing_gpu_hours, start_model_dir=Path(args.start_model))
-        except Refused as exc:
-            # the keeper refused before it stored anything (any refusal but a transport or state one, AN-12): undo
-            # the binding this call made, so the directory is not left bound to a campaign that does not exist
-            if not any(p.rule == "AN-12" for p in exc.problems):
-                _unbind(made)
+        except OpenRefused:
+            # the keeper refused the open itself and stored nothing under this call's new id: undo the binding this
+            # call made, so the directory is not left bound to a campaign that does not exist (never after a
+            # transport or state refusal, or a refusal on this side after the keeper stored the campaign)
+            _unbind(made)
             raise
         if reg_raw is not None:
             trust.add_regression(reg_raw, name=args.regression_name, margin=args.regression_margin,
@@ -1017,13 +1028,20 @@ def cmd_campaign_confirm(args) -> int:
 
     try:
         trust = CampaignTrust(Path(args.root))
-        sentence = confirmation_sentence(trust.confirmation_plan())
+        plan = trust.confirmation_plan()
+        sentence = confirmation_sentence(plan)
         _campaign_yes(args, sentence, sentence, "this campaign confirmation")
         env = trust.confirm(sentence)
         if env["record"].get("sentence") != sentence:
             raise Refused([Problem("AN-14", "campaign_confirmation", "the keeper's signed confirmation holds another "
                                    "sentence than the one shown (the campaign was confirmed before)",
                                    "a confirmed campaign is fixed; open a new campaign to change it")])
+        signed = {k: v for k, v in env["record"].items() if k not in ("sentence", "peer_uid", "utc")}
+        if signed != {k: v for k, v in plan.items() if k != "confirmed"}:
+            raise Refused([Problem("AN-14", "campaign_confirmation", "the keeper's signed confirmation holds other "
+                                   "campaign values than the ones the sentence was built from",
+                                   "do not run rounds on this campaign; check the keeper and its records "
+                                   "(`gatedtrain campaign verify`)")])
     except Refused as exc:
         return _krefuse(args, exc.problems)
     except OSError as exc:
