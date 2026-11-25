@@ -9,10 +9,15 @@ and ledger envelopes in `result` alongside `ok: false`; the client raises `Refus
 holding them, so the driver logs the spend.
 
 Client deadlines: the keeper serves one connection at a time, and a client's deadline starts before it connects. The
-ops that split, score or gate (`LONG_OPS`: intake of up to 64 MiB, evaluate, gate, report) get `LONG_OP_TIMEOUT_S`,
+ops that split, score or gate (`LONG_OPS`: intake of up to 64 MiB, evaluate, gate, report, and the campaign ops that
+split or score: campaign_open, campaign_add_regression, campaign_check_regression, campaign_close) get
+`LONG_OP_TIMEOUT_S`,
 3900 s: a sealed evaluation of a batch generator waits for the GPU (at most 900 s) and runs one container per arm (at
 most the generator's time limit each), and the keeper refuses before the grant a generator whose time limit would not
-fit (900 s + 2 time limits + 600 s); every other op keeps `SOCKET_TIMEOUT_S`. A client that
+fit (900 s + 2 time limits + 600 s); the two campaign ops that run several sealed tests in sequence
+(`SEQUENTIAL_TEST_OPS`: campaign_check_regression, campaign_close) get one such deadline per test they may run,
+`LONG_OP_TIMEOUT_S * (1 + MAX_REGRESSION_SETS)` (`sequential_op_timeout_s`); both are idempotent, so a client that
+gives up can send the same request again; every other op keeps `SOCKET_TIMEOUT_S`. A client that
 gives up while its request waits behind another is not served: the keeper drops a request whose peer has already
 closed. A client that gives up during its own evaluation can send the identical request again and gets the stored
 claim.
@@ -36,8 +41,18 @@ from ...errors import Problem, Refused
 MAX_REQUEST_BYTES = 96 * 1024 * 1024          # a 64 MiB data file in base64 plus the envelope
 MAX_RESPONSE_BYTES = 96 * 1024 * 1024
 SOCKET_TIMEOUT_S = 60.0
-LONG_OPS = frozenset({"intake", "evaluate", "gate", "report"})
+LONG_OPS = frozenset({"intake", "evaluate", "gate", "report", "campaign_open", "campaign_add_regression",
+                      "campaign_check_regression", "campaign_close"})
 LONG_OP_TIMEOUT_S = 3900.0      # >= a batch evaluation: GPU wait 900 s + 2 x 1200 s time limits + 600 s (AN-25)
+MAX_REGRESSION_SETS = 3         # regression sets per campaign (design section 5.6; the keeper state uses this cap)
+# ops that run several sealed tests in sequence: the closing test on C and one test per regression set
+SEQUENTIAL_TEST_OPS = frozenset({"campaign_check_regression", "campaign_close"})
+
+
+def sequential_op_timeout_s() -> float:
+    """The client wait of a `SEQUENTIAL_TEST_OPS` op: one long-op deadline per sealed test it may run (C and at most
+    `MAX_REGRESSION_SETS` regression sets). Read at call time, so a patched `LONG_OP_TIMEOUT_S` applies."""
+    return LONG_OP_TIMEOUT_S * (1 + MAX_REGRESSION_SETS)
 MAX_SOCKET_PATH = 107                         # sun_path is 108 bytes including the terminating NUL
 
 RULE = "AN-12"
@@ -186,6 +201,8 @@ class KeeperClient:
     def timeout_for(self, op: str) -> float:
         if self.timeout is not None:
             return self.timeout
+        if op in SEQUENTIAL_TEST_OPS:
+            return sequential_op_timeout_s()
         return LONG_OP_TIMEOUT_S if op in LONG_OPS else SOCKET_TIMEOUT_S
 
     def call(self, op: str, project: str | None, args: dict) -> object:

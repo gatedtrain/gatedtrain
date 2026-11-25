@@ -27,14 +27,15 @@ from gatedtrain import gates
 from gatedtrain.ainative import alpha_investing as ai
 from gatedtrain.ainative import signing
 from gatedtrain.ainative.alpha_investing import INITIAL_WEALTH
-from gatedtrain.ainative.keeper import texts
+from gatedtrain.ainative.keeper import protocol, texts
 from gatedtrain.ainative.keeper.protocol import RefusedAfterSpend
 from gatedtrain.ainative.keeper.state import KeeperState
 from gatedtrain.ainative.verify import UNCHECKED_GUARANTEE_REPORT, report_warnings
 from gatedtrain.canonical import sha256_bytes
+from gatedtrain.errors import Refused
 from gatedtrain.testing import synthetic_pack as pack
 
-REASONS = {"accepted", "not_accepted", "abandoned", "crashed"}
+REASONS = {"accepted", "not_accepted", "abandoned", "crashed", "regression_not_checked"}
 ROUND_KEYS = {"round", "project_id", "state", "accepted", "reason", "not_accepted_by", "abandoned_at_close",
               "attempt_id", "alpha", "alpha_spent", "alpha_earned", "wealth_after", "start_files", "candidate_files",
               "regression"}
@@ -398,6 +399,64 @@ class CloseTest(Close, unittest.TestCase):
         self.assertEqual(self.status()["state"], "open")
         self.assertEqual(self.check(1, cand), {"held": True})
         self.assertEqual(self.report(self.close(cand))["headline"], "PASS")
+
+    def test_pending_regression_check_closes_only_with_the_persons_abandon_pending(self) -> None:
+        self.campaign(prefixes=("q",))
+        cand = self.candidate(q=HOLD)
+        pid, passed = self.submit(1, self.model0, cand)
+        self.assertIs(passed, True)
+        for path in cand["files"]:                                        # the check can never complete now
+            os.unlink(path["path"])
+        with self.assertRaises(Refused):                                   # one problem per missing file
+            self.check(1, cand)
+        self.assertEqual(self.r_attempts("q"), [])
+        p = self.refused(self.st.campaign_close, CID)                      # without the flag: refused
+        self.assertEqual((p.rule, p.field), ("AN-26", "round"))
+        self.assertIn("abandon_pending", p.fix)
+        p = self.refused(self.st.campaign_close, CID, abandon_pending=True, peer_uid=os.getuid() + 1)
+        self.assertEqual((p.rule, p.field), ("AN-18", "peer"))             # an agent peer cannot pass it
+        p = self.refused(self.st.campaign_close, CID, abandon_pending=True)  # no peer named: not the owner
+        self.assertEqual((p.rule, p.field), ("AN-18", "peer"))
+        p = self.refused(self.st.campaign_close, CID, abandon_pending="yes", peer_uid=os.getuid())
+        self.assertEqual((p.rule, p.field), ("AN-26", "abandon_pending"))
+        self.assertEqual(self.status()["state"], "open")
+        start = self.st.campaigns.get(CID)["start_files"]
+        rep = self.report(self.st.campaign_close(CID, abandon_pending=True, peer_uid=os.getuid())["report"])
+        self.assertEqual(rep["headline"], "no_gain_found")                 # its only passing round was not accepted
+        self.assertEqual([(r["round"], r["state"], r["accepted"], r["reason"], r["not_accepted_by"])
+                          for r in rep["rounds"]], [(1, "passed", False, "regression_not_checked", "regression")])
+        self.assertEqual(self.st.campaigns.get(CID)["chain_head"], start)  # the head did not move
+        self.assertIs(self.round_result(pid)["accepted"], False)          # a signed final round result
+        kinds = [e["record"]["accepted"] for e in self.st.records(pid) if e["kind"] == "round_result"]
+        self.assertEqual(kinds, [False])                                   # signed by the close (no provisional one: no report ran)
+        self.assertEqual(self.r_attempts("q"), [])                         # nothing spent on R
+        self.assertEqual(self.set_attempts(self.c_id()), [])
+
+    def test_client_waits_per_op(self) -> None:
+        client = protocol.KeeperClient(self.tmp / "unused.sock")
+        for op in ("campaign_check_regression", "campaign_close"):        # several sealed tests in sequence
+            self.assertEqual(client.timeout_for(op), protocol.LONG_OP_TIMEOUT_S * (1 + protocol.MAX_REGRESSION_SETS))
+        for op in ("campaign_open", "campaign_add_regression", "intake", "evaluate", "gate", "report"):
+            self.assertEqual(client.timeout_for(op), protocol.LONG_OP_TIMEOUT_S)
+        for op in ("hello", "campaign_status", "campaign_confirm", "campaign_round_open"):
+            self.assertEqual(client.timeout_for(op), protocol.SOCKET_TIMEOUT_S)
+        self.assertEqual(KeeperState.__init__.__globals__["MAX_REGRESSION_SETS"], protocol.MAX_REGRESSION_SETS)
+
+    def test_closing_set_takes_one_test_even_outside_the_close(self) -> None:
+        self.campaign(prefixes=("q",))
+        cand = self.accepted_round()
+        self.close(cand)
+        doc = self.st.campaigns.get(CID)
+        rnd = self.st.campaigns.rounds(CID)[0]
+        s_att = [a for a in self.set_attempts(self.s_id) if a["attempt_id"] == rnd["attempt_id"]][0]
+        source = self.st._stored_registration(rnd["project_id"], s_att["registration_hash"])["registration"]
+        reg = self.st._closing_registration(doc, source, arm(self.model0)["sha256"])
+        for purpose in ("closing", "round"):
+            p = self.refused(self.st._campaign_test, CID, self.c_id(), reg, purpose=purpose, n=None,
+                             baseline=arm(self.model0), candidate=arm(cand), candidate_files=files_of(cand),
+                             what="the closing set")
+            self.assertEqual((p.rule, p.field), ("AN-26", "closing"))
+        self.assertEqual(len(self.set_attempts(self.c_id())), 1)
 
     def test_waived_regression_report_says_other_abilities_not_checked(self) -> None:
         self.prefixes = ()

@@ -392,7 +392,9 @@ class TestClient(unittest.TestCase):
         self.assertEqual((cm.exception.problems[0].rule, cm.exception.problems[0].field), ("AN-12", "request"))
 
     def test_intake_waits_with_the_long_op_deadline(self):     # final review 6c: a 64 MiB split is not a short op
-        self.assertEqual(protocol.LONG_OPS, frozenset({"intake", "evaluate", "gate", "report"}))
+        self.assertEqual(protocol.LONG_OPS, frozenset({"intake", "evaluate", "gate", "report", "campaign_open",
+                                                       "campaign_add_regression", "campaign_check_regression",
+                                                       "campaign_close"}))      # K8: the campaign ops that score
         client = KeeperClient(Path("unused.sock"))
         self.assertEqual(client.timeout_for("intake"), protocol.LONG_OP_TIMEOUT_S)
         self.assertEqual(client.timeout_for("hello"), protocol.SOCKET_TIMEOUT_S)

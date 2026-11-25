@@ -128,6 +128,7 @@ from ..trust_stages import (KEEPER_SIGNED_BY, MAX_DATA_BYTES, MAX_MARGIN, SCHEMA
                             SCHEMA_SEALED_SUMMARY, _registration, registered_base, registered_generator,
                             scenario_batch_generators, scenario_generators, scenario_pack_of)
 from . import envcheck, texts
+from . import protocol
 from .protocol import RefusedAfterSpend
 
 KEY_FILE = "keeper.key"
@@ -149,7 +150,7 @@ PASSED_FIX = "this project passed; write its report"
 MAX_SENTENCE_CHARS = 4000
 CONFIRMED_KEYS = ("scorer", "scorer_params", "direction", "margin")
 CAMPAIGN_CLAIM_KEYS = ("scorer", "scorer_params", "direction", "round_margin", "closing_margin")
-MAX_REGRESSION_SETS = 3
+MAX_REGRESSION_SETS = protocol.MAX_REGRESSION_SETS
 ROUND_STATES = {gates.PASS: "passed", gates.FAIL: "failed", gates.INCONCLUSIVE: "inconclusive",
                 gates.MISSING: "crashed"}
 # What `campaign_status` shows of a round's state (design section 5.5): a settled round is `settled` whatever its
@@ -164,7 +165,7 @@ SCHEMA_CAMPAIGN_REPORT = "gatedtrain.ainative.campaign_report"
 SCHEMA_STORED_CAMPAIGN_REPORT = "gatedtrain.ainative.keeper_campaign_report"
 CAMPAIGN_REPORT_SCHEMA_VERSION = 1
 # A round's reason class in the report (AG5): never a statistic.
-ROUND_REASONS = ("accepted", "not_accepted", "abandoned", "crashed")
+ROUND_REASONS = ("accepted", "not_accepted", "abandoned", "crashed", "regression_not_checked")
 
 _SHA = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -2130,7 +2131,8 @@ class KeeperState:
         the set's own ledger, the candidate against model_0, the campaign's start files). The round is accepted
         only when every set held (PASS); FAIL, INCONCLUSIVE and a crash all count as not held. Then the round's
         final `round_result` is signed (the latest wins) and the chain head moves for an accepted round. Returns
-        `{held}` only, never a set's own result. Resumable: a set tested before (also before a crash) is not tested
+        `{held}` only, never a set's own result. Idempotent and resumable (a client that gave up waiting may
+        send the same request again): a set tested before (also before a crash) is not tested
         again, and a finished check returns its stored result. `baseline` is model_0's record (its files must be the
         start files), `candidate` the round's candidate record (the one its sealed attempt tested)."""
         if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
@@ -2280,6 +2282,9 @@ class KeeperState:
         exception while scoring settles the attempt as not passed (its class is never shown). Returns the settled
         attempt."""
         doc = self.campaigns.get(campaign_id)
+        if sealed_id == doc["closing_sealed_id"] and (purpose != "closing" or self._attempts(sealed_id)):
+            raise _problem("AN-26", "closing", "the closing set C is tested once, by the campaign's close",
+                           "read the campaign report")                # defence in depth: C's one test
         base_rec, base_sha = self._arm_args("baseline", baseline)
         cand_rec, cand_sha = self._arm_args("candidate", candidate)
         if cand_sha == base_sha:
@@ -2439,14 +2444,19 @@ class KeeperState:
         return _registration(v, doc["closing_sealed_id"], {"sampler": dep["sampler"], "eval_seeds": seeds}, base_sha,
                              registered_generator(source), evaluator, KEEPER_SIGNED_BY, clause=clause)
 
-    def campaign_close(self, campaign_id: str, final: dict | None = None, baseline: dict | None = None) -> dict:
+    def campaign_close(self, campaign_id: str, final: dict | None = None, baseline: dict | None = None, *,
+                       abandon_pending: bool = False, peer_uid: int | None = None) -> dict:
         """Close the campaign and sign its report (`campaign_report`); free at any time (no cap, approval or
         admission applies; only the closing tests spend, on their own sets). A closed campaign returns its stored
         report, whatever is sent.
 
         Before anything else: an open round attempt on S settles (as on any op on the set: gated when its records
         were stored, else not passed); a round whose round test passed and whose regression check has not run
-        refuses the close (AN-26: run `campaign_check_regression` first, its R alpha was reserved at round open).
+        refuses the close (AN-26: run `campaign_check_regression` first, its R alpha was reserved at round open),
+        unless the person (owner uid only, AN-18, as `campaign_confirm`) sends `abandon_pending` true: then each such
+        round is final as not accepted (reason class `regression_not_checked`, a signed `round_result` with
+        `accepted` false, the chain head unchanged), so a check that can never complete (its candidate's files gone,
+        its generator removed) never makes the close impossible.
         With no accepted round the headline is `no_gain_found` and nothing is tested. Otherwise `final` (the final
         model's `{record, sha256}`, its files the chain head) and `baseline` (model_0's, its files the start files)
         are required and checked by their declared files (AN-8, nothing spent); every closing registration is
@@ -2454,7 +2464,14 @@ class KeeperState:
         rounds are abandoned, C is tested once (final vs model_0, superiority at the closing margin, C's own
         ledger) and each regression set once (non-inferiority vs model_0 at its margin; not tested when its ledger
         cannot bid). The report is signed, every set closed, the report stored (the commit point), the campaign
-        `closed` and the report appended to its records. Returns `{report}`."""
+        `closed` and the report appended to its records. Idempotent: the same request again (a client that gave up
+        waiting) returns the stored report. Returns `{report}`."""
+        if not isinstance(abandon_pending, bool):
+            raise _problem("AN-26", "abandon_pending", "abandon_pending is not true or false",
+                           "send true or false, or leave it out")
+        if abandon_pending and peer_uid != self.owner_uid:
+            raise _problem("AN-18", "peer", "only the person (the owner uid) can close past a pending regression check",
+                           "ask the person to close the campaign with abandon_pending")
         with self._mutex:
             doc = self.campaigns.get(campaign_id)
             stored = self._stored_campaign_report(campaign_id)
@@ -2473,16 +2490,25 @@ class KeeperState:
             doc = self.campaigns.get(campaign_id)
             rounds = self.campaigns.rounds(campaign_id)
             pending = [r["n"] for r in rounds if r["state"] == "passed" and r.get("accepted") is None]
-            if pending:
+            if pending and not abandon_pending:
                 raise _problem("AN-26", "round", f"round {pending[0]} passed its round test and waits for its "
                                "regression check", "run the round's regression check (`campaign_check_regression`), "
-                               "then close the campaign")
+                               "then close the campaign; if it can never complete, the person may close with "
+                               "abandon_pending")
             head = [r for r in rounds if r.get("accepted") is True]
             head = head[-1] if head else None
             regs = doc["regression"] if isinstance(doc["regression"], list) else []
             plan: dict = {}
             if head is not None:
                 plan = self._closing_plan(campaign_id, doc, head, final_arg, base_arg, regs)
+            for r in rounds:                                     # the person's abandon_pending: final, not accepted
+                if r["n"] in pending:
+                    r = {**r, "accepted": False, "regression": {"held": False, "attempts": [None] * len(regs),
+                                                                "not_checked": True}}
+                    self.campaigns.put_round(campaign_id, r["n"], r)          # the commit point of the round
+                    self._finish_regression(campaign_id, r)                   # its round result, accepted false
+            doc = self.campaigns.get(campaign_id)
+            rounds = self.campaigns.rounds(campaign_id)
             if doc["status"] == "open":                          # the commit point: no round opens from here
                 doc = {**doc, "status": "closing"}
                 self.campaigns.update(campaign_id, doc)
@@ -2571,8 +2597,8 @@ class KeeperState:
         keeper, like the per-item records)."""
         out = []
         for a in self._attempts(sealed_id):
-            if a.get("settle") is None:
-                a = self._settle(a, crashed=a.get("owner") is not None)
+            if a.get("settle") is None:                  # every attempt settled before the report is built
+                raise _damaged(self._attempt_rel(sealed_id, a["j"]))
             out.append({"attempt_id": a["attempt_id"], "j": a["j"], "baseline_files": a.get("baseline_files"),
                         "candidate_files": a.get("candidate_files"),
                         "envelopes": {k: a[k] for k in ("claim", "grant", "summary", "settle")}})
@@ -2607,6 +2633,8 @@ class KeeperState:
                 reason, by = "crashed", "round_test"
             elif accepted:
                 reason, by = "accepted", None
+            elif (r.get("regression") or {}).get("not_checked") is True:
+                reason, by = "regression_not_checked", "regression"
             else:
                 reason, by = "not_accepted", "regression" if r["state"] == "passed" else "round_test"
             checked = r.get("regression") if isinstance(r.get("regression"), dict) else None
@@ -2634,7 +2662,10 @@ class KeeperState:
                            ("effect", "delta_hat_natural"), ("ci_lower", "ci_lower_natural"),
                            ("ci_upper", "ci_upper_natural"), ("ci_level", "ci_level"),
                            ("baseline_score", "baseline_score"), ("candidate_score", "candidate_score"))},
-                       "power": {"n_sealed": power["n_sealed"], "mde_planned": power["mde"],
+                       # the target intake's one power plan: S and C were sealed alike (`n_sealed` items each,
+                       # C planned at closing margin + round MDE, which keeps n), so it is C's plan too
+                       "power": {"sized_for": "S and C alike", "n_sealed": power["n_sealed"],
+                                 "mde_planned": power["mde"],
                                  "round_mde": doc["round_mde"], "closing_margin": doc["claim"]["closing_margin"],
                                  "planning_effect": doc["claim"]["closing_margin"] + doc["round_mde"],
                                  "planning_alpha": PLANNING_ALPHA, "alpha": c_att["grant"]["record"]["alpha"],
