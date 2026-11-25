@@ -192,8 +192,12 @@ not checked); a scenario pack's per-item generator runs the candidate inside the
 generator runs it in a container of the keeper's own rootless Docker with no network, a read-only root file system
 and the predictions as its only output; either way the candidate is a copy of the model files the keeper hashed, and
 a model format that executes code is refused; an escape from that container through a bug in the inference code or
-the kernel gives the keeper's account; the original data file and the metric confirmation are only as strong as the
-user's own account; a root user, also one reached through sudo, or the keeper's own account can break all of it." A
+the kernel gives the keeper's account; a campaign's round set is scored only for the round projects it enrolled and
+its closing and regression sets only by its own operations, within the caps the person confirmed, and the closing set
+only once, at its close; the original data file, the metric confirmation, a campaign's confirmation and its round
+approvals are only as strong as the user's own account; a root user, also one reached through sudo, or the keeper's
+own account can break all of it." Reports of a 0.5.0 keeper state the same text without the campaign part; `verify`
+accepts both. A
 keeper running as the owner's own user (as in the tests) says so instead: "the keeper runs as the owner's own OS
 user, so anything running as the user can read its state and signing key: the records are signed, but nothing is
 sealed (a test or development setup)".

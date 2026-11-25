@@ -19,7 +19,8 @@ another uid than the owner's (`same_user` not false) is no anchor either: the ow
 (`SAME_USER_KEEPER`, exit 1). Nor is a keeper whose `hello` for the project does not say `owner_has_root_docker` false
 (AN-21; a `hello` without the field counts as true): a rootful daemon the owner reaches can read its key
 (`ROOT_DOCKER_KEEPER`, exit 1). Under any anchor, a `report.json` that states any guarantee other than
-`KEEPER_GUARANTEE` makes the exit 1 too, with a warning naming which: the downgraded guarantee
+`KEEPER_GUARANTEE` or the revision 25 text before it (`KEEPER_GUARANTEE_V2`, a 0.5.0 keeper's; both are
+`ACCEPTED_GUARANTEES`) makes the exit 1 too, with a warning naming which: the downgraded guarantee
 (`KEEPER_ROOT_DOCKER_GUARANTEE`, `ROOT_DOCKER_REPORT`), the revision 23 guarantee (`KEEPER_GUARANTEE_V1`, stated before
 rootful access was checked, `UNCHECKED_GUARANTEE_REPORT`), the same-user guarantee (`KEEPER_SAME_USER_GUARANTEE`,
 `SAME_USER_REPORT`) or a text this version does not know (`UNKNOWN_GUARANTEE_REPORT`).
@@ -56,7 +57,7 @@ from ..errors import Problem, Refused
 from . import signing
 from .keeper import protocol
 from .keeper.protocol import KeeperClient
-from .keeper.texts import (KEEPER_GUARANTEE, KEEPER_GUARANTEE_V1, KEEPER_ROOT_DOCKER_GUARANTEE,
+from .keeper.texts import (ACCEPTED_GUARANTEES, KEEPER_GUARANTEE_V1, KEEPER_ROOT_DOCKER_GUARANTEE,
                            KEEPER_SAME_USER_GUARANTEE)
 from .keeper_trust import KEEPER_PUB, RECEIPTS, _hello_key, load_binding, project_id
 from .project import Project, _refuse_links
@@ -346,11 +347,12 @@ def verify_project(root: Path, *, keeper: Path | None, fingerprint: str | None) 
 
 def report_warnings(out: dict) -> list[str]:
     """AN-14, AN-21: the warnings (each makes the exit 1) for the guarantees the checked reports state. An allow-list:
-    only `KEEPER_GUARANTEE` passes; the downgraded, the revision 23, the same-user and any other text each warn."""
+    only `ACCEPTED_GUARANTEES` pass (the current text and the revision 25 one, from before campaigns); the downgraded,
+    the revision 23, the same-user and any other text each warn."""
     found = out.get("report_guarantees") or []
     known = {KEEPER_ROOT_DOCKER_GUARANTEE: ROOT_DOCKER_REPORT, KEEPER_GUARANTEE_V1: UNCHECKED_GUARANTEE_REPORT,
              KEEPER_SAME_USER_GUARANTEE: SAME_USER_REPORT}
     warnings = [w for g, w in known.items() if g in found]
-    if any(g != KEEPER_GUARANTEE and g not in known for g in found):
+    if any(g not in ACCEPTED_GUARANTEES and g not in known for g in found):
         warnings.append(UNKNOWN_GUARANTEE_REPORT)
     return warnings

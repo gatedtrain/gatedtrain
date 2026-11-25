@@ -5,6 +5,11 @@ CI, a development setup), since then nothing is sealed from the user's account, 
 says; else `KEEPER_ROOT_DOCKER_GUARANTEE` when the detection (AN-21) is positive now or was at any check on the sealed
 set; else `KEEPER_GUARANTEE`. `KEEPER_GUARANTEE_V1` is the revision 23 text (gatedtrain 0.4.0), stated before rootful
 access was checked: no keeper states it any more, and `verify` exits 1 on a report that carries it (AN-14).
+`KEEPER_GUARANTEE_V2` is the revision 25 text (gatedtrain 0.5.0), from before campaigns: no keeper states it any more,
+but `verify` still accepts it (`ACCEPTED_GUARANTEES`), since it was true of every set such a keeper served.
+
+The campaign report's texts (design section 5.2, 5.4, 5.5, 5.6, 6) are at the end: `campaign_known_limits` and
+`REGRESSION_WAIVED`.
 """
 
 from __future__ import annotations
@@ -16,7 +21,23 @@ KEEPER_GUARANTEE_V1 = ("the sealed items, registrations, claims, ledger and per-
                        "own account; a root user or the keeper's own account can break all of it.")
 
 # design 05 §18.9 (revision 25), verbatim: the separate-user text, with the rootful-access check and the keeper's
-# inference container.
+# inference container (gatedtrain 0.5.0). A report that states it is still a valid separate-user report: `verify`
+# accepts it beside `KEEPER_GUARANTEE` (`ACCEPTED_GUARANTEES`).
+KEEPER_GUARANTEE_V2 = ("the sealed items, registrations, claims, ledger and per-item records are held by a separate OS "
+                       "user running code the user's account cannot change, and every record is signed; the keeper "
+                       "found no rootful Docker or containerd access by the user's account, nor the account in the "
+                       "docker, lxd, incus-admin or disk group, when this was stated or at any earlier check on this "
+                       "sealed set (sudo is not checked); a scenario pack's per-item generator runs the candidate "
+                       "inside the keeper process, and a batch generator runs it in a container of the keeper's own "
+                       "rootless Docker with no network, a read-only root file system and the predictions as its only "
+                       "output; either way the candidate is a copy of the model files the keeper hashed, and a model "
+                       "format that executes code is refused; an escape from that container through a bug in the "
+                       "inference code or the kernel gives the keeper's account; the original data file and the metric "
+                       "confirmation are only as strong as the user's own account; a root user, also one reached "
+                       "through sudo, or the keeper's own account can break all of it.")
+
+# The keeper that serves campaigns (design section 5.2 change 6): the revision 25 text with a campaign's own sealed
+# sets and the person's campaign steps named. The new keeper states it for every set, campaign or not.
 KEEPER_GUARANTEE = ("the sealed items, registrations, claims, ledger and per-item records are held by a separate OS "
                     "user running code the user's account cannot change, and every record is signed; the keeper "
                     "found no rootful Docker or containerd access by the user's account, nor the account in the "
@@ -26,9 +47,16 @@ KEEPER_GUARANTEE = ("the sealed items, registrations, claims, ledger and per-ite
                     "rootless Docker with no network, a read-only root file system and the predictions as its only "
                     "output; either way the candidate is a copy of the model files the keeper hashed, and a model "
                     "format that executes code is refused; an escape from that container through a bug in the "
-                    "inference code or the kernel gives the keeper's account; the original data file and the metric "
-                    "confirmation are only as strong as the user's own account; a root user, also one reached "
-                    "through sudo, or the keeper's own account can break all of it.")
+                    "inference code or the kernel gives the keeper's account; a campaign's round set is scored only "
+                    "for the round projects it enrolled and its closing and regression sets only by its own "
+                    "operations, within the caps the person confirmed, and the closing set only once, at its close; "
+                    "the original data file, the metric confirmation, a campaign's confirmation and its round "
+                    "approvals are only as strong as the user's own account; a root user, also one reached through "
+                    "sudo, or the keeper's own account can break all of it.")
+
+# The separate-user texts `verify` accepts in a report without a warning (AN-14): the current one and the revision 25
+# one (a 0.5.0 keeper's reports stay valid).
+ACCEPTED_GUARANTEES = (KEEPER_GUARANTEE, KEEPER_GUARANTEE_V2)
 
 KEEPER_ROOT_DOCKER_GUARANTEE = ("the keeper runs as a separate OS user, but the user's account can reach a rootful "
                                 "Docker or containerd daemon or holds a root-equivalent group (docker, lxd, "
@@ -93,3 +121,80 @@ def known_limits(guarantee: str, n_attempts: int) -> list[dict]:
             {"id": "model_reference", "text": LIMIT_KEEPER_MODEL_REFERENCE},
             {"id": "alpha_rule", "text": LIMIT_ALPHA_RULE},
             {"id": "sealed_evaluations", "attempts": n_attempts, "text": sealed_evaluations_text(n_attempts)}]
+
+
+# ---- the campaign report (design section 5.2, 5.4, 5.5, 5.6, 6) -------------------------------------------------
+
+# The campaign report's headline (design section 5.4, 5.6; AG2): PASS only when the closing test on C and every
+# regression set's closing test passed, each run by the keeper.
+HEADLINE_TEXTS = {
+    "PASS": "PASS: the final model beats the start model on the closing set by more than the confirmed closing margin, "
+            "and every regression set held",
+    "no_gain_found": "no gain found: no round was accepted, so there was no closing test",
+    "closing_test_not_passed": "not passed: the closing test did not show that the final model beats the start model "
+                               "by more than the confirmed closing margin",
+    "regression_guard_not_completed": "regression guard not completed: a regression set's alpha was spent, so its "
+                                      "closing test could not run; this is never a PASS",
+    "regression_not_held": "not passed: the final model did not hold every regression set against the start model",
+}
+
+REGRESSION_WAIVED = ("other abilities were not checked: the person waived the regression guard when the campaign was "
+                     "created, so nothing tested whether the final model lost abilities outside the target data")
+
+LIMIT_NEAR_DUPLICATES = ("seal tracking matches inputs by the hash of their exact text: a reworded or near-duplicate "
+                         "copy of a sealed item in the training rows or in another data file is not detected")
+
+LIMIT_CAMPAIGN_APPROVALS = ("the campaign's confirmation and each round's approval are recorded as coming from the "
+                            "owner uid, not that a human gave them: an agent with the user's shell can make them too "
+                            "(cooperative)")
+
+LIMIT_CAMPAIGN_GPU = ("the keeper's own inference time comes from its signed records; GPU hours the driver reports and "
+                      "the GPU budget its backend enforces are the driver's (cooperative, not checked by the keeper)")
+
+LIMIT_START_MODEL = ("the start model (model_0) is the set of file hashes declared when the campaign was created; the "
+                     "keeper does not verify where it came from")
+
+LIMIT_CAMPAIGN_ALPHA = ("alpha-investing runs on each sealed set separately (the round set S, the closing set C, each "
+                        "regression set); the marginal false discovery rate statement holds per set, and across sets "
+                        "only the intersection rule is claimed: the headline PASS needs the closing test and every "
+                        "regression test to pass, each at its own level")
+
+LIMIT_AGENT_STILL_CAN = ("within the caps the agent can still overfit its dev set (the sealed sets catch that), choose "
+                         "weak but honest targets (their tests end not passed) and use the one bit each round shows "
+                         "(whether it was accepted) to steer later rounds")
+
+
+def round_set_uses_text(k: int) -> str:
+    return (f"the round set S was used for {k} sealed attempt{'' if k == 1 else 's'}; the agent saw whether each "
+            "round was accepted, so later rounds may depend on earlier outcomes, and a round test after a round that "
+            "did not pass ran at a lower alpha than S was sized for (lower power); the headline rests on the closing "
+            "set C, which no round touched, and on the regression sets, not on S")
+
+
+def regression_tests_text(sets: list[dict]) -> str:
+    if not sets:
+        return "no regression set was tested"
+    parts = [f"{s['name']}: {s['tests']} test{'' if s['tests'] == 1 else 's'}"
+             + (f" at alpha {', '.join(f'{a:.4g}' for a in s['alphas'])}" if s["alphas"] else "") for s in sets]
+    return ("each regression set's tests ran at its own ledger's bids, so later tests were weaker than the set was "
+            "sized for (" + "; ".join(parts) + ")")
+
+
+def campaign_known_limits(guarantee: str, *, s_attempts: int, regression: list[dict] | None) -> list[dict]:
+    """The known limits of a campaign report. `regression`: `[{name, tests, alphas}]` per regression set, None when
+    the person waived the guard."""
+    out = [{"id": "sealed_guarantee", "text": guarantee},
+           {"id": "round_set_uses", "attempts": s_attempts, "text": round_set_uses_text(s_attempts)},
+           {"id": "near_duplicates", "text": LIMIT_NEAR_DUPLICATES},
+           {"id": "approvals", "text": LIMIT_CAMPAIGN_APPROVALS},
+           {"id": "gpu_hours", "text": LIMIT_CAMPAIGN_GPU},
+           {"id": "start_model", "text": LIMIT_START_MODEL},
+           {"id": "alpha_rule", "text": LIMIT_CAMPAIGN_ALPHA},
+           {"id": "agent", "text": LIMIT_AGENT_STILL_CAN},
+           {"id": "original_data", "text": LIMIT_ORIGINAL_DATA},
+           {"id": "oracles", "text": LIMIT_ORACLES}]
+    if regression is None:
+        out.append({"id": "regression_waived", "text": REGRESSION_WAIVED})
+    else:
+        out.append({"id": "regression_tests", "sets": regression, "text": regression_tests_text(regression)})
+    return out

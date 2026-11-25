@@ -74,7 +74,7 @@ def problem(cm) -> object:
 
 class TextsTest(unittest.TestCase):
     def test_keeper_guarantee_is_the_spec_sentence(self):
-        self.assertEqual(texts.KEEPER_GUARANTEE,          # design 05 §18.9, revision 25
+        self.assertEqual(texts.KEEPER_GUARANTEE_V2,       # design 05 §18.9, revision 25 (kept: campaigns bumped it)
                          "the sealed items, registrations, claims, ledger and per-item records are held by a separate "
                          "OS user running code the user's account cannot change, and every record is signed; the "
                          "keeper found no rootful Docker or containerd access by the user's account, nor the account "

@@ -19,7 +19,8 @@ taking exactly the args it names; and the campaign ops `campaign_open` (`data_b6
 `campaign_add_regression` (`name`, `data_b64`, `data_sha256`, optional `margin`, `scorer` and `scorer_params`), `campaign_confirm` (`sentence`, owner uid only), `campaign_status`,
 `campaign_round_open` (`project_id`: the round's new project, enrolled by the op), `campaign_round_abandon`
 (`round`) and `campaign_check_regression` (`round`, `baseline`: model_0's record, `candidate`: the round's; returns
-`{held}` only), whose request carries the campaign id in its `project` field. A refusal after a spend
+`{held}` only) and `campaign_close` (optional `final`: the chain head's record, `baseline`: model_0's; returns
+`{report}`, the signed campaign report), whose request carries the campaign id in its `project` field. A refusal after a spend
 (`RefusedAfterSpend`) carries the spend's signed envelopes in `result`.
 
 `hello` also states the rootful-access detection (AN-21, `rootful.owner_root_docker` on `Keeper.host_view`, run per
@@ -205,6 +206,8 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
                                         ("round",)),
     "campaign_check_regression": _state_op(lambda st, pr, a, peer: st.campaign_check_regression(
         pr, a["round"], a["baseline"], a["candidate"]), ("round", "baseline", "candidate")),
+    "campaign_close": _state_op(lambda st, pr, a, peer: st.campaign_close(pr, a.get("final"), a.get("baseline")),
+                                (), ("final", "baseline")),
 }
 
 
