@@ -177,12 +177,21 @@ class EnrolStateTest(unittest.TestCase):
 # ---- through the keeper process ---------------------------------------------------------------------------------
 
 
-@skip_unless_linux
-class EnrolRoundsTest(Attempts, unittest.TestCase):
-    def setUp(self) -> None:
+class Rounds(Attempts):
+    """Helpers for campaign rounds over one keeper subprocess; a test case mixes it in and calls `setUp_rounds`."""
+
+    def setUp_rounds(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="gk-enrol-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.n_files = 0
+
+    def gate(self, pid: str, attempt: dict | str) -> dict:
+        """An enrolled round project's gate: the signed ledger settle only (design section 5.5: no gate summary,
+        so no status); returns the verified settle record."""
+        aid = attempt if isinstance(attempt, str) else attempt["attempt_id"]
+        out = self.call("gate", pid, {"attempt_id": aid})
+        self.assertEqual(set(out), {"ledger", "round"})
+        return signing.verify(out["ledger"], self.public(), kind="ledger_entry")
 
     # model records that list real files
     def files(self, tag: str) -> list[dict]:
@@ -248,6 +257,12 @@ class EnrolRoundsTest(Attempts, unittest.TestCase):
         path = self.kp.state / "sets" / self.s_id.removeprefix("sha256:") / "attempts" / f"{j:06d}.json"
         return json.loads(path.read_bytes())
 
+
+@skip_unless_linux
+class EnrolRoundsTest(Rounds, unittest.TestCase):
+    def setUp(self) -> None:
+        self.setUp_rounds()
+
     # ---- tests ---------------------------------------------------------------------------------------------------
 
     def test_second_attempt_in_round_project_refused(self) -> None:
@@ -257,7 +272,7 @@ class EnrolRoundsTest(Attempts, unittest.TestCase):
         first = self.cand(pack.fit(self.train[pid], 1.0), "noise")
         a1 = self.evaluate(pid, first, baseline=base)
         self.assertEqual(self.evaluate(pid, first, baseline=base), a1)            # the same request: stored claim
-        self.assertEqual(self.gate(pid, a1)["status"], "INCONCLUSIVE")
+        self.assertIs(self.gate(pid, a1)["passed"], False)
         before = self.entries(pid)
         exc = self.refused("evaluate", pid, {"registration_hash": self.reg[pid], "baseline": arm(base),
                                              "candidate": arm(self.cand(pack.fit(self.train[pid], 0.0), "clean"))})
@@ -266,7 +281,10 @@ class EnrolRoundsTest(Attempts, unittest.TestCase):
         doc = self.attempt_doc(1)
         self.assertEqual(doc["baseline_files"], files_of(base))
         self.assertEqual(doc["candidate_files"], files_of(first))
-        self.assertEqual(self.status()["rounds"], [{"n": 1, "state": "inconclusive", "accepted": False}])
+        self.assertEqual(self.status()["rounds"], [{"n": 1, "state": "settled", "accepted": False}])
+        round_doc = json.loads((self.kp.state / "campaigns" / CID.removeprefix("sha256:") / "rounds" /
+                                "1.json").read_bytes())
+        self.assertEqual(round_doc["round"]["state"], "inconclusive")                # kept in the keeper only
 
     def test_baseline_with_other_files_refused_no_spend(self) -> None:      # Review Focus 2
         self.campaign()
@@ -296,9 +314,9 @@ class EnrolRoundsTest(Attempts, unittest.TestCase):
         base = self.base(self.start_files)
         p1 = self.round(1, "r1", base)
         winner = self.cand(pack.fit(self.train[p1], 0.0), "clean")
-        self.assertEqual(self.gate(p1, self.evaluate(p1, winner, baseline=base))["status"], "PASS")
+        self.assertIs(self.gate(p1, self.evaluate(p1, winner, baseline=base))["passed"], True)
         status = self.status()
-        self.assertEqual(status["rounds"], [{"n": 1, "state": "passed", "accepted": True}])
+        self.assertEqual(status["rounds"], [{"n": 1, "state": "settled", "accepted": True}])
         self.assertEqual(status["chain_head"], files_of(winner))
         # round 2 from the old start model: refused, nothing spent
         p2 = self.round(2, "r2", base)
@@ -337,7 +355,7 @@ class EnrolRoundsTest(Attempts, unittest.TestCase):
         base = self.base(self.start_files)
         p1 = self.round(1, "r1", base)
         loser = self.cand(pack.fit(self.train[p1], 1.0), "noise")
-        self.assertNotEqual(self.gate(p1, self.evaluate(p1, loser, baseline=base))["status"], "PASS")
+        self.assertIs(self.gate(p1, self.evaluate(p1, loser, baseline=base))["passed"], False)
         status = self.status()
         self.assertEqual(status["chain_head"], files_of(base))
         self.assertEqual(status["rounds"][0]["accepted"], False)

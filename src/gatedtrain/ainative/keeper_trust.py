@@ -413,8 +413,19 @@ class KeeperTrust:
         return latest
 
     def gate(self, attempt_id: str) -> dict:
-        """The attempt's gate summary record (status and alpha only; the keeper keeps the effect and the records)."""
+        """The attempt's gate summary record (status and alpha only; the keeper keeps the effect and the records).
+        For a project enrolled in a campaign round the keeper sends no summary (design section 5.5: no status): the
+        result is then `{round, ledger}`, the round number and the verified ledger settle record."""
         out = self._call("gate", {"attempt_id": attempt_id})
+        if isinstance(out, dict) and "summary" not in out and "round" in out:
+            settle = self._keep(out.get("ledger"), "ledger_entry")
+            n = out["round"]
+            if settle.get("attempt_id") != attempt_id or settle.get("entry") != "settle" or \
+                    not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
+                raise _anchor("gate", "the keeper's signed settle is not for the attempt requested",
+                              "check the keeper")
+            self.sync()
+            return {"round": n, "ledger": settle}
         summary = self._keep(out.get("summary") if isinstance(out, dict) else None, "gate_summary")
         settle = self._keep(out.get("ledger"), "ledger_entry")
         if summary.get("attempt_id") != attempt_id or settle.get("attempt_id") != attempt_id or \
@@ -426,7 +437,8 @@ class KeeperTrust:
 
     def report(self) -> dict:
         """The keeper's signed report record (`schema_version` 2); the receipts are synced before it is returned, so
-        the project holds every envelope the report rests on. When the project's backend recorded at least one job,
+        the project holds every envelope the report rests on. For a project enrolled in a campaign round the keeper
+        signs a `round_result` instead (design section 5.2 change 2), whose record is returned the same way. When the project's backend recorded at least one job,
         the request carries its job totals (`backend_compute`), which the report states as the driver's (AN-10); a
         project without jobs sends none, so a keeper that does not know `compute` still reports it. Job records that
         cannot be read never block the report: no totals are sent and a warning goes to stderr."""
@@ -437,7 +449,9 @@ class KeeperTrust:
             print(f"warning: the project's job records cannot be read ({type(exc).__name__}); the keeper's report "
                   "states no job totals of the driver", file=sys.stderr)
         out = self._call("report", {"compute": compute} if compute and compute["jobs"] > 0 else None)
-        record = self._keep(out.get("report") if isinstance(out, dict) else None, "report")
+        env = out.get("report") if isinstance(out, dict) else None
+        kind = "round_result" if isinstance(env, dict) and env.get("kind") == "round_result" else "report"
+        record = self._keep(env, kind)
         self.sync()
         return record
 

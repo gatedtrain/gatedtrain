@@ -33,7 +33,9 @@ Layout under the state directory (every file mode 0600, every directory 0700, ne
   its sealed attempts; `enrolment` `{campaign_id, round}` once `campaign_round_open` enrolled it);
   `projects/<project hex>/registrations/<hash hex>.json`: each registration with its envelope;
   `projects/<project hex>/records.jsonl`: every envelope the keeper signed for the project and showed its driver, in
-  order (not the gate records); `projects/<project hex>/report.json`: the project's signed report.
+  order (not the gate records); `projects/<project hex>/report.json`: the project's signed report;
+  `projects/<project hex>/round_result.json`: an enrolled round project's latest signed round result, in place of a
+  report (it never closes a set).
 - `models/<attempt hex>/<arm>/`: the keeper's copy of an arm's model files (AN-13), made before the grant under a fresh
   random hex per `evaluate` call; the generator runs only the copy. Removed once the arm is scored, on every other
   exit of `evaluate`, and (any leftover) when the keeper starts.
@@ -55,10 +57,14 @@ Attempts (AN-8, AN-9, AN-10, AN-15; spec §5.4): `evaluate` settles the set's op
 a refusal or not, settles the attempt as not passed and returns the spend's envelopes in `RefusedAfterSpend`, naming
 the exception class only); `gate` decides at alpha_j once
 and settles the ledger; `report` builds and signs `report.json` (`schema_version` 2) from keeper records and closes
-the set. An attempt still open at a restart is gated normally when its per-item records were stored, else it settles
+the set. For a project enrolled in a campaign round (design section 5.2 change 2, 5.5) the project never gets a gate
+summary (no status, so FAIL and INCONCLUSIVE look the same): `gate` returns the ledger settle and the round number,
+an evaluation that fails after the grant returns no summary, and `report` signs a `round_result`
+(`ROUND_RESULT_KEYS`), stores it as `round_result.json`, appends it to the project's and the campaign's records and
+leaves the set open. An attempt still open at a restart is gated normally when its per-item records were stored, else it settles
 as not passed (MISSING); either happens on the next `evaluate`, `gate` or `report` on the set.
-At start, envelopes an attempt file or report holds but `records.jsonl` lacks (a crash between the two writes) are
-appended again.
+At start, envelopes an attempt file, report or round result holds but `records.jsonl` lacks (a crash between the two
+writes) are appended again (an enrolled project's gate summary never is); only a stored report closes a set.
 
 Batch generators (AN-25, AN-8, revision 25): when the registered generator is a scenario pack's batch generator,
 each arm runs in the keeper's inference container (`inference`, a `KeeperInference`) on the keeper's copy of its
@@ -123,6 +129,7 @@ SCHEMA_ATTEMPT = "gatedtrain.ainative.keeper_attempt"
 SCHEMA_ARM_RECORDS = "gatedtrain.ainative.keeper_arm_records"
 SCHEMA_STORED_REPORT = "gatedtrain.ainative.keeper_report"
 SCHEMA_ROOT_DOCKER_SEEN = "gatedtrain.ainative.keeper_root_docker_seen"
+SCHEMA_STORED_ROUND_RESULT = "gatedtrain.ainative.keeper_round_result"
 REPORT_SCHEMA_VERSION = 2
 NEW_DATA_FIX = "a new test needs new labelled data"
 PASSED_FIX = "this project passed; write its report"
@@ -132,6 +139,10 @@ CAMPAIGN_CLAIM_KEYS = ("scorer", "scorer_params", "direction", "round_margin", "
 MAX_REGRESSION_SETS = 3
 ROUND_STATES = {gates.PASS: "passed", gates.FAIL: "failed", gates.INCONCLUSIVE: "inconclusive",
                 gates.MISSING: "crashed"}
+# What `campaign_status` shows of a round's state (design section 5.5): a settled round is `settled` whatever its
+# gate status, so FAIL, INCONCLUSIVE and a crash look the same; its one bit is `accepted`.
+SHOWN_ROUND_STATES = {"planned": "planned", "submitted": "submitted", "abandoned": "abandoned"}
+ROUND_RESULT_KEYS = ("round", "accepted", "alpha_spent", "alpha_earned", "wealth_after", "utc")
 
 _SHA = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -177,6 +188,7 @@ class KeeperState:
             self._load_index()
             from .campaigns import CampaignStore              # lazy: campaigns imports this module
             self.campaigns = CampaignStore(self)
+            self._repair_round_results()
         except BaseException:
             self.close()
             raise
@@ -892,13 +904,15 @@ class KeeperState:
             return env
 
     def campaign_status(self, campaign_id: str) -> dict:
-        """What the agent may see of a campaign (design section 5.5): its state, chain head, each round's state and
-        one `accepted` bit, the caps, the alpha wealth of S, of C and the smallest of the regression sets' (null
+        """What the agent may see of a campaign (design section 5.5): its state, chain head, each round's shown state
+        (`SHOWN_ROUND_STATES`: planned, submitted, settled or abandoned; never FAIL versus INCONCLUSIVE) and one
+        `accepted` bit, the caps, the alpha wealth of S, of C and the smallest of the regression sets' (null
         without one, so a weak set is not singled out) and the GPU hours used; never a score, effect, interval or
         status reason."""
         with self._mutex:
             doc = self._sync_rounds(campaign_id)
-            rounds = [{"n": r.get("n", i), "state": r.get("state"), "accepted": r.get("accepted") is True}
+            rounds = [{"n": r.get("n", i), "state": SHOWN_ROUND_STATES.get(r.get("state"), "settled"),
+                       "accepted": r.get("accepted") is True}
                       for i, r in enumerate(self.campaigns.rounds(campaign_id), 1)]
             regs = doc["regression"] if isinstance(doc["regression"], list) else []
             r_wealth = [self._wealth(self._attempts(r["sealed_id"])) for r in regs]
@@ -1433,7 +1447,9 @@ class KeeperState:
                 doc = self._project(att["project_id"])
                 if att["attempt_id"] not in doc.get("attempts", []):
                     self._record_attempt(att["project_id"], att["attempt_id"])
-                for key in ("claim", "grant", "summary", "settle"):
+                shown = ("claim", "grant", "settle") if doc.get("enrolment") is not None else \
+                    ("claim", "grant", "summary", "settle")         # a round project never sees a gate summary
+                for key in shown:
                     if att.get(key) is not None:
                         self._append_record(att["project_id"], att[key])
         projects = self.dir / "projects"
@@ -1442,6 +1458,16 @@ class KeeperState:
             if stored is not None:
                 self._close_set(stored["sealed_id"])
                 self._append_record(stored["project_id"], stored["envelope"])
+
+    def _repair_round_results(self) -> None:
+        """After a crash between storing a round result and appending it: append it to the project's and the
+        campaign's records. A round result never closes a set (Review Focus 3)."""
+        projects = self.dir / "projects"
+        for path in sorted(projects.iterdir()) if projects.is_dir() else []:
+            stored = self._read_json(f"projects/{path.name}/round_result.json", SCHEMA_STORED_ROUND_RESULT)
+            if stored is not None:
+                self._append_record(stored["project_id"], stored["envelope"])
+                self.campaigns.append_record(stored["campaign_id"], stored["envelope"])
 
     def _read_arm(self, rel: str) -> list | None:
         doc = self._read_json(rel, SCHEMA_ARM_RECORDS)
@@ -1695,9 +1721,9 @@ class KeeperState:
                         f"({type(exc).__name__}); the attempt settles as not passed", "check the keeper (its disk "
                         "and its scenario pack), then train a new candidate")]  # class name only: may hold an item
                     settled = self._settle(att)
-                    raise RefusedAfterSpend(problems, {**self._claim_response(settled),
-                                                           "summary": settled["summary"],
-                                                           "settle": settled["settle"]}) from None
+                    shown = {"settle": settled["settle"]} if rnd is not None else \
+                        {"summary": settled["summary"], "settle": settled["settle"]}   # a round: no status
+                    raise RefusedAfterSpend(problems, {**self._claim_response(settled), **shown}) from None
                 return self._claim_response(att)
             finally:
                 self._discard_copies(copies)
@@ -1865,15 +1891,17 @@ class KeeperState:
         settle = signing.sign(self.key, "ledger_entry", {"entry": "settle", **ident, **row, "utc": utc})
         att = {**att, "gate_record": gate_record, "summary": summary, "settle": settle}
         self._write_json(self._attempt_rel(att["sealed_id"], att["j"]), att)     # the commit point of the settle
-        self._append_record(pid, summary)
-        self._append_record(pid, settle)
         enrolment = self._project(pid).get("enrolment")
+        if enrolment is None:                     # a round project never sees a gate summary (design section 5.5)
+            self._append_record(pid, summary)
+        self._append_record(pid, settle)
         if enrolment is not None:                                  # the round's result and the chain head
             self._sync_rounds(enrolment["campaign_id"])
         return att
 
     def gate(self, project_id: str, attempt_id: str) -> dict:
-        """The attempt's gate summary and ledger settle envelopes (AN-9); computed once, then the stored ones."""
+        """The attempt's gate summary and ledger settle envelopes (AN-9); computed once, then the stored ones. For an
+        enrolled round project, `{ledger, round}`: the settle and the round number, no summary."""
         with self._mutex:
             doc, _ = self._taken_in(project_id)
             self._check_set(doc["sealed_id"])
@@ -1885,6 +1913,9 @@ class KeeperState:
             att = found[0]
             if att.get("settle") is None:
                 att = self._settle(att)
+            enrolment = doc.get("enrolment")
+            if enrolment is not None:             # design section 5.5: the settle (passed or not), never a status
+                return {"ledger": att["settle"], "round": enrolment["round"]}
             return {"summary": att["summary"], "ledger": att["settle"]}
 
     # ---- report (AN-10, AN-16) --------------------------------------------------------------------------------------
@@ -1892,12 +1923,15 @@ class KeeperState:
     def report(self, project_id: str, compute: dict | None = None) -> dict:
         """Settle the set's open attempt, build and sign `report.json` (`schema_version` 2) from keeper records, close
         the sealed set (AN-16). A second call returns the stored envelope. `compute` (optional, AN-10): the driver's
-        backend totals `{jobs, seconds, gpu_seconds}`, stated in the report as the driver's."""
+        backend totals `{jobs, seconds, gpu_seconds}`, stated in the report as the driver's. An enrolled round
+        project gets its signed round result instead (`_round_result`; `compute` is checked, then not used)."""
         with self._mutex:
             doc, rec = self._taken_in(project_id)
             backend = _backend_compute(compute)
             sealed_id = doc["sealed_id"]
             self._check_set(sealed_id)
+            if doc.get("enrolment") is not None:           # design section 5.2 change 2: no report, no close
+                return {"report": self._round_result(doc)}
             rel = f"{self._project_rel(project_id)}/report.json"
             stored = self._read_json(rel, SCHEMA_STORED_REPORT)
             if stored is not None:
@@ -1918,6 +1952,52 @@ class KeeperState:
                                    "project_id": project_id, "sealed_id": sealed_id, "envelope": env})
             self._append_record(project_id, env)
             return {"report": env}
+
+    # ---- round result (design section 5.2 change 2, 5.5) -------------------------------------------------------------
+
+    def _round_result_rel(self, project_id: str) -> str:
+        return f"{self._project_rel(project_id)}/round_result.json"
+
+    def _round_result(self, doc: dict) -> dict:
+        """The enrolled project's round result envelope: the stored (latest) one, else signed now from its settled S
+        attempt (an open one settles first, as not passed when its records are missing) and the round's `accepted`
+        bit. `accepted` is True only for a round accepted by `_sync_rounds` (S passed and the regression guard waived,
+        or K7's regression sets held); a pass whose regression sets are still to be checked is reported not
+        accepted until K7 signs the final result (`_put_round_result` again). The set is never closed."""
+        pid = doc["project_id"]
+        cid, n = doc["enrolment"]["campaign_id"], doc["enrolment"]["round"]
+        stored = self._read_json(self._round_result_rel(pid), SCHEMA_STORED_ROUND_RESULT)
+        if stored is not None:
+            signing.verify(stored["envelope"], self.key.public_key(), kind="round_result")
+            self._append_record(pid, stored["envelope"])
+            self.campaigns.append_record(cid, stored["envelope"])
+            return stored["envelope"]
+        sealed_id = doc["sealed_id"]
+        self._settle_open(sealed_id)
+        mine = [a for a in self._attempts(sealed_id) if a["project_id"] == pid]
+        if not mine:
+            raise _problem("AN-10", "project", "the project has no settled sealed attempt to report",
+                           "evaluate a candidate and gate it first")
+        self._sync_rounds(cid)
+        found = [r for r in self.campaigns.rounds(cid) if r["n"] == n]
+        if not found or found[0]["project_id"] != pid:
+            raise _damaged(f"{self._project_rel(pid)}/project.json")
+        return self._put_round_result(pid, cid, n, found[0].get("accepted") is True, mine[0]["settle"]["record"])
+
+    def _put_round_result(self, project_id: str, campaign_id: str, n: int, accepted: bool, settle: dict) -> dict:
+        """Sign round n's result (exactly `ROUND_RESULT_KEYS`: the one bit and the S ledger's settle numbers), store
+        it as the project's `round_result.json` (the commit point; it replaces an earlier one, so the latest wins),
+        then append it to the project's and the campaign's records. K7 calls this again with the final `accepted`
+        once the regression sets were checked; readers take the last `round_result` of a round in record order."""
+        record = {"round": n, "accepted": bool(accepted), "alpha_spent": settle["cost"],
+                  "alpha_earned": settle["earned"], "wealth_after": settle["wealth_after"], "utc": _utc_now()}
+        env = signing.sign(self.key, "round_result", record)
+        self._write_json(self._round_result_rel(project_id), {
+            "schema": SCHEMA_STORED_ROUND_RESULT, "schema_version": STATE_SCHEMA_VERSION, "project_id": project_id,
+            "campaign_id": campaign_id, "round": n, "envelope": env})
+        self._append_record(project_id, env)
+        self.campaigns.append_record(campaign_id, env)
+        return env
 
     def _build_report(self, project_id: str, rec: dict, atts: list[dict], mine: list[dict],
                       backend: dict | None = None) -> dict:

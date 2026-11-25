@@ -138,11 +138,13 @@ class CampaignStore:
             return out
 
     def append_record(self, campaign_id: str, env: dict) -> None:
-        """Append a signed envelope to the campaign's records unless it is already there."""
+        """Append a signed envelope to the campaign's records unless it is already there (in this campaign's
+        records: a round result is in its project's records too)."""
         with self.state._mutex:
             self.get(campaign_id)
             digest = signing.envelope_sha256(env)
-            if digest not in self.state._signed:
+            if digest not in self.state._signed or \
+                    digest not in {signing.envelope_sha256(e) for e in self.records(campaign_id)}:
                 self.state._append(f"{self._rel(campaign_id)}/records.jsonl", env)
                 self.state._signed.add(digest)
 

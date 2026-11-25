@@ -24,6 +24,12 @@ another uid than the owner's (`same_user` not false) is no anchor either: the ow
 rootful access was checked, `UNCHECKED_GUARANTEE_REPORT`), the same-user guarantee (`KEEPER_SAME_USER_GUARANTEE`,
 `SAME_USER_REPORT`) or a text this version does not know (`UNKNOWN_GUARANTEE_REPORT`).
 
+A project enrolled in a campaign round (design section 5.2 change 2) holds a signed `round_result` in place of a
+report: its `report.json` (`SCHEMA_ROUND_RESULT`) must equal the latest `round_result` receipt of its round, whose
+alpha numbers must be those of one of the project's signed ledger settles, with no `report.md`; its gate record names
+the signed ledger settle of its attempt instead of a gate summary. Such a project (any `round_result` receipt or
+round gate record) may hold no report and no report receipt. A project with neither is checked exactly as before.
+
 Only `--keeper` finds a deleted record: the project must hold exactly the envelopes the keeper's `records` op lists for
 it, no more and no fewer. Offline (`--fingerprint` or no anchor) a report is bound to this project through its
 registration hash and attempt ids, which must be among the project's signed receipts, but a record removed together
@@ -46,7 +52,8 @@ from .keeper.texts import (KEEPER_GUARANTEE, KEEPER_GUARANTEE_V1, KEEPER_ROOT_DO
                            KEEPER_SAME_USER_GUARANTEE)
 from .keeper_trust import KEEPER_PUB, RECEIPTS, _hello_key, load_binding, project_id
 from .project import Project, _refuse_links
-from .trust_stages import REPORT_MD, SCHEMA_GATE_RESULT, SCHEMA_REGISTRATION, SCHEMA_REPORT, render_markdown
+from .trust_stages import (REPORT_MD, ROUND_GATE_KEYS, ROUND_RESULT_KEYS, SCHEMA_GATE_RESULT, SCHEMA_REGISTRATION,
+                           SCHEMA_REPORT, SCHEMA_ROUND_RESULT, render_markdown)
 
 CONSISTENCY_ONLY = "checked consistency only: no keeper and no fingerprint"
 SAME_USER_KEEPER = ("the keeper runs as the owner's own uid, so the owner, and anything running as the owner, can read "
@@ -141,6 +148,7 @@ def _anchor(project: Project, keeper: Path | None,
 
 _NAMED = {"registration.json": SCHEMA_REGISTRATION, "gate_result.json": SCHEMA_GATE_RESULT,
           "report.json": SCHEMA_REPORT}
+_SCHEMAS = (*_NAMED.values(), SCHEMA_ROUND_RESULT)
 
 
 def _records(project: Project) -> list[tuple[str, dict]]:
@@ -154,15 +162,49 @@ def _records(project: Project) -> list[tuple[str, dict]]:
         doc = _read_json(project, rel)
         schema = doc.get("schema") if isinstance(doc, dict) else None
         want = _NAMED.get(path.name)
-        if want is not None and schema != want:
+        if want is not None and schema != want and not (want == SCHEMA_REPORT and schema == SCHEMA_ROUND_RESULT):
             raise _bad(rel, f"the file does not hold a {want} record")
-        if schema in _NAMED.values():
+        if schema in _SCHEMAS:
             out.append((rel, doc))
     for path in sorted(stages.glob(f"*/{REPORT_MD}")) if stages.is_dir() else []:
         if not os.path.lexists(path.with_name("report.json")):
             raise _bad(path.relative_to(project.root).as_posix(), "report.md has no report.json next to it, so it "
                        "cannot be checked against a signed report")
     return out
+
+
+def _check_round_result(by_sha: dict[str, dict], project: Project, rel: str, doc: dict) -> None:
+    """An enrolled round project's `report.json`: the latest `round_result` receipt of its round (a later one
+    supersedes an earlier, K7), bound to this project by its alpha numbers, which are a settle this project holds
+    (the round result names no project); no `report.md` next to it."""
+    body = {k: v for k, v in doc.items() if k not in _ENVELOPE_META}
+    env = by_sha.get(doc.get("envelope_sha256")) if isinstance(doc.get("envelope_sha256"), str) else None
+    if env is None or env["kind"] != "round_result" or env["record"] != body or set(body) != ROUND_RESULT_KEYS:
+        raise _bad(rel, "report.json is not a round result the keeper signed")
+    latest = [e for e in by_sha.values() if e["kind"] == "round_result" and e["record"].get("round") == body["round"]]
+    if latest[-1] is not env:
+        raise _bad(rel, "report.json is not the latest round result of its round",
+                   "run `gatedtrain project run <project> report` again to fetch the latest round result")
+    settles = [e["record"] for e in by_sha.values() if e["kind"] == "ledger_entry" and
+               e["record"].get("entry") == "settle"]
+    if not any((s.get("cost"), s.get("earned"), s.get("wealth_after")) ==
+               (body["alpha_spent"], body["alpha_earned"], body["wealth_after"]) for s in settles):
+        raise _bad(rel, "the round result's alpha numbers are not a settle this project holds")
+    md = str(Path(rel).with_name(REPORT_MD))
+    if os.path.lexists(project.root / md):
+        raise _bad(md, "a round result has no report.md")
+
+
+def _check_round_gate(by_sha: dict[str, dict], rel: str, doc: dict) -> None:
+    """An enrolled round project's gate record: it names the signed settle of its attempt, whose claim this project
+    holds with the same registration."""
+    env = by_sha.get(doc.get("envelope_sha256")) if isinstance(doc.get("envelope_sha256"), str) else None
+    claims = [e["record"] for e in by_sha.values() if e["kind"] == "claim" and
+              e["record"].get("attempt_id") == doc.get("attempt_id")]
+    if set(doc) != ROUND_GATE_KEYS or env is None or env["kind"] != "ledger_entry" or \
+            env["record"].get("entry") != "settle" or env["record"].get("attempt_id") != doc.get("attempt_id") or \
+            not claims or claims[-1].get("registration_hash") != doc.get("registration_hash"):
+        raise _bad(rel, "the gate record does not name a signed settle of this project's attempt")
 
 
 def _cross_bind(by_sha: dict[str, dict], rel: str, report: dict) -> None:
@@ -232,9 +274,20 @@ def verify_project(root: Path, *, keeper: Path | None, fingerprint: str | None) 
                        "missing, do not trust the report")
     checked = len(by_sha)
     guarantees = []
-    for rel, doc in _records(project):
+    records = _records(project)
+    enrolled = any(e["kind"] == "round_result" for e in by_sha.values()) or \
+        any(doc["schema"] in (SCHEMA_ROUND_RESULT, SCHEMA_GATE_RESULT) and "round" in doc for _, doc in records)
+    if enrolled and any(e["kind"] == "report" for e in by_sha.values()):
+        raise _bad(RECEIPTS, "a campaign round project holds a report receipt; it gets a round result instead")
+    for rel, doc in records:
         schema = doc["schema"]
-        if schema == SCHEMA_REPORT:
+        if enrolled and schema == SCHEMA_REPORT:
+            raise _bad(rel, "a campaign round project holds a report; it gets a round result instead")
+        if schema == SCHEMA_ROUND_RESULT:
+            _check_round_result(by_sha, project, rel, doc)
+        elif schema == SCHEMA_GATE_RESULT and "round" in doc:
+            _check_round_gate(by_sha, rel, doc)
+        elif schema == SCHEMA_REPORT:
             if not any(e["kind"] == "report" and e["record"] == doc for e in by_sha.values()):
                 raise _bad(rel, "report.json is not a report the keeper signed")
             _cross_bind(by_sha, rel, doc)

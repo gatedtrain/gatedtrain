@@ -31,6 +31,11 @@ attempt is set by alpha-investing; a registration takes no new key) and adds the
 keeper); `gate` copies the keeper's signed gate summary (status and alpha only) with its `envelope_sha256`; `report`
 verifies every receipt, copies the keeper's signed report and renders `report.md` from it. The in-process path is
 unchanged.
+
+A project enrolled in a campaign round (design section 5.2 change 2, 5.5) runs the same stages in the same order, but
+no status reaches it: `gate` writes a round gate record (`ROUND_GATE_KEYS`: the attempt, the round number and the
+`envelope_sha256` of the keeper's signed ledger settle) and `report` writes the keeper's signed round result
+(`SCHEMA_ROUND_RESULT`, its record keys `ROUND_RESULT_KEYS`) as `report.json`, and no `report.md`.
 """
 
 from __future__ import annotations
@@ -75,6 +80,10 @@ SCHEMA_MODEL_REF = "gatedtrain.ainative.model_ref"
 SCHEMA_SEALED_RECORDS = "gatedtrain.ainative.sealed_records"
 SCHEMA_GATE_RESULT = "gatedtrain.ainative.gate_result"
 SCHEMA_REPORT = "gatedtrain.ainative.report"
+SCHEMA_ROUND_RESULT = "gatedtrain.ainative.round_result"     # an enrolled round project's `report.json`
+ROUND_RESULT_KEYS = frozenset({"round", "accepted", "alpha_spent", "alpha_earned", "wealth_after", "utc"})
+ROUND_GATE_KEYS = frozenset({"schema", "schema_version", "attempt_id", "round", "registration_hash", "post_hoc",
+                             "envelope_sha256"})
 
 MAX_DATA_BYTES = 64 * 1024 * 1024
 SEALED_TEST_USED = "this project's sealed test is used; testing another candidate needs new sealed data"
@@ -1025,6 +1034,13 @@ class Gate:
                               "wire the records from the evaluate_sealed stage and rerun it")
         claim = _receipts(ctx, ctx.inputs["baseline_records"], ctx.inputs["candidate_records"], reg)
         summary = ctx.trust.gate(claim["attempt_id"])
+        if "round" in summary:              # an enrolled round project: the settle only, no status (design 5.5)
+            env = ctx.trust.receipt("ledger_entry", attempt_id=claim["attempt_id"], entry="settle")
+            doc = {**_meta(SCHEMA_GATE_RESULT, KEEPER_SCHEMA_VERSION), "attempt_id": claim["attempt_id"],
+                   "round": summary["round"], "registration_hash": reg["hash"], "post_hoc": reg["post_hoc"],
+                   "envelope_sha256": signing.envelope_sha256(env)}
+            return {"gate_result": ctx.project.write_artifact(ctx.stage or self.name, "gate_result", doc,
+                                                               SCHEMA_GATE_RESULT)}
         if summary.get("registration_hash") != reg["hash"] or summary.get("post_hoc") is not reg["post_hoc"]:
             raise _refuse("AN-9", "gate", "the keeper gated the attempt under another registration",
                           "rerun evaluate_sealed on the latest registration")
@@ -1043,6 +1059,13 @@ class Gate:
 
         if res.get("registration_hash") != reg.get("hash"):
             bad("gate_result.registration_hash", "the result is for another registration")
+        if _keeper(ctx) and "round" in res:         # an enrolled round project's gate record (no status)
+            env = ctx.trust.receipt("ledger_entry", attempt_id=res.get("attempt_id"), entry="settle")
+            if set(res) != ROUND_GATE_KEYS or res.get("post_hoc") is not reg["post_hoc"] or env is None or \
+                    signing.envelope_sha256(env) != res.get("envelope_sha256"):
+                bad("gate_result.envelope_sha256", "the result is not a round gate record naming the keeper's signed "
+                    "settle of the attempt")
+            return problems
         if res.get("status") not in (gates.PASS, gates.FAIL, gates.INCONCLUSIVE, gates.MISSING):
             bad("gate_result.status", "the status is not PASS, FAIL, INCONCLUSIVE or MISSING")
         if res.get("post_hoc") is not reg["post_hoc"]:
@@ -1211,6 +1234,14 @@ class Report:
                           "rerun report with the gate result of the latest registration")
         ctx.trust.receipts()
         report = ctx.trust.report()
+        if "round" in gate:                 # an enrolled round project: the keeper's signed round result
+            env = ctx.trust.receipt("round_result", round=gate["round"])
+            if set(report) != ROUND_RESULT_KEYS or report.get("round") != gate["round"] or env is None or \
+                    env["record"] != report:
+                raise _refuse("AN-10", "report", "the keeper's round result is not for this project's round",
+                              "check the keeper")
+            return {**_meta(SCHEMA_ROUND_RESULT, KEEPER_SCHEMA_VERSION), **report,
+                    "envelope_sha256": signing.envelope_sha256(env)}
         if report.get("schema") != SCHEMA_REPORT or report.get("schema_version") != KEEPER_SCHEMA_VERSION or \
                 gate.get("attempt_id") not in [a.get("attempt_id") for a in report.get("attempts") or []]:
             raise _refuse("AN-10", "report", "the keeper's report does not cover this project's gate result",
@@ -1220,6 +1251,8 @@ class Report:
     def run(self, ctx: StageContext, decision: dict) -> dict[str, ArtifactRef]:
         report = self._build_keeper(ctx) if _keeper(ctx) else self._build(ctx)
         ref = ctx.project.write_artifact(ctx.stage or self.name, "report", report, SCHEMA_REPORT)
+        if report.get("schema") == SCHEMA_ROUND_RESULT:            # a round result has no rendering
+            return {"report": ref}
         rel = f"stages/{ctx.stage or self.name}/{REPORT_MD}"
         _refuse_links(ctx.project.root, rel)
         _write_atomic(ctx.project.root / rel, render_markdown(ctx.project.read_artifact(ref)).encode("utf-8"))
@@ -1229,6 +1262,8 @@ class Report:
         report = ctx.project.read_artifact(outputs["report"])
         rel = f"stages/{ctx.stage or self.name}/{REPORT_MD}"
         _refuse_links(ctx.project.root, rel)
+        if isinstance(report, dict) and report.get("schema") == SCHEMA_ROUND_RESULT:
+            return self._check_round_result(ctx, report, rel)
         try:
             text = (ctx.project.root / rel).read_text(encoding="utf-8")
         except OSError:
@@ -1256,4 +1291,20 @@ class Report:
             problems.append(Problem("AN-10", "report.sealed_guarantee",
                                     "the report does not state the trust backend's guarantee and the known limits "
                                     "built from the records", "rerun report"))
+        return problems
+
+    @staticmethod
+    def _check_round_result(ctx: StageContext, report: dict, rel: str) -> list[Problem]:
+        """An enrolled round project's `report.json`: the latest signed round result of its round, for the round its
+        gate record names, and no `report.md`."""
+        gate = ctx.project.read_artifact(ctx.inputs["gate_result"])
+        env = ctx.trust.receipt("round_result", round=report.get("round")) if _keeper(ctx) else None
+        body = {k: v for k, v in report.items() if k not in ("schema", "schema_version", "envelope_sha256")}
+        problems: list[Problem] = []
+        if env is None or signing.envelope_sha256(env) != report.get("envelope_sha256") or env["record"] != body or \
+                not isinstance(gate, dict) or gate.get("round") != report.get("round"):
+            problems.append(Problem("AN-10", "report", "report.json is not the keeper's latest signed round result "
+                                    "of this project's round", "rerun report; do not edit report.json"))
+        if (ctx.project.root / rel).exists():
+            problems.append(Problem("AN-10", rel, "a round result has no report.md", "remove report.md"))
         return problems

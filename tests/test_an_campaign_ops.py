@@ -480,9 +480,9 @@ class CampaignOpsTest(unittest.TestCase):
         self.st.campaign_confirm(CID, sentence_for(self.st.campaigns.get(CID)), os.getuid())
         s = self.st.campaign_status(CID)
         self.assertEqual(s["state"], "open")
-        self.assertEqual(s["rounds"], [{"n": 1, "state": "failed", "accepted": False}])
+        self.assertEqual(s["rounds"], [{"n": 1, "state": "settled", "accepted": False}])    # never FAIL vs INCONCLUSIVE
         text = json.dumps(s)
-        for word in ("effect", "interval", "score", "FAIL", "power", "mde"):
+        for word in ("effect", "interval", "score", "FAIL", "power", "mde", "failed"):
             self.assertNotIn(word, text)
 
     def test_unknown_campaign_refused(self) -> None:
