@@ -782,7 +782,10 @@ class KeeperState:
             forms = {f"{value:,}", str(value)}
         else:
             forms = {f"{value:g}", repr(float(value))}
-        return any(re.search(rf"(?<![\w.]){re.escape(f)}(?!\w|[.,]\d)", sentence) for f in forms)
+        # a token that starts with a digit is also not named right after a digit and a comma (`1,458` holds no
+        # `458`); a comma after a space or a word (`sizes 1,595, 458`) is only punctuation
+        return any(re.search(rf"(?<![\w.]){'(?<!\d,)' if f[:1].isdigit() else ''}{re.escape(f)}(?!\w|[.,]\d)",
+                             sentence) for f in forms)
 
     def campaign_confirm(self, campaign_id: str, sentence: str, peer_uid: int) -> dict:
         """Record and sign the owner's confirmation of the campaign (`campaign_confirmation`): the claim and margins,

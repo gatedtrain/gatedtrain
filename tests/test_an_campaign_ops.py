@@ -411,6 +411,19 @@ class CampaignOpsTest(unittest.TestCase):
         p = self.refused(self.st.campaign_confirm, CID, hexed, os.getuid())
         self.assertIn("size", p.message)
 
+    def test_size_inside_a_longer_grouped_number_is_not_named(self) -> None:
+        named = KeeperState._named
+        for sentence, value in (("x 1,458 y", 458), ("x 11,458", 458), ("S and C of 1,595 each", 595),
+                                ("x 2,1,595 y", 1595), ("sizes 1,595,458", 1595)):
+            with self.subTest(sentence=sentence, value=value):
+                self.assertFalse(named(sentence, value))
+        for sentence, value in (("S and C of 1,595 items.", 1595), ("1,595", 1595), ("sizes 1,595, 458", 458),
+                                ("(458)", 458), ("x 1595 y", 1595),
+                                ("margin 0.05, scorer", 0.05), ("margin 0", 0.0), ("set math,", "math"),
+                                ("1,sha256:" + "a" * 64, "sha256:" + "a" * 64)):
+            with self.subTest(sentence=sentence, value=value):
+                self.assertTrue(named(sentence, value))
+
     def test_no_regression_set_needs_the_waiver(self) -> None:
         r = raw_open(self.st, CID, TARGET)
         doc = self.st.campaigns.get(CID)
