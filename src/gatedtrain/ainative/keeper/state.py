@@ -623,23 +623,36 @@ class KeeperState:
                 "c_sealed_id": rec["closing_sealed_id"], "train_rows": out["train_rows"],
                 "sealed_summary": out["sealed_summary"], "power": out["power"], "reused": False}
 
+    @staticmethod
+    def _scorer(scorer: Any, params: Any, field: str) -> dict:
+        """`{scorer, scorer_params, direction}` of a library or pack scorer (AN-17)."""
+        if not isinstance(params, dict):
+            raise _problem("AN-17", f"{field}_params", "the scorer parameters are not a JSON object",
+                           "send the scorer's parameters as an object, or leave them out")
+        spec = scorers.resolve(scorer)
+        bound = scorers.evaluator_entry(spec, params).get("params", {})
+        return {"scorer": spec.name, "scorer_params": bound, "direction": spec.direction}
+
     def campaign_open(self, campaign_id: str, raw: bytes, data_sha256: str, *, claim: dict, caps: dict,
                       gpu_hours: float, start_files: list, round_mde: float = 0.05,
-                      accept_inconclusive: bool = False) -> dict:
+                      accept_inconclusive: bool = False, no_regression_guard: bool = False) -> dict:
         """Open a campaign on a target data file: seal S (round gates) and C (closing test), release the rest as
         training rows and store the campaign with its claim, caps, GPU budget and start files (chain head). Every
         argument is checked and the data are sized before anything is stored (AN-6, AN-16, AN-26). The same open
-        again returns the stored result; one campaign runs per target set, whatever its id. Returns
-        `{campaign_id, s_sealed_id, c_sealed_id, train_rows, sealed_summary, power, reused}`."""
+        again returns the stored result; one campaign runs per target set, whatever its id. `no_regression_guard`
+        (the person's waiver, design section 5.6) records `regression: "waived"`: no regression set can be added.
+        Returns `{campaign_id, s_sealed_id, c_sealed_id, train_rows, sealed_summary, power, reused}`."""
         with self._mutex:
             _check_sha(campaign_id, "campaign", "AN-26")
-            if not isinstance(accept_inconclusive, bool):
-                raise _problem("AN-6", "accept_inconclusive", "accept_inconclusive is not true or false",
-                               "send true or false, or leave it out")
+            for key, flag in (("accept_inconclusive", accept_inconclusive),
+                              ("no_regression_guard", no_regression_guard)):
+                if not isinstance(flag, bool):
+                    raise _problem("AN-6" if key == "accept_inconclusive" else "AN-26", key,
+                                   f"{key} is not true or false", "send true or false, or leave it out")
             self._check_data(raw, data_sha256)
             settings = {"data_sha256": data_sha256, "claim": self._campaign_claim(claim),
                         "caps": self._campaign_caps(caps), "start_files": self._start_files(start_files),
-                        "accept_inconclusive": accept_inconclusive}
+                        "accept_inconclusive": accept_inconclusive, "no_regression_guard": no_regression_guard}
             if not (_num(round_mde) and 0 < round_mde <= MAX_MARGIN):
                 raise _problem("AN-6", "round_mde", f"round_mde is not a number above 0 and at most {MAX_MARGIN}",
                                "give the smallest round gain the sets are sized for (default 0.05)")
@@ -662,7 +675,8 @@ class KeeperState:
                 if rec.get("closing_sealed_id") is None or rec["first_project_id"] != campaign_id:
                     raise _problem("AN-16", "data", "these data were taken in before, so their sealed rows cannot "
                                    "be a campaign's", NEW_DATA_FIX)
-            else:                                                  # (else: an open that stopped after the seal)
+                self._check_resume(rec, settings)                  # an open that stopped after the seal
+            else:
                 rec = self._seal_campaign(campaign_id, raw, data_sha256, settings["round_mde"],
                                           settings["claim"]["closing_margin"], accept_inconclusive)
             heads = settings["start_files"]
@@ -672,18 +686,36 @@ class KeeperState:
             env = signing.sign(self.key, "campaign_open", body)
             doc = {**body, "created_utc": body["utc"], "n_unique": rec["power"]["n_unique"],
                    "n_sealed_each": rec["power"]["n_sealed"], "train_rows": len(rec["train_rows"]),
-                   "regression": [], "status": "open", "confirmation": None, "chain_head": heads,
-                   "gpu_hours_used": 0.0, "open_envelope": env}
+                   "regression": "waived" if no_regression_guard else [], "status": "open", "confirmation": None,
+                   "chain_head": heads, "gpu_hours_used": 0.0, "open_envelope": env}
             del doc["utc"]
             self.campaigns.open(campaign_id, doc)
             self.campaigns.append_record(campaign_id, env)
             return self._campaign_result(doc)
 
+    @staticmethod
+    def _check_resume(rec: dict, settings: dict) -> None:
+        """The sets an interrupted open stored were sized with these settings (else refused, by field only)."""
+        power = rec.get("power") or {}
+        if power.get("target_mde") != settings["round_mde"]:
+            raise _problem("AN-16", "round_mde", "these data were sealed for this campaign with another round_mde",
+                           "open the campaign with the round_mde used before, or " + NEW_DATA_FIX)
+        if power.get("closing_margin") != settings["claim"]["closing_margin"]:
+            raise _problem("AN-16", "claim.closing_margin", "these data were sealed for this campaign with another "
+                           "closing margin", "open the campaign with the closing margin used before, or "
+                           + NEW_DATA_FIX)
+        if power.get("conclusive_expected") is not True and not settings["accept_inconclusive"]:
+            raise _problem("AN-6", "accept_inconclusive", "the sets sealed for this campaign are smaller than the "
+                           "plan needs, so the tests will most likely be INCONCLUSIVE",
+                           "send accept_inconclusive true to go on, or " + NEW_DATA_FIX)
+
     def campaign_add_regression(self, campaign_id: str, raw: bytes, data_sha256: str, *, name: str,
-                                margin: float = 0.05) -> dict:
-        """Seal a regression set R from a regression file (non-inferiority plan at `margin`); at most
-        `MAX_REGRESSION_SETS` per campaign, each name once, only before the confirmation. Refused before anything
-        is stored. Returns `{regression_sealed_id, train_rows, power}`."""
+                                margin: float = 0.05, scorer: str | None = None,
+                                scorer_params: dict | None = None) -> dict:
+        """Seal a regression set R from a regression file (non-inferiority plan at `margin`, design section 5.6)
+        with its own scorer (default: the claim's scorer, and its parameters when `scorer` is left out); at most
+        `MAX_REGRESSION_SETS` per campaign, each name once, only before the confirmation and not after the waiver.
+        Refused before anything is stored. Returns `{regression_sealed_id, train_rows, power}`."""
         with self._mutex:
             doc = self.campaigns.get(campaign_id)
             if not (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name)):
@@ -692,11 +724,21 @@ class KeeperState:
             if not (_num(margin) and 0 < margin <= MAX_MARGIN):
                 raise _problem("AN-7", "margin", f"the margin is not a number above 0 and at most {MAX_MARGIN}",
                                "give the largest loss that still counts as held (default 0.05, 5 points)")
+            claim = doc["claim"]
+            if scorer is None:
+                found = self._scorer(claim["scorer"], claim["scorer_params"] if scorer_params is None
+                                     else scorer_params, "scorer")
+            else:
+                found = self._scorer(scorer, {} if scorer_params is None else scorer_params, "scorer")
             self._check_data(raw, data_sha256)
             margin = float(margin)
+            if doc["regression"] == "waived":
+                raise _problem("AN-26", "regression", "the campaign was opened with no_regression_guard",
+                               "open a new campaign without the waiver to add regression sets")
             for reg in doc["regression"]:
                 if reg["name"] == name:
-                    if (reg["data_sha256"], reg["margin"]) != (data_sha256, margin):
+                    if (reg["data_sha256"], reg["margin"], reg["scorer"], reg["scorer_params"]) != \
+                            (data_sha256, margin, found["scorer"], found["scorer_params"]):
                         raise _problem("AN-26", "name", "the campaign has a regression set of this name",
                                        "give each regression set its own name")
                     return self._regression_result(reg)
@@ -712,10 +754,13 @@ class KeeperState:
                         any(r["data_sha256"] == data_sha256 for r in doc["regression"]):
                     raise _problem("AN-16", "data", "these data were taken in before, so their sealed rows cannot "
                                    "be a new regression set", NEW_DATA_FIX)
-            else:                                                  # (else: an add that stopped after the seal)
+                if (rec.get("power") or {}).get("margin") != margin:    # an add that stopped after the seal
+                    raise _problem("AN-16", "margin", "these data were sealed for this campaign with another margin",
+                                   "add the regression set with the margin used before, or " + NEW_DATA_FIX)
+            else:
                 rec = self._seal_regression(campaign_id, raw, data_sha256, margin)
             reg = {"name": name, "data_sha256": data_sha256, "n_unique": rec["power"]["n_unique"],
-                   "sealed_id": rec["sealed_id"], "n_sealed": rec["power"]["n_sealed"], "margin": margin}
+                   "sealed_id": rec["sealed_id"], "n_sealed": rec["power"]["n_sealed"], "margin": margin, **found}
             self.campaigns.update(campaign_id, {**doc, "regression": [*doc["regression"], reg]})
             return self._regression_result(reg)
 
@@ -727,11 +772,25 @@ class KeeperState:
         out = self._result(rec, False)
         return {"regression_sealed_id": rec["sealed_id"], "train_rows": out["train_rows"], "power": out["power"]}
 
+    @staticmethod
+    def _named(sentence: str, value: Any) -> bool:
+        """True when the sentence names `value` as a whole token: a number is matched as `1,595` or `1595` (a fraction
+        in `:g` or repr form, `0` or `0.0`), never inside a longer number or a sha256's hex."""
+        if isinstance(value, str):
+            forms = {value}
+        elif isinstance(value, int):
+            forms = {f"{value:,}", str(value)}
+        else:
+            forms = {f"{value:g}", repr(float(value))}
+        return any(re.search(rf"(?<![\w.]){re.escape(f)}(?!\w|[.,]\d)", sentence) for f in forms)
+
     def campaign_confirm(self, campaign_id: str, sentence: str, peer_uid: int) -> dict:
         """Record and sign the owner's confirmation of the campaign (`campaign_confirmation`): the claim and margins,
-        every data file's hash and sizes, the caps, the GPU budget and the start files. The sentence shown to the
-        person must name every data file's sha256 and every sealed set's size. Returns the envelope; the same
-        confirmation again returns the one on record."""
+        every data file's hash and sizes, every regression set's name, scorer and margin (or the waiver), the caps,
+        the GPU budget and the start files. The sentence shown to the person must name each of these values (as
+        whole tokens), and `accept_inconclusive` or `no-regression-guard` when the campaign uses them. A campaign
+        with no regression set and no waiver is refused. Returns the envelope; the same confirmation again returns
+        the one on record."""
         with self._mutex:
             doc = self.campaigns.get(campaign_id)
             if peer_uid != self.owner_uid:
@@ -740,33 +799,48 @@ class KeeperState:
             if not (isinstance(sentence, str) and sentence.strip() and len(sentence) <= MAX_SENTENCE_CHARS):
                 raise _problem("AN-18", "sentence", f"the sentence is not a text of 1 to {MAX_SENTENCE_CHARS} "
                                "characters", "send the plain sentence that was shown to the user")
+            if doc["regression"] == []:
+                raise _problem("AN-18", "regression", "the campaign has no regression set and the person did not "
+                               "waive the regression guard", "add a regression set, or open the campaign with "
+                               "no_regression_guard (the person's choice)")
+            claim = doc["claim"]
             named = [("the target data's sha256", doc["data_sha256"]),
-                     ("the size of S and C", doc["n_sealed_each"])]
-            for reg in doc["regression"]:
-                named += [(f"regression set {reg['name']}'s sha256", reg["data_sha256"]),
-                          (f"regression set {reg['name']}'s size", reg["n_sealed"])]
+                     ("the size of S and C", doc["n_sealed_each"]),
+                     ("the round margin", claim["round_margin"]), ("the closing margin", claim["closing_margin"])]
+            if doc["accept_inconclusive"]:
+                named.append(("accept_inconclusive", "accept_inconclusive"))
+            if doc["regression"] == "waived":
+                named.append(("the waiver no-regression-guard", "no-regression-guard"))
+            else:
+                for reg in doc["regression"]:
+                    named += [(f"regression set {reg['name']}'s name", reg["name"]),
+                              (f"regression set {reg['name']}'s sha256", reg["data_sha256"]),
+                              (f"regression set {reg['name']}'s size", reg["n_sealed"]),
+                              (f"regression set {reg['name']}'s margin", reg["margin"]),
+                              (f"regression set {reg['name']}'s scorer", reg["scorer"])]
             for what, value in named:
-                forms = (value,) if isinstance(value, str) else (f"{value:,}", str(value))
-                if not any(f in sentence for f in forms):
+                if not self._named(sentence, value):
                     raise _problem("AN-18", "sentence", f"the sentence does not name {what}",
-                                   "show the person every data file's sha256 and every sealed set's size, and send "
-                                   "that sentence")
-            record = {"campaign_id": campaign_id, "claim": doc["claim"],
+                                   "show the person every data file's sha256, every sealed set's size, the margins, "
+                                   "each regression set's name and scorer, and the options used, and send that "
+                                   "sentence")
+            record = {"campaign_id": campaign_id, "claim": claim,
                       "target": {"data_sha256": doc["data_sha256"], "n_unique": doc["n_unique"],
                                  "s_sealed_id": doc["target_sealed_id"], "c_sealed_id": doc["closing_sealed_id"],
                                  "n_sealed_each": doc["n_sealed_each"], "train_rows": doc["train_rows"],
                                  "round_mde": doc["round_mde"]},
                       "regression": doc["regression"], "caps": doc["caps"], "gpu_hours": doc["gpu_hours"],
                       "start_files": doc["start_files"], "accept_inconclusive": doc["accept_inconclusive"],
-                      "approval": doc["approval"], "sentence": sentence, "peer_uid": peer_uid}
-            for env in self.campaigns.records(campaign_id):   # the same confirmation again: the one on record
-                if env.get("kind") == "campaign_confirmation" and \
-                        {k: v for k, v in env["record"].items() if k != "utc"} == record:
-                    break
+                      "no_regression_guard": doc["no_regression_guard"], "approval": doc["approval"],
+                      "sentence": sentence, "peer_uid": peer_uid}
+            signed = [env for env in self.campaigns.records(campaign_id) if env.get("kind") == "campaign_confirmation"]
+            same = [env for env in signed if {k: v for k, v in env["record"].items() if k != "utc"} == record]
+            if same:                                      # the same confirmation again (or after a crash): adopt it
+                env = same[0]
+            elif signed or doc["confirmation"] is not None:
+                raise _problem("AN-26", "campaign", "the campaign was confirmed already",
+                               "a confirmed campaign is fixed; open a new campaign on new data to change it")
             else:
-                if doc["confirmation"] is not None:
-                    raise _problem("AN-26", "campaign", "the campaign was confirmed already",
-                                   "a confirmed campaign is fixed; open a new campaign on new data to change it")
                 env = signing.sign(self.key, "campaign_confirmation", {**record, "utc": _utc_now()})
                 self.campaigns.append_record(campaign_id, env)
             digest = signing.envelope_sha256(env)
@@ -779,15 +853,18 @@ class KeeperState:
 
     def campaign_status(self, campaign_id: str) -> dict:
         """What the agent may see of a campaign (design section 5.5): its state, chain head, each round's state and
-        one `accepted` bit, the caps, each set's alpha wealth and the GPU hours used; never a score, effect,
-        interval or status reason."""
+        one `accepted` bit, the caps, the alpha wealth of S, of C and the smallest of the regression sets' (null
+        without one, so a weak set is not singled out) and the GPU hours used; never a score, effect, interval or
+        status reason."""
         with self._mutex:
             doc = self.campaigns.get(campaign_id)
             rounds = [{"n": r.get("n", i), "state": r.get("state"), "accepted": r.get("accepted") is True}
                       for i, r in enumerate(self.campaigns.rounds(campaign_id), 1)]
+            regs = doc["regression"] if isinstance(doc["regression"], list) else []
+            r_wealth = [self._wealth(self._attempts(r["sealed_id"])) for r in regs]
             wealth = {"s": self._wealth(self._attempts(doc["target_sealed_id"])),
                       "c": self._wealth(self._attempts(doc["closing_sealed_id"])),
-                      "r": [self._wealth(self._attempts(r["sealed_id"])) for r in doc["regression"]]}
+                      "r": min(r_wealth) if r_wealth else None}
             return {"state": "awaiting_confirmation" if doc["confirmation"] is None else doc["status"],
                     "chain_head": doc["chain_head"], "rounds": rounds, "caps": doc["caps"], "wealth": wealth,
                     "gpu_hours_used": float(doc.get("gpu_hours_used", 0.0))}

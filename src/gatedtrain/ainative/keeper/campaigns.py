@@ -5,6 +5,8 @@ Documents are plain dicts held as the caller gives them; what they contain is de
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ...errors import Problem, Refused
@@ -18,6 +20,7 @@ SCHEMA_CAMPAIGN = "gatedtrain.ainative.keeper_campaign"
 SCHEMA_ROUND = "gatedtrain.ainative.keeper_campaign_round"
 SCHEMA_VERSION = 1
 RULE = "AN-26"
+_TEMP = re.compile(r"\.campaign\.json\..+\.tmp")        # `_write_atomic`'s temp file of `campaign.json`
 
 
 def _refuse(field: str, message: str, fix: str) -> Refused:
@@ -34,12 +37,27 @@ class CampaignStore:
                 cid = f"sha256:{path.name}"
                 doc = self._load(cid)
                 if doc is None:
-                    raise _damaged(f"campaigns/{path.name}/campaign.json")
+                    self._drop_unfinished(path)
+                    continue
                 self._index(cid, doc)
                 rel = f"{self._rel(cid)}/records.jsonl"
                 state._drop_torn_line(rel)
                 for env in state._read_records(rel):
                     state._signed.add(signing.envelope_sha256(env))
+
+    @staticmethod
+    def _drop_unfinished(path: Path) -> None:
+        """A campaign folder without `campaign.json`: an `open` that stopped between making the folder and renaming
+        the document into place leaves at most the document's temp file, and is removed; anything else (rounds,
+        records, other files, a link) is damage, refused."""
+        if path.is_symlink() or not path.is_dir():
+            raise _damaged(f"campaigns/{path.name}/campaign.json")
+        entries = list(path.iterdir())
+        if not all(_TEMP.fullmatch(e.name) and e.is_file() and not e.is_symlink() for e in entries):
+            raise _damaged(f"campaigns/{path.name}/campaign.json")
+        for e in entries:
+            e.unlink()
+        path.rmdir()
 
     @staticmethod
     def _rel(campaign_id: str) -> str:
@@ -109,7 +127,8 @@ class CampaignStore:
         with self.state._mutex:
             self.get(campaign_id)
             folder = self.state.dir / self._rel(campaign_id) / "rounds"
-            numbers = sorted(int(p.stem) for p in folder.glob("*.json") if p.stem.isdigit()) if folder.is_dir() else []
+            numbers = sorted(int(p.stem) for p in folder.glob("*.json")
+                             if re.fullmatch(r"[1-9][0-9]*", p.stem)) if folder.is_dir() else []
             out: list[dict] = []
             for n in numbers:
                 stored = self.state._read_json(self._round_rel(campaign_id, n), SCHEMA_ROUND)

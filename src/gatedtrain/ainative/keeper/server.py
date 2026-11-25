@@ -15,8 +15,8 @@ environment record once.
 `registration`, `latest_registration`, `records`, `has_record`, and the attempt ops `alpha`, `evaluate`
 (`registration_hash`, `baseline`, `candidate`), `gate` (`attempt_id`) and `report` (optional `compute`, AN-10), each
 taking exactly the args it names; and the campaign ops `campaign_open` (`data_b64`, `data_sha256`, `claim`, `caps`,
-`gpu_hours`, `start_files`, optional `round_mde` and `accept_inconclusive`), `campaign_add_regression` (`name`,
-`data_b64`, `data_sha256`, optional `margin`), `campaign_confirm` (`sentence`, owner uid only) and `campaign_status`,
+`gpu_hours`, `start_files`, optional `round_mde`, `accept_inconclusive` and `no_regression_guard`),
+`campaign_add_regression` (`name`, `data_b64`, `data_sha256`, optional `margin`, `scorer` and `scorer_params`), `campaign_confirm` (`sentence`, owner uid only) and `campaign_status`,
 whose request carries the campaign id in its `project` field. A refusal after a spend (`RefusedAfterSpend`) carries the spend's signed envelopes
 in `result`.
 
@@ -156,12 +156,14 @@ def _campaign_open(state: KeeperState, campaign: str, args: dict, peer: int) -> 
     return state.campaign_open(campaign, _data(args), args["data_sha256"], claim=args["claim"], caps=args["caps"],
                                gpu_hours=args["gpu_hours"], start_files=args["start_files"],
                                round_mde=args.get("round_mde", 0.05),
-                               accept_inconclusive=args.get("accept_inconclusive", False))
+                               accept_inconclusive=args.get("accept_inconclusive", False),
+                               no_regression_guard=args.get("no_regression_guard", False))
 
 
 def _campaign_add_regression(state: KeeperState, campaign: str, args: dict, peer: int) -> dict:
     return state.campaign_add_regression(campaign, _data(args), args["data_sha256"], name=args["name"],
-                                         margin=args.get("margin", 0.05))
+                                         margin=args.get("margin", 0.05), scorer=args.get("scorer"),
+                                         scorer_params=args.get("scorer_params"))
 
 
 def _confirm(state: KeeperState, project: str, args: dict, peer: int) -> dict:
@@ -188,9 +190,10 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     "report": _state_op(lambda st, pr, a, peer: st.report(pr, a.get("compute")), (), ("compute",)),
     # campaigns: the request's `project` field carries the campaign id
     "campaign_open": _state_op(_campaign_open, ("data_b64", "data_sha256", "claim", "caps", "gpu_hours",
-                                                "start_files"), ("round_mde", "accept_inconclusive")),
+                                                "start_files"), ("round_mde", "accept_inconclusive",
+                                                                "no_regression_guard")),
     "campaign_add_regression": _state_op(_campaign_add_regression, ("name", "data_b64", "data_sha256"),
-                                         ("margin",)),
+                                         ("margin", "scorer", "scorer_params")),
     "campaign_confirm": _state_op(lambda st, pr, a, peer: st.campaign_confirm(pr, a["sentence"], peer),
                                   ("sentence",)),
     "campaign_status": _state_op(lambda st, pr, a, peer: st.campaign_status(pr)),

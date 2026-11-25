@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import tempfile
 import unittest
@@ -90,6 +91,44 @@ class TestCampaignStore(unittest.TestCase):
         self.store.open(CID, doc())
         with self.assertRaises(Refused):
             self.store.put_round(CID, 0, {})
+
+    def test_unfinished_open_is_dropped_at_start(self) -> None:
+        # a crash between making the campaign folder and renaming campaign.json into place
+        empty = self.dir / "campaigns" / ("c" * 64)
+        empty.mkdir(mode=0o700, parents=True)
+        temp = self.dir / "campaigns" / ("d" * 64)
+        temp.mkdir(mode=0o700)
+        (temp / ".campaign.json.k2x9.tmp").write_bytes(b'{"schema"')
+        again = self.reopen()
+        self.assertFalse(empty.exists())
+        self.assertFalse(temp.exists())
+        self.assertIsNone(again.by_target_set(SET_S))
+        again.open(CID, doc())
+        self.assertEqual(again.get(CID), doc())
+
+    def test_campaign_files_without_document_refused_at_start(self) -> None:
+        for name in ("records.jsonl", "rounds", "other.txt"):
+            with self.subTest(name=name):
+                base = self.dir / "campaigns" / ("e" * 64)
+                base.mkdir(mode=0o700, parents=True)
+                if name == "rounds":
+                    (base / name).mkdir()
+                else:
+                    (base / name).write_bytes(b"x\n")
+                self.st.close()
+                with self.assertRaises(Refused):
+                    KeeperState(self.dir, owner_uid=os.getuid())
+                shutil.rmtree(base)
+                self.st = KeeperState(self.dir, owner_uid=os.getuid())
+                self.addCleanup(self.st.close)
+
+    def test_round_file_names_are_plain_numbers(self) -> None:
+        self.store.open(CID, doc())
+        self.store.put_round(CID, 1, {"state": "passed"})
+        rounds = self.dir / "campaigns" / ("a" * 64) / "rounds"
+        (rounds / "01.json").write_bytes((rounds / "1.json").read_bytes())
+        (rounds / "0.json").write_bytes((rounds / "1.json").read_bytes())
+        self.assertEqual(self.store.rounds(CID), [{"state": "passed"}])
 
     def test_links_refused(self) -> None:
         self.store.open(CID, doc())
