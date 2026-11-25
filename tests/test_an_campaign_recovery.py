@@ -3,7 +3,7 @@
 - R1: a close runs every check a closing test makes before its grant (registrations, generator, evaluator, both models
   copied and hashed) before the campaign turns `closing`, so a refused close leaves it `open`; the person (owner uid)
   can close without the closing test (`skip_closing_test`): headline `closing_test_not_run`, never PASS.
-- R2: the campaign rules are AN-27; the released greedy-decoding rule keeps AN-26.
+- R2: the campaign rules are AN-35; the released greedy-decoding rule keeps AN-26.
 - R4: a stop between storing a campaign or a round and appending its signed open envelope is repaired at start.
 - R6: a confirmation signed before a stop is adopted by the next call and at start.
 - R8: every campaign test runs on the model_0 record the keeper kept at `evaluate`, never on a sent one.
@@ -15,6 +15,7 @@ list real files, the toy target data, regression sets of their own tokens).
 from __future__ import annotations
 
 import os
+import re
 import unittest
 
 from test_an_campaign_close import Close
@@ -66,7 +67,7 @@ class CloseRecoveryTest(Close, unittest.TestCase):
         p = self.refused(self.st.campaign_close, CID, skip_closing_test=True)
         self.assertEqual((p.rule, p.field), ("AN-18", "peer"))
         p = self.refused(self.st.campaign_close, CID, skip_closing_test="yes", peer_uid=os.getuid())
-        self.assertEqual((p.rule, p.field), ("AN-27", "skip_closing_test"))
+        self.assertEqual((p.rule, p.field), ("AN-35", "skip_closing_test"))
         self.assertEqual(self.status()["state"], "open")
         rep = self.skip()
         self.assert_skipped(rep, "model_files_unavailable")
@@ -251,11 +252,11 @@ class CloseRecoveryTest(Close, unittest.TestCase):
         # and without a restart: the next call adopts it, then refuses another sentence
         self.st.campaigns.update(CID, {**doc, "confirmation": None})
         p = self.refused(self.st.campaign_confirm, CID, sentence_for(doc) + " Again.", os.getuid())
-        self.assertEqual((p.rule, p.field), ("AN-27", "campaign"))
+        self.assertEqual((p.rule, p.field), ("AN-35", "campaign"))
         self.assertEqual(self.st.campaigns.get(CID)["confirmation"], signing.envelope_sha256(env))
         raw = regression_data("p")
         p = self.refused(self.st.campaign_add_regression, CID, raw, sha256_bytes(raw), name="late")
-        self.assertEqual((p.rule, p.field), ("AN-27", "regression"))
+        self.assertEqual((p.rule, p.field), ("AN-35", "regression"))
 
     def test_confirmation_plan_is_what_the_keeper_signs(self) -> None:
         self.campaign(prefixes=("q",))
@@ -266,16 +267,27 @@ class CloseRecoveryTest(Close, unittest.TestCase):
 
 
 class RuleIdsTest(unittest.TestCase):
-    def test_campaign_rules_are_an_27_and_greedy_keeps_an_26(self) -> None:
-        self.assertEqual(campaign_rules.RULE, "AN-27")
-        self.assertEqual(campaigns_mod.RULE, "AN-27")
+    def test_campaign_rules_are_an_35_and_greedy_keeps_an_26(self) -> None:
+        self.assertEqual(campaign_rules.RULE, "AN-35")
+        self.assertIs(campaigns_mod.RULE, campaign_rules.RULE)            # one definition, imported
         with self.assertRaises(Refused) as cm:                       # the greedy control seed (released in 0.6.0)
             sealed_eval._check_control({"clause": {"eval_seeds": [1, 2]}}, None)
         self.assertEqual(cm.exception.problems[0].rule, "AN-26")
         problems = campaign_rules.admit_round(
             rounds_submitted=3, consecutive_fails=0, caps=campaign_rules.Caps(), s_wealth=0.0475, r_wealths=[],
             gpu_hours_left=0.0, round_gpu_hours=1.0, closing_gpu_hours=1.0, any_passed=False)
-        self.assertEqual({p.rule for p in problems}, {"AN-27"})
+        self.assertEqual({p.rule for p in problems}, {"AN-35"})
+
+    def test_campaign_rule_id_is_written_once_in_the_source(self) -> None:
+        """The campaign rule id is a string literal only where it is defined (`campaign_rules.RULE`); every other
+        module imports the name, so a renumbering is one edit."""
+        from pathlib import Path
+
+        src = Path(campaign_rules.__file__).resolve().parents[1]
+        literal = re.compile(r"""["']AN-35["']""")
+        holders = sorted(str(p.relative_to(src)) for p in src.rglob("*.py")
+                         if literal.search(p.read_text(encoding="utf-8")))
+        self.assertEqual(holders, ["ainative/campaign_rules.py"])
 
     def test_named_campaign_constants(self) -> None:
         """Every non-trivial campaign constant, pinned where it is defined (a change is a decision, not an edit):

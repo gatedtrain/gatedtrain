@@ -21,6 +21,7 @@ from typing import Any, Callable, Protocol
 
 from ..canonical import canonical_json, sha256_bytes
 from ..errors import Problem, Refused
+from .campaign_rules import RULE as CAMPAIGN_RULE
 from .project import Project, _refuse_links, _write_atomic
 
 UNSEALED_GUARANTEE = ("unsealed (step 1): the operator process can read the sealed items, and every stage can read "
@@ -219,10 +220,10 @@ class InProcessTrust:
         return json.loads(data.decode("utf-8"))
 
     def chain_head(self) -> list[dict]:
-        """A campaign round's base (`KeeperTrust.chain_head`) is the keeper's: refused here (AN-27)."""
-        raise Refused([Problem("AN-27", "chain_head", "a campaign's chain head is held by the keeper, and this project "
-                               "is not bound to a keeper", "run the round in the project the campaign opened it for "
-                               "(`gatedtrain campaign round-open`), bound to the campaign's keeper")])
+        """A campaign round's base (`KeeperTrust.chain_head`) is the keeper's: refused here (AN-35)."""
+        raise Refused([Problem(CAMPAIGN_RULE, "chain_head", "a campaign's chain head is held by the keeper, and this "
+                               "project is not bound to a keeper", "run the round in the project the campaign opened "
+                               "it for (`gatedtrain campaign round-open`), bound to the campaign's keeper")])
 
 
 class FixedAlphaLedger:

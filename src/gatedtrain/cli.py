@@ -825,35 +825,40 @@ def cmd_verify(args) -> int:
 # them.
 
 def _campaign_file(path: str, field: str) -> bytes:
+    from .ainative.campaign_rules import RULE
+
     try:
         return Path(path).read_bytes()
     except OSError as exc:
-        raise Refused([Problem("AN-27", field, f"cannot read the file ({type(exc).__name__})",
+        raise Refused([Problem(RULE, field, f"cannot read the file ({type(exc).__name__})",
                                "pass the path of a readable file")]) from None
 
 
 def _campaign_json(text: str, field: str) -> dict:
+    from .ainative.campaign_rules import RULE
+
     try:
         doc = json.loads(text)
     except ValueError:
         doc = None
     if not isinstance(doc, dict):
-        raise Refused([Problem("AN-27", field, "the value is not a JSON object", "pass a JSON object, e.g. {}")])
+        raise Refused([Problem(RULE, field, "the value is not a JSON object", "pass a JSON object, e.g. {}")])
     return doc
 
 
 def _campaign_start_files(model_dir: str) -> list[dict]:
     """The start model's files (the plain files of the directory) as `{name, sha256}`."""
     from .ainative.campaign_client import file_sha256
+    from .ainative.campaign_rules import RULE
 
     path = Path(model_dir)
     try:
         files = sorted(p for p in path.iterdir() if p.is_file() and not p.is_symlink())
     except OSError as exc:
-        raise Refused([Problem("AN-27", "--start-model", f"cannot read the model directory ({type(exc).__name__})",
+        raise Refused([Problem(RULE, "--start-model", f"cannot read the model directory ({type(exc).__name__})",
                                "pass the start model's directory")]) from None
     if not files:
-        raise Refused([Problem("AN-27", "--start-model", "the directory holds no model file",
+        raise Refused([Problem(RULE, "--start-model", "the directory holds no model file",
                                "pass the directory of the start model (its files are hashed)")])
     return [{"name": p.name, "sha256": file_sha256(p)} for p in files]
 
@@ -861,7 +866,9 @@ def _campaign_start_files(model_dir: str) -> list[dict]:
 def _campaign_os_problem(exc: OSError) -> Problem:
     """A file system error of a campaign command as a plain refusal (its class and the system's message, no
     traceback)."""
-    return Problem("AN-27", "file", f"a file operation failed ({type(exc).__name__}: {exc.strerror or exc})",
+    from .ainative.campaign_rules import RULE
+
+    return Problem(RULE, "file", f"a file operation failed ({type(exc).__name__}: {exc.strerror or exc})",
                    "check the paths given and their permissions, then run the command again")
 
 
@@ -939,6 +946,7 @@ def _campaign_human(root, summary: dict, sentence: str, extra: str = "") -> str:
 def cmd_campaign_create(args) -> int:
     from .ainative import scorers
     from .ainative.campaign_client import CampaignTrust, OpenRefused, confirmation_sentence
+    from .ainative.campaign_rules import RULE
     from .ainative.keeper import state as keeper_state
 
     try:
@@ -946,10 +954,10 @@ def cmd_campaign_create(args) -> int:
         reg_raw = None
         if args.regression_data is not None:
             if args.no_regression_guard:
-                raise Refused([Problem("AN-27", "--no-regression-guard", "a regression set and the waiver of the "
+                raise Refused([Problem(RULE, "--no-regression-guard", "a regression set and the waiver of the "
                                        "regression guard exclude each other", "pass one of them")])
             if args.regression_name is None:
-                raise Refused([Problem("AN-27", "--regression-name", "a regression set needs a name",
+                raise Refused([Problem(RULE, "--regression-name", "a regression set needs a name",
                                        "pass --regression-name NAME")])
             reg_raw = _campaign_file(args.regression_data, "--regression-data")
         spec = scorers.resolve(args.scorer)
@@ -998,11 +1006,12 @@ def cmd_campaign_create(args) -> int:
 
 def cmd_campaign_add_regression(args) -> int:
     from .ainative.campaign_client import CampaignTrust, confirmation_sentence
+    from .ainative.campaign_rules import RULE
 
     try:
         for flag, value in (("--regression-data", args.regression_data), ("--regression-name", args.regression_name)):
             if value is None:
-                raise Refused([Problem("AN-27", flag, "a regression set needs its data and its name",
+                raise Refused([Problem(RULE, flag, "a regression set needs its data and its name",
                                        "pass --regression-data FILE --regression-name NAME")])
         trust = CampaignTrust(Path(args.root))
         trust.add_regression(_campaign_file(args.regression_data, "--regression-data"), name=args.regression_name,
@@ -1207,13 +1216,14 @@ def cmd_campaign_report(args) -> int:
     """Print the closed campaign's signed report. A campaign that is not closed is refused here; this command never
     closes it (`close` does)."""
     from .ainative.campaign_client import CampaignTrust
+    from .ainative.campaign_rules import RULE
 
     try:
         trust = CampaignTrust(Path(args.root))
         env = trust.stored_report()
         if env is None:
             if trust.status()["state"] != "closed":
-                raise Refused([Problem("AN-27", "campaign", "the campaign is not closed, so it has no report yet",
+                raise Refused([Problem(RULE, "campaign", "the campaign is not closed, so it has no report yet",
                                        "close it with `gatedtrain campaign close`")])
             env = trust.close()                   # a closed campaign: the keeper returns its stored report
     except Refused as exc:

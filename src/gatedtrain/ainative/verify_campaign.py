@@ -47,7 +47,7 @@ band (`fingerprint`), or none (the directory's own key copy: consistency only). 
     signed after the report. GPU hours are reported with their source: the keeper's own (signed gate records) and the
     driver-reported ones (cooperative, not checked).
 
-Failure is refused (AN-14; AN-15 for a ledger that does not replay; AN-27 for a campaign that is not closed yet).
+Failure is refused (AN-14; AN-15 for a ledger that does not replay; AN-35 for a campaign that is not closed yet).
 Returning without a refusal does not mean verified: a caller decides with `campaign_exit_ok(out)` (no anchor, a
 keeper that is no anchor, a report guarantee warning or a round project not found all leave it false) and shows
 `campaign_warnings(out)`, as the CLI does.
@@ -69,7 +69,7 @@ from .. import gates
 from . import alpha_investing as ai
 from . import signing
 from .campaign_client import PUBLIC_KEY, RECORDS, REPORT, CampaignTrust, read_projects
-from .campaign_rules import HARD_CEILING
+from .campaign_rules import HARD_CEILING, RULE as CAMPAIGN_RULE
 from .keeper import protocol
 from .keeper.protocol import KeeperClient
 from .keeper.state import CLOSING_SKIP_REASONS, DRIVER_REPORTED, ROUND_REASONS, SCHEMA_CAMPAIGN_REPORT
@@ -198,7 +198,7 @@ def _report(root: Path, public: Any, by_sha: dict[str, dict], cid: str, fp: str)
     try:
         raw = (root / REPORT).read_bytes()
     except FileNotFoundError:
-        raise Refused([Problem("AN-27", REPORT, "the campaign is not closed, so it has no report to verify",
+        raise Refused([Problem(CAMPAIGN_RULE, REPORT, "the campaign is not closed, so it has no report to verify",
                                "close it with `gatedtrain campaign close`, then verify")]) from None
     except OSError as exc:
         raise _bad(REPORT, f"the report cannot be read ({type(exc).__name__})") from None
@@ -383,7 +383,7 @@ def _round_result_file(path: Path) -> dict | None:
 def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None) -> dict:
     """`{anchor, fingerprint, same_user, root_docker, campaign_id, checked, headline, regression_guard, rounds,
     projects_verified, projects_not_found, report_guarantees, gpu}` for a closed campaign whose records pass every
-    check of the module docstring; refused otherwise (AN-14, AN-15; AN-27 before the close)."""
+    check of the module docstring; refused otherwise (AN-14, AN-15; AN-35 before the close)."""
     root = Path(root).absolute()
     trust = CampaignTrust(root)                    # the binding and the key copy agree, or AN-14
     cid = trust.campaign_id

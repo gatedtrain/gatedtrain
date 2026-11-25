@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...errors import Problem, Refused
 from .. import signing
+from ..campaign_rules import RULE
 from .state import _check_sha, _damaged, _hex
 
 if TYPE_CHECKING:
@@ -19,7 +20,6 @@ if TYPE_CHECKING:
 SCHEMA_CAMPAIGN = "gatedtrain.ainative.keeper_campaign"
 SCHEMA_ROUND = "gatedtrain.ainative.keeper_campaign_round"
 SCHEMA_VERSION = 1
-RULE = "AN-27"
 _TEMP = re.compile(r"\.campaign\.json\..+\.tmp")        # `_write_atomic`'s temp file of `campaign.json`
 
 
@@ -78,7 +78,7 @@ class CampaignStore:
 
     def open(self, campaign_id: str, doc: dict) -> dict:
         """Store a new campaign; the same id again returns the stored one, another id on the same target set is
-        refused (AN-27)."""
+        refused (AN-35)."""
         if not isinstance(doc, dict):
             raise _refuse("campaign", "the campaign document is not a JSON object", "send a JSON object")
         with self.state._mutex:

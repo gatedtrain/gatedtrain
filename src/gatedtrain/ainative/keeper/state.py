@@ -120,8 +120,8 @@ from ... import gates
 from ...errors import Problem, Refused
 from ...registration import check_contents, resolved_evaluator_hash
 from .. import alpha_investing as ai, scorers, sealed_eval, signing
-from ..campaign_rules import (DEFAULT_MAX_CONSECUTIVE_FAILS, DEFAULT_MAX_ROUNDS, HARD_CEILING, Caps, admit_round,
-                              r_can_fund)
+from ..campaign_rules import (DEFAULT_MAX_CONSECUTIVE_FAILS, DEFAULT_MAX_ROUNDS, HARD_CEILING, RULE as CAMPAIGN_RULE,
+                              Caps, admit_round, r_can_fund)
 from ..batch import BatchGenerator, BatchRunner
 from ..alpha_investing import PLANNING_ALPHA
 from ..project import _utc_now, _write_atomic
@@ -233,7 +233,7 @@ def _gpu_estimates(gpu_hours: float, max_rounds: int, round_hours: Any = None,
                    closing_hours: Any = None) -> tuple[float, float]:
     """(one round's GPU hours, the closing arms' GPU hours) of a campaign: the values given, else the budget's share
     at the plan's anchors (`ROUND_GPU_ANCHOR`, `CLOSING_GPU_ANCHOR`) after the 1.25 margin. A given value must be a
-    finite number above 0, and one round plus the closing arms must fit the budget (AN-27)."""
+    finite number above 0, and one round plus the closing arms must fit the budget (AN-35)."""
     share = gpu_hours / GPU_BUDGET_FACTOR / (max_rounds * ROUND_GPU_ANCHOR + CLOSING_GPU_ANCHOR)
     out = []
     for field, value, anchor in (("round_gpu_hours", round_hours, ROUND_GPU_ANCHOR),
@@ -243,10 +243,10 @@ def _gpu_estimates(gpu_hours: float, max_rounds: int, round_hours: Any = None,
         elif _num(value) and math.isfinite(value) and value > 0:
             out.append(float(value))
         else:
-            raise _problem("AN-27", field, f"{field} is not a positive number",
+            raise _problem(CAMPAIGN_RULE, field, f"{field} is not a positive number",
                            f"send the GPU hours estimate in hours, or leave {field} out (a share of gpu_hours)")
     if out[0] + out[1] > gpu_hours:
-        raise _problem("AN-27", "gpu_hours", "the GPU budget does not cover one round plus the closing test",
+        raise _problem(CAMPAIGN_RULE, "gpu_hours", "the GPU budget does not cover one round plus the closing test",
                        "raise gpu_hours, or lower round_gpu_hours or closing_gpu_hours")
     return out[0], out[1]
 
@@ -737,14 +737,14 @@ class KeeperState:
     def _campaign_caps(caps: Any) -> dict:
         if not isinstance(caps, dict) or set(caps) != {"max_rounds", "max_consecutive_fails"} or \
                 not all(isinstance(v, int) and not isinstance(v, bool) for v in caps.values()):
-            raise _problem("AN-27", "caps", "the caps are not {max_rounds, max_consecutive_fails} as whole numbers",
+            raise _problem(CAMPAIGN_RULE, "caps", "the caps are not {max_rounds, max_consecutive_fails} as whole numbers",
                            f"send max_rounds (default {DEFAULT_MAX_ROUNDS}) and max_consecutive_fails (default "
                            f"{DEFAULT_MAX_CONSECUTIVE_FAILS})")
         if not 1 <= caps["max_rounds"] <= HARD_CEILING:
-            raise _problem("AN-27", "caps.max_rounds", f"max_rounds is not from 1 to {HARD_CEILING}",
+            raise _problem(CAMPAIGN_RULE, "caps.max_rounds", f"max_rounds is not from 1 to {HARD_CEILING}",
                            f"choose at most {HARD_CEILING} rounds (default {DEFAULT_MAX_ROUNDS})")
         if not 1 <= caps["max_consecutive_fails"] <= caps["max_rounds"]:
-            raise _problem("AN-27", "caps.max_consecutive_fails", "max_consecutive_fails is not from 1 to max_rounds",
+            raise _problem(CAMPAIGN_RULE, "caps.max_consecutive_fails", "max_consecutive_fails is not from 1 to max_rounds",
                            f"choose a number from 1 to max_rounds (default {DEFAULT_MAX_CONSECUTIVE_FAILS})")
         return {"max_rounds": caps["max_rounds"], "max_consecutive_fails": caps["max_consecutive_fails"]}
 
@@ -753,18 +753,18 @@ class KeeperState:
         """The start model's files as sorted `[name, sha256]` pairs (the chain head's form)."""
         if not (isinstance(files, list) and files and all(isinstance(f, dict) and set(f) == {"name", "sha256"}
                                                           for f in files)):
-            raise _problem("AN-27", "start_files", "start_files is not a non-empty list of {name, sha256}",
+            raise _problem(CAMPAIGN_RULE, "start_files", "start_files is not a non-empty list of {name, sha256}",
                            "send each file of the start model with its sha256")
         pairs = []
         for f in files:
             name = f["name"]
             if not (isinstance(name, str) and 0 < len(name) <= 255 and "/" not in name and "\0" not in name
                     and name not in (".", "..")):
-                raise _problem("AN-27", "start_files.name", "a file name is not a plain name of 1 to 255 characters",
+                raise _problem(CAMPAIGN_RULE, "start_files.name", "a file name is not a plain name of 1 to 255 characters",
                                "send the file names of the model directory, without a path")
-            pairs.append([name, _check_sha(f["sha256"], "start_files.sha256", "AN-27")])
+            pairs.append([name, _check_sha(f["sha256"], "start_files.sha256", CAMPAIGN_RULE)])
         if len({p[0] for p in pairs}) != len(pairs):
-            raise _problem("AN-27", "start_files.name", "a file name appears twice", "send each file once")
+            raise _problem(CAMPAIGN_RULE, "start_files.name", "a file name appears twice", "send each file once")
         return sorted(pairs)
 
     def _campaign_result(self, doc: dict) -> dict:
@@ -797,16 +797,16 @@ class KeeperState:
         estimates of one round and of the closing arms (`round_gpu_hours`, `closing_gpu_hours`, for the reserve
         that keeps rounds from starving the closing test) are stored as given, else as the budget's share at the
         plan's anchors (`_gpu_estimates`). Every
-        argument is checked and the data are sized before anything is stored (AN-6, AN-16, AN-27). The same open
+        argument is checked and the data are sized before anything is stored (AN-6, AN-16, AN-35). The same open
         again returns the stored result; one campaign runs per target set, whatever its id. `no_regression_guard`
         (the person's waiver, design section 5.6) records `regression: "waived"`: no regression set can be added.
         Returns `{campaign_id, s_sealed_id, c_sealed_id, train_rows, sealed_summary, power, reused}`."""
         with self._mutex:
-            _check_sha(campaign_id, "campaign", "AN-27")
+            _check_sha(campaign_id, "campaign", CAMPAIGN_RULE)
             for key, flag in (("accept_inconclusive", accept_inconclusive),
                               ("no_regression_guard", no_regression_guard)):
                 if not isinstance(flag, bool):
-                    raise _problem("AN-6" if key == "accept_inconclusive" else "AN-27", key,
+                    raise _problem("AN-6" if key == "accept_inconclusive" else CAMPAIGN_RULE, key,
                                    f"{key} is not true or false", "send true or false, or leave it out")
             self._check_data(raw, data_sha256)
             settings = {"data_sha256": data_sha256, "claim": self._campaign_claim(claim),
@@ -816,7 +816,7 @@ class KeeperState:
                 raise _problem("AN-6", "round_mde", f"round_mde is not a number above 0 and at most {MAX_MARGIN}",
                                f"give the smallest round gain the sets are sized for (default {DEFAULT_ROUND_MDE:g})")
             if not (_num(gpu_hours) and math.isfinite(gpu_hours) and gpu_hours > 0):
-                raise _problem("AN-27", "gpu_hours", "gpu_hours is not a positive number",
+                raise _problem(CAMPAIGN_RULE, "gpu_hours", "gpu_hours is not a positive number",
                                "send the campaign's GPU budget in hours")
             settings.update(round_mde=float(round_mde), gpu_hours=float(gpu_hours))
             settings["round_gpu_hours"], settings["closing_gpu_hours"] = _gpu_estimates(
@@ -824,14 +824,14 @@ class KeeperState:
             existing = self.campaigns._load(campaign_id)
             if existing is not None:
                 if {k: existing.get(k) for k in settings} != settings:
-                    raise _problem("AN-27", "campaign", "this campaign is already open with other settings",
+                    raise _problem(CAMPAIGN_RULE, "campaign", "this campaign is already open with other settings",
                                    "use the stored campaign (`campaign_status`), or open a new one on new data")
                 self.campaigns.append_record(campaign_id, existing["open_envelope"])
                 return self._campaign_result(existing)
             rec = self._intake_record(data_sha256)
             if rec is not None:
                 if self.campaigns.by_target_set(rec["sealed_id"]) is not None:
-                    raise _problem("AN-27", "data", "these data already have a campaign (open or closed)",
+                    raise _problem(CAMPAIGN_RULE, "data", "these data already have a campaign (open or closed)",
                                    "use that campaign; " + NEW_DATA_FIX)
                 if rec.get("closing_sealed_id") is None or rec["first_project_id"] != campaign_id:
                     raise _problem("AN-16", "data", "these data were taken in before, so their sealed rows cannot "
@@ -880,7 +880,7 @@ class KeeperState:
         with self._mutex:
             doc = self._adopt_confirmation(campaign_id)
             if not (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name)):
-                raise _problem("AN-27", "name", "the name is not 1 to 64 letters, digits, '_', '.' or '-'",
+                raise _problem(CAMPAIGN_RULE, "name", "the name is not 1 to 64 letters, digits, '_', '.' or '-'",
                                "name the regression set, such as math")
             if not (_num(margin) and 0 < margin <= MAX_MARGIN):
                 raise _problem("AN-7", "margin", f"the margin is not a number above 0 and at most {MAX_MARGIN}",
@@ -895,20 +895,20 @@ class KeeperState:
             self._check_data(raw, data_sha256)
             margin = float(margin)
             if doc["regression"] == "waived":
-                raise _problem("AN-27", "regression", "the campaign was opened with no_regression_guard",
+                raise _problem(CAMPAIGN_RULE, "regression", "the campaign was opened with no_regression_guard",
                                "open a new campaign without the waiver to add regression sets")
             for reg in doc["regression"]:
                 if reg["name"] == name:
                     if (reg["data_sha256"], reg["margin"], reg["scorer"], reg["scorer_params"]) != \
                             (data_sha256, margin, found["scorer"], found["scorer_params"]):
-                        raise _problem("AN-27", "name", "the campaign has a regression set of this name",
+                        raise _problem(CAMPAIGN_RULE, "name", "the campaign has a regression set of this name",
                                        "give each regression set its own name")
                     return self._regression_result(reg)
             if doc["confirmation"] is not None or doc["status"] != "open":
-                raise _problem("AN-27", "regression", "the campaign's regression sets were fixed at its confirmation",
+                raise _problem(CAMPAIGN_RULE, "regression", "the campaign's regression sets were fixed at its confirmation",
                                "open a new campaign on new data for other regression sets")
             if len(doc["regression"]) >= MAX_REGRESSION_SETS:
-                raise _problem("AN-27", "regression", f"the campaign has {MAX_REGRESSION_SETS} regression sets, "
+                raise _problem(CAMPAIGN_RULE, "regression", f"the campaign has {MAX_REGRESSION_SETS} regression sets, "
                                "the most it takes", "drop a regression set from the plan")
             rec = self._intake_record(data_sha256)
             if rec is not None:
@@ -1049,7 +1049,7 @@ class KeeperState:
             if same:                                      # the same confirmation again (or after a crash): adopt it
                 env = same[0]
             elif signed or doc["confirmation"] is not None:
-                raise _problem("AN-27", "campaign", "the campaign was confirmed already",
+                raise _problem(CAMPAIGN_RULE, "campaign", "the campaign was confirmed already",
                                "a confirmed campaign is fixed; open a new campaign on new data to change it")
             else:
                 for what, value in self._confirmation_tokens(doc):
@@ -1065,7 +1065,7 @@ class KeeperState:
             if doc["confirmation"] is None:
                 self.campaigns.update(campaign_id, {**doc, "confirmation": digest})
             elif doc["confirmation"] != digest:
-                raise _problem("AN-27", "campaign", "the campaign was confirmed already",
+                raise _problem(CAMPAIGN_RULE, "campaign", "the campaign was confirmed already",
                                "a confirmed campaign is fixed; open a new campaign on new data to change it")
             return env
 
@@ -1212,17 +1212,17 @@ class KeeperState:
     @staticmethod
     def _check_campaign_open(doc: dict) -> None:
         if doc["confirmation"] is None or doc["status"] != "open":
-            raise _problem("AN-27", "campaign", "the campaign is not confirmed and open",
+            raise _problem(CAMPAIGN_RULE, "campaign", "the campaign is not confirmed and open",
                            "confirm the campaign first (the person's step); a closed campaign takes no round")
 
     def _admit_next(self, doc: dict, rounds: list[dict]) -> int:
         """The next round's number when the earlier rounds are finished and `campaign_rules.admit_round` admits it
         (sealed attempts: granted ones only, an abandoned round does not count; the consecutive-fail cap; S and R
-        wealth; the GPU reserve); refused (AN-27) otherwise."""
+        wealth; the GPU reserve); refused (AN-35) otherwise."""
         busy = [r["n"] for r in rounds if r["state"] in ("planned", "submitted") or
                 (r["state"] == "passed" and r.get("accepted") is None)]
         if busy:
-            raise _problem("AN-27", "round", f"round {busy[0]} is not finished",
+            raise _problem(CAMPAIGN_RULE, "round", f"round {busy[0]} is not finished",
                            "finish that round (evaluate and gate) or abandon it before it is submitted")
         settled = [r for r in rounds if r["state"] != "abandoned"]
         fails = 0
@@ -1278,25 +1278,25 @@ class KeeperState:
                 raise _problem("AN-18", "peer", "the approval did not come from the owner uid",
                                "approve the round as the user the keeper serves")
             if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
-                raise _problem("AN-27", "round", "the round is not a positive whole number",
+                raise _problem(CAMPAIGN_RULE, "round", "the round is not a positive whole number",
                                "send the number of the round to approve")
             if not (isinstance(sentence, str) and sentence.strip() and len(sentence) <= MAX_SENTENCE_CHARS):
                 raise _problem("AN-18", "sentence", f"the sentence is not a text of 1 to {MAX_SENTENCE_CHARS} "
                                "characters", "send the plain sentence that was shown to the user")
             rounds = self.campaigns.rounds(campaign_id)
             if any(r["n"] == n for r in rounds):
-                raise _problem("AN-27", "round", f"round {n} was opened already; an approval serves one round once",
+                raise _problem(CAMPAIGN_RULE, "round", f"round {n} was opened already; an approval serves one round once",
                                "approve the next round (`campaign_round_plan` names it)")
             stored = self._round_approval(campaign_id, n)
             if stored is not None:
                 rec = signing.verify(stored, self.key.public_key(), kind="round_open")
                 if rec.get("sentence") == sentence:                 # the same approval again (or after a stop)
                     return stored
-                raise _problem("AN-27", "approval", f"round {n} was approved already",
+                raise _problem(CAMPAIGN_RULE, "approval", f"round {n} was approved already",
                                "open the round with the approval on record; each round is approved once")
             self._check_campaign_open(doc)
             if n != len(rounds) + 1:
-                raise _problem("AN-27", "round", f"round {n} is not the campaign's next round",
+                raise _problem(CAMPAIGN_RULE, "round", f"round {n} is not the campaign's next round",
                                "approve the next round (`campaign_round_plan` names it)")
             self._admit_next(doc, rounds)
             plan = self._round_plan(doc, n)
@@ -1323,7 +1323,7 @@ class KeeperState:
         and the campaign report lists them as `driver-reported`. Returns `{round, gpu_seconds, source,
         gpu_hours_used, gpu_hours_left}`."""
         if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
-            raise _problem("AN-27", "round", "the round is not a positive whole number",
+            raise _problem(CAMPAIGN_RULE, "round", "the round is not a positive whole number",
                            "send a round number it opened")
         if not (isinstance(gpu_seconds, int) and not isinstance(gpu_seconds, bool) and
                 0 <= gpu_seconds <= MAX_COMPUTE):
@@ -1332,11 +1332,11 @@ class KeeperState:
         with self._mutex:
             doc = self._sync_rounds(campaign_id)
             if doc["status"] != "open":
-                raise _problem("AN-27", "campaign", "the campaign is closing or closed, so it takes no more GPU time",
+                raise _problem(CAMPAIGN_RULE, "campaign", "the campaign is closing or closed, so it takes no more GPU time",
                                "report GPU time before the campaign is closed")
             found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
             if not found:
-                raise _problem("AN-27", "round", "the campaign has no such round", "send a round number it opened")
+                raise _problem(CAMPAIGN_RULE, "round", "the campaign has no such round", "send a round number it opened")
             r = found[0]
             if self._project(r["project_id"]).get("enrolment") != {"campaign_id": campaign_id, "round": n}:
                 raise _damaged(f"{self._project_rel(r['project_id'])}/project.json")
@@ -1369,12 +1369,12 @@ class KeeperState:
             self._check_campaign_open(doc)
             if project.get("enrolment") is not None or project.get("attempts") or \
                     project.get("data_sha256") is not None:
-                raise _problem("AN-27", "project", "a round needs a new project: this one was enrolled before, "
+                raise _problem(CAMPAIGN_RULE, "project", "a round needs a new project: this one was enrolled before, "
                                "holds a sealed attempt or has taken in data", "open a new project for the round")
             n = self._admit_next(doc, rounds)
             approval = self._round_approval(campaign_id, n)
             if approval is None:
-                raise _problem("AN-27", "approval", f"the person has not approved round {n}",
+                raise _problem(CAMPAIGN_RULE, "approval", f"the person has not approved round {n}",
                                "ask the person to approve the round (`campaign_approve_round`), then open it")
             env = signing.sign(self.key, "round_open", {
                 "campaign_id": campaign_id, "round": n, "step": "open", "project_id": project_id,
@@ -1409,21 +1409,21 @@ class KeeperState:
 
     def campaign_round_abandon(self, campaign_id: str, n: int) -> dict:
         """Abandon round n before it is submitted (no sealed attempt was granted): it spends no alpha and does not
-        count as a sealed attempt. After the grant the round runs to its result (AN-27)."""
+        count as a sealed attempt. After the grant the round runs to its result (AN-35)."""
         if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
-            raise _problem("AN-27", "round", "the round is not a positive whole number",
+            raise _problem(CAMPAIGN_RULE, "round", "the round is not a positive whole number",
                            "send a round number it opened")
         with self._mutex:
             self._sync_rounds(campaign_id)
             found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
             if not found:
-                raise _problem("AN-27", "round", "the campaign has no such round", "send a round number it opened")
+                raise _problem(CAMPAIGN_RULE, "round", "the campaign has no such round", "send a round number it opened")
             r = found[0]
             if r["state"] == "planned":
                 r = {**r, "state": "abandoned", "accepted": False}
                 self.campaigns.put_round(campaign_id, n, r)
             if r["state"] != "abandoned":
-                raise _problem("AN-27", "round", f"round {n} was submitted (a sealed attempt was granted), so it can "
+                raise _problem(CAMPAIGN_RULE, "round", f"round {n} was submitted (a sealed attempt was granted), so it can "
                                "no longer be abandoned", "gate the attempt; its result settles the round")
             return {"round": n, "state": "abandoned"}
 
@@ -1431,14 +1431,14 @@ class KeeperState:
         """The chain head a round project's baseline must list (K15), addressed by the enrolled project itself, so a
         pipeline stage that only knows its project gets it without a path from the agent: `{round, files}`, `files`
         the `[{name, sha256}]` the round was opened on (round 1: the start files; later: the last accepted round's
-        candidate files). Refused (AN-27) for a project that is not enrolled in a round and for a round that is no
+        candidate files). Refused (AN-35) for a project that is not enrolled in a round and for a round that is no
         longer planned in an open campaign (only a planned round still trains from its base). Read-only (the round
         sync repairs what a stop left, as `campaign_status` does); file names and hashes only, as `campaign_status`
         shows the chain head."""
         with self._mutex:
             enrolment = self._project(project_id).get("enrolment")
             if enrolment is None:
-                raise _problem("AN-27", "project", "the project is not enrolled in a campaign round",
+                raise _problem(CAMPAIGN_RULE, "project", "the project is not enrolled in a campaign round",
                                "run the pipeline in the round's project (`gatedtrain campaign round-open`)")
             campaign_id = enrolment["campaign_id"]
             doc = self._sync_rounds(campaign_id)
@@ -1447,7 +1447,7 @@ class KeeperState:
                 raise _damaged(f"{self._project_rel(project_id)}/project.json")
             rnd = found[0]
             if doc["status"] != "open" or rnd["state"] != "planned":
-                raise _problem("AN-27", "round", f"round {rnd['n']} is not a planned round of an open campaign, so "
+                raise _problem(CAMPAIGN_RULE, "round", f"round {rnd['n']} is not a planned round of an open campaign, so "
                                "it has no base to train from", "open the next round for a new project")
             return {"round": rnd["n"], "files": [{"name": name, "sha256": sha} for name, sha in rnd["start_files"]]}
 
@@ -2508,7 +2508,7 @@ class KeeperState:
         so a field added to a sent record never reaches the generator. A sent `baseline` is still taken (the ops kept
         their arguments) and must list the start files (AN-8). Only when no record is kept (state from before the
         store) is a sent record used, and only the very record a granted round attempt on the start files ran as its
-        baseline (same sha256); it is then kept. Refused (AN-27) otherwise."""
+        baseline (same sha256); it is then kept. Refused (AN-35) otherwise."""
         sent = None
         if supplied is not None:
             sent = self._arm_args("baseline", supplied)
@@ -2526,7 +2526,7 @@ class KeeperState:
             self._write_json(self._campaign_model_rel(campaign_id, "model_0"), {
                 "schema": SCHEMA_CAMPAIGN_MODEL, "schema_version": STATE_SCHEMA_VERSION, "arm": arm_})
             return arm_
-        raise _problem("AN-27", "regression", "the keeper holds no record of the campaign's start model (model_0), "
+        raise _problem(CAMPAIGN_RULE, "regression", "the keeper holds no record of the campaign's start model (model_0), "
                        "so it cannot run the campaign's tests", "send baseline: the record a round's sealed attempt "
                        "on the start files used as its baseline, unchanged (`campaign_check_regression`); or close "
                        "the campaign with abandon_pending or skip_closing_test (the person's step)")
@@ -2563,7 +2563,7 @@ class KeeperState:
         model_0, cand = self._campaign_model(cid, "model_0"), self._campaign_model(cid, f"round-{n}")
         if model_0 is None or cand is None:
             what = "the campaign's start model (model_0)" if model_0 is None else f"round {n}'s candidate"
-            raise _problem("AN-27", "regression", f"the keeper holds no record of {what}, so it cannot run round "
+            raise _problem(CAMPAIGN_RULE, "regression", f"the keeper holds no record of {what}, so it cannot run round "
                            f"{n}'s regression check", "send the check with `campaign_check_regression` (baseline: the "
                            "record round 1's sealed attempt used as its baseline, unchanged; candidate: the round's "
                            "candidate), then report again; or close the campaign with abandon_pending (the person's "
@@ -2584,28 +2584,28 @@ class KeeperState:
         its sealed attempt tested, by its sha256). The baseline of every test is the model_0 record the keeper kept at
         round 1's `evaluate` (`_model_0`); the `baseline` sent is only checked to list the start files."""
         if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
-            raise _problem("AN-27", "round", "the round is not a positive whole number",
+            raise _problem(CAMPAIGN_RULE, "round", "the round is not a positive whole number",
                            "send a round number it opened")
         with self._mutex:
             doc = self._sync_rounds(campaign_id)
             regs = doc["regression"] if isinstance(doc["regression"], list) else []
             if not regs:
-                raise _problem("AN-27", "regression", "the campaign has no regression sets (the person waived the "
+                raise _problem(CAMPAIGN_RULE, "regression", "the campaign has no regression sets (the person waived the "
                                "guard), so a round's result is final at its round test",
                                "write the round result (`report`)")
             found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
             if not found:
-                raise _problem("AN-27", "round", "the campaign has no such round", "send a round number it opened")
+                raise _problem(CAMPAIGN_RULE, "round", "the campaign has no such round", "send a round number it opened")
             rnd = found[0]
             if doc["status"] != "open":
-                raise _problem("AN-27", "campaign", "the campaign is closing or closed; its sets take no further test",
+                raise _problem(CAMPAIGN_RULE, "campaign", "the campaign is closing or closed; its sets take no further test",
                                "read the campaign report (`campaign_close` returns the stored one)")
             done = rnd.get("regression")
             if isinstance(done, dict) and isinstance(done.get("held"), bool):      # finished: its stored result
                 self._finish_regression(campaign_id, rnd)
                 return {"held": done["held"]}
             if doc["status"] != "open" or rnd["state"] != "passed" or rnd.get("accepted") is not None:
-                raise _problem("AN-27", "round", f"round {n} has no sealed attempt that settled as passed and waits "
+                raise _problem(CAMPAIGN_RULE, "round", f"round {n} has no sealed attempt that settled as passed and waits "
                                "for its regression check; regression sets are tested only after a round test passed",
                                "evaluate and gate the round's attempt first; a round whose test did not pass is final")
             s_att = [a for a in self._attempts(doc["target_sealed_id"]) if a["attempt_id"] == rnd["attempt_id"]]
@@ -2715,7 +2715,7 @@ class KeeperState:
         cap = doc["caps"]["max_rounds"]
         if len(mine) >= cap + 1 or sum(a.get("purpose") == purpose for a in mine) >= \
                 (cap if purpose == "round" else 1):
-            raise _problem("AN-27", "regression", f"a regression set takes at most {cap + 1} tests in this campaign "
+            raise _problem(CAMPAIGN_RULE, "regression", f"a regression set takes at most {cap + 1} tests in this campaign "
                            f"(one per round, max_rounds {cap}, and one closing test), and its tests of this kind "
                            "are used up", "nothing more can be tested on the regression sets; close the campaign")
         reg = self._regression_registration(doc, reg_set, source, base_sha)
@@ -2784,7 +2784,7 @@ class KeeperState:
         shown). Returns the settled attempt."""
         doc = self.campaigns.get(campaign_id)
         if sealed_id == doc["closing_sealed_id"] and (purpose != "closing" or self._attempts(sealed_id)):
-            raise _problem("AN-27", "closing", "the closing set C is tested once, by the campaign's close",
+            raise _problem(CAMPAIGN_RULE, "closing", "the closing set C is tested once, by the campaign's close",
                            "read the campaign report")                # defence in depth: C's one test
         base_rec, base_sha = self._arm_args("baseline", baseline)
         cand_rec, cand_sha = self._arm_args("candidate", candidate)
@@ -2934,7 +2934,7 @@ class KeeperState:
 
         Before anything else: an open round attempt on S settles (as on any op on the set: gated when its records
         were stored, else not passed); a round whose round test passed and whose regression check has not run
-        refuses the close (AN-27: run `campaign_check_regression` first, its R alpha was reserved at round open),
+        refuses the close (AN-35: run `campaign_check_regression` first, its R alpha was reserved at round open),
         unless the person (owner uid only, AN-18, as `campaign_confirm`) sends `abandon_pending` true: then each such
         round is final as not accepted (reason class `regression_not_checked`, a signed `round_result` with
         `accepted` false, the chain head unchanged), so a check that can never complete (its candidate's files gone,
@@ -2961,7 +2961,7 @@ class KeeperState:
         the stored report. Returns `{report}`."""
         for key, flag in (("abandon_pending", abandon_pending), ("skip_closing_test", skip_closing_test)):
             if not isinstance(flag, bool):
-                raise _problem("AN-27", key, f"{key} is not true or false", "send true or false, or leave it out")
+                raise _problem(CAMPAIGN_RULE, key, f"{key} is not true or false", "send true or false, or leave it out")
             if flag and peer_uid != self.owner_uid:
                 raise _problem("AN-18", "peer", f"only the person (the owner uid) can close with {key}",
                                f"ask the person to close the campaign with {key}")
@@ -2986,7 +2986,7 @@ class KeeperState:
             rounds = self.campaigns.rounds(campaign_id)
             pending = [r["n"] for r in rounds if r["state"] == "passed" and r.get("accepted") is None]
             if pending and not abandon_pending:
-                raise _problem("AN-27", "round", f"round {pending[0]} passed its round test and waits for its "
+                raise _problem(CAMPAIGN_RULE, "round", f"round {pending[0]} passed its round test and waits for its "
                                "regression check", "run the round's regression check (`campaign_check_regression`), "
                                "then close the campaign; if it can never complete, the person may close with "
                                "abandon_pending")

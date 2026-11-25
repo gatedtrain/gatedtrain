@@ -364,7 +364,7 @@ class CampaignCliTest(unittest.TestCase):
         pid = self.project_id("p-lifecycle")
         code, doc = run(["campaign", "round-open", str(root), "--project-id", pid])
         self.assertEqual(code, 3)                                       # not approved yet
-        self.assertEqual(doc["problems"][0]["rule"], "AN-27")
+        self.assertEqual(doc["problems"][0]["rule"], "AN-35")
         self.assertEqual(run(["campaign", "approve", str(root), "--yes"])[0], 0)
         code, doc = run(["campaign", "round-open", str(root), "--project-id", pid])
         self.assertEqual(code, 0, doc)
@@ -397,7 +397,7 @@ class CampaignCliTest(unittest.TestCase):
         root = self.confirmed()
         code, doc = run(["campaign", "report", str(root)])
         self.assertEqual(code, 3)
-        self.assertEqual(doc["problems"][0]["rule"], "AN-27")
+        self.assertEqual(doc["problems"][0]["rule"], "AN-35")
         _, status = run(["campaign", "status", str(root)])
         self.assertEqual(status["data"]["state"], "open")
 
@@ -427,7 +427,7 @@ class CampaignCliTest(unittest.TestCase):
         code, doc = run(["campaign", "verify", str(root), "--keeper", str(self.kp.socket)])
         self.assertEqual(code, 3)
         self.assertFalse(doc["ok"])
-        self.assertEqual((doc["problems"][0]["rule"], doc["problems"][0]["field"]), ("AN-27", "report.json"))
+        self.assertEqual((doc["problems"][0]["rule"], doc["problems"][0]["field"]), ("AN-35", "report.json"))
 
     def test_verify_exit_codes_follow_verify(self) -> None:
         root = self.confirmed()

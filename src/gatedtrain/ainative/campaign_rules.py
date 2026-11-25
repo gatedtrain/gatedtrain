@@ -1,4 +1,4 @@
-"""AN-27 (campaign): pure admission rules for the next round of a self-rewriting campaign (design section 5.4).
+"""AN-35 (campaign): pure admission rules for the next round of a self-rewriting campaign (design section 5.4).
 
 No I/O. Refusals carry the rule, the field and a fix; they never quote sealed-derived values (wealth, scores).
 """
@@ -10,7 +10,9 @@ from dataclasses import dataclass
 from ..errors import Problem
 from .alpha_investing import bid, can_bid, settle
 
-RULE = "AN-27"
+# The campaign rule id, defined here only; every campaign module imports it. AN-26 is the released greedy-decoding
+# rule (0.6.0) and AN-27..AN-34 are the keeper mode and setup rules of 0.7.0, so the campaign takes AN-35.
+RULE = "AN-35"
 # Trust constant (not configurable): the most rounds any campaign may confirm (design section 5.4). Each round spends
 # S alpha and up to one test per regression set; past eight rounds S's alpha-investing bids are too small to pass.
 HARD_CEILING = 8

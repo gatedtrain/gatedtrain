@@ -293,16 +293,16 @@ class CloseTest(Close, unittest.TestCase):
         p = self.refused(self.st.evaluate, pid2, self.reg_hash, arm(self.as_base(cand)), arm(self.candidate()))
         self.assertIn(p.rule, ("AN-8", "AN-16"))
         p = self.refused(self.check, 1, cand)
-        self.assertEqual(p.rule, "AN-27")
+        self.assertEqual(p.rule, "AN-35")
         pid3 = project_id("round-3")
         self.st.open_project(pid3)
         self.st.campaigns.append_record(CID, approval(self.st.key, CID, 3))
         p = self.refused(self.st.campaign_round_open, CID, pid3)
-        self.assertEqual((p.rule, p.field), ("AN-27", "campaign"))
+        self.assertEqual((p.rule, p.field), ("AN-35", "campaign"))
         (reg_set, _) = self.st.campaigns.get(CID)["regression"]
         p = self.refused(self.st._regression_test, CID, reg_set, purpose="closing", n=None, baseline=arm(self.model0),
                          candidate=arm(cand), candidate_files=files_of(cand), source={})
-        self.assertIn(p.rule, ("AN-16", "AN-27"))
+        self.assertIn(p.rule, ("AN-16", "AN-35"))
         self.assertEqual(len(self.set_attempts(self.c_id())), 1)
         self.assertEqual([len(self.r_attempts(x)) for x in PREFIXES], [2, 2])
 
@@ -394,7 +394,7 @@ class CloseTest(Close, unittest.TestCase):
         cand = self.candidate(q=HOLD)
         self.assertIs(self.submit(1, self.model0, cand)[1], True)
         p = self.refused(self.st.campaign_close, CID)
-        self.assertEqual((p.rule, p.field), ("AN-27", "round"))
+        self.assertEqual((p.rule, p.field), ("AN-35", "round"))
         self.assertEqual(self.status()["state"], "open")
         self.assertEqual(self.check(1, cand), {"held": True})
         self.assertEqual(self.report(self.close(cand))["headline"], "PASS")
@@ -410,14 +410,14 @@ class CloseTest(Close, unittest.TestCase):
             self.check(1, cand)
         self.assertEqual(self.r_attempts("q"), [])
         p = self.refused(self.st.campaign_close, CID)                      # without the flag: refused
-        self.assertEqual((p.rule, p.field), ("AN-27", "round"))
+        self.assertEqual((p.rule, p.field), ("AN-35", "round"))
         self.assertIn("abandon_pending", p.fix)
         p = self.refused(self.st.campaign_close, CID, abandon_pending=True, peer_uid=os.getuid() + 1)
         self.assertEqual((p.rule, p.field), ("AN-18", "peer"))             # an agent peer cannot pass it
         p = self.refused(self.st.campaign_close, CID, abandon_pending=True)  # no peer named: not the owner
         self.assertEqual((p.rule, p.field), ("AN-18", "peer"))
         p = self.refused(self.st.campaign_close, CID, abandon_pending="yes", peer_uid=os.getuid())
-        self.assertEqual((p.rule, p.field), ("AN-27", "abandon_pending"))
+        self.assertEqual((p.rule, p.field), ("AN-35", "abandon_pending"))
         self.assertEqual(self.status()["state"], "open")
         start = self.st.campaigns.get(CID)["start_files"]
         rep = self.report(self.st.campaign_close(CID, abandon_pending=True, peer_uid=os.getuid())["report"])
@@ -454,7 +454,7 @@ class CloseTest(Close, unittest.TestCase):
             p = self.refused(self.st._campaign_test, CID, self.c_id(), reg, purpose=purpose, n=None,
                              baseline=arm(self.model0), candidate=arm(cand), candidate_files=files_of(cand),
                              what="the closing set")
-            self.assertEqual((p.rule, p.field), ("AN-27", "closing"))
+            self.assertEqual((p.rule, p.field), ("AN-35", "closing"))
         self.assertEqual(len(self.set_attempts(self.c_id())), 1)
 
     def test_waived_regression_report_says_other_abilities_not_checked(self) -> None:
