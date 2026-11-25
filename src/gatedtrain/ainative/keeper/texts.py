@@ -136,6 +136,9 @@ HEADLINE_TEXTS = {
     "regression_guard_not_completed": "regression guard not completed: a regression set's alpha was spent, so its "
                                       "closing test could not run; this is never a PASS",
     "regression_not_held": "not passed: the final model did not hold every regression set against the start model",
+    "closing_test_not_run": "closing test not run: the person closed the campaign without running (or completing) "
+                            "the closing test, so nothing shows that the final model beats the start model; this is "
+                            "never a PASS",
 }
 
 REGRESSION_WAIVED = ("other abilities were not checked: the person waived the regression guard when the campaign was "
@@ -149,7 +152,20 @@ LIMIT_CAMPAIGN_APPROVALS = ("the campaign's confirmation and each round's approv
                             "(cooperative)")
 
 LIMIT_CAMPAIGN_GPU = ("the keeper's own inference time comes from its signed records; GPU hours the driver reports and "
-                      "the GPU budget its backend enforces are the driver's (cooperative, not checked by the keeper)")
+                      "the GPU budget its backend enforces are the driver's (cooperative, not checked by the keeper); "
+                      "the GPU hours `campaign_status` and `campaign_round_plan` show the agent include the keeper's "
+                      "own, which grow when the keeper tests the regression sets, so they reveal that a round passed "
+                      "its round test, as the alpha numbers do")
+
+LIMIT_CAMPAIGN_STATISTICS = ("across a campaign's rounds the keeper pins the sampler, the evaluation seeds and the "
+                             "samples per item (from the first granted round); the other statistical fields of a round "
+                             "registration (alpha, interval, planning effect, bootstrap settings) are checked per "
+                             "registration only and may differ between rounds")
+
+
+def closing_skipped_text(reason: str) -> str:
+    return (f"the closing test was not run: the person closed the campaign without it (reason class {reason}); "
+            "nothing in this report shows that the final model beats the start model")
 
 LIMIT_START_MODEL = ("the start model (model_0) is the set of file hashes declared when the campaign was created; the "
                      "keeper does not verify where it came from")
@@ -180,14 +196,16 @@ def regression_tests_text(sets: list[dict]) -> str:
             "sized for (" + "; ".join(parts) + ")")
 
 
-def campaign_known_limits(guarantee: str, *, s_attempts: int, regression: list[dict] | None) -> list[dict]:
+def campaign_known_limits(guarantee: str, *, s_attempts: int, regression: list[dict] | None,
+                          closing_skipped: str | None = None) -> list[dict]:
     """The known limits of a campaign report. `regression`: `[{name, tests, alphas}]` per regression set, None when
-    the person waived the guard."""
+    the person waived the guard; `closing_skipped`: the reason class of a close without its closing test."""
     out = [{"id": "sealed_guarantee", "text": guarantee},
            {"id": "round_set_uses", "attempts": s_attempts, "text": round_set_uses_text(s_attempts)},
            {"id": "near_duplicates", "text": LIMIT_NEAR_DUPLICATES},
            {"id": "approvals", "text": LIMIT_CAMPAIGN_APPROVALS},
            {"id": "gpu_hours", "text": LIMIT_CAMPAIGN_GPU},
+           {"id": "round_statistics", "text": LIMIT_CAMPAIGN_STATISTICS},
            {"id": "start_model", "text": LIMIT_START_MODEL},
            {"id": "alpha_rule", "text": LIMIT_CAMPAIGN_ALPHA},
            {"id": "agent", "text": LIMIT_AGENT_STILL_CAN},
@@ -197,4 +215,7 @@ def campaign_known_limits(guarantee: str, *, s_attempts: int, regression: list[d
         out.append({"id": "regression_waived", "text": REGRESSION_WAIVED})
     else:
         out.append({"id": "regression_tests", "sets": regression, "text": regression_tests_text(regression)})
+    if closing_skipped is not None:
+        out.append({"id": "closing_test_not_run", "reason": closing_skipped,
+                    "text": closing_skipped_text(closing_skipped)})
     return out

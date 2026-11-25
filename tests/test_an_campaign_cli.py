@@ -21,7 +21,7 @@ from gatedtrain import cli
 from gatedtrain.ainative import campaign_client
 from gatedtrain.ainative.campaign_client import CampaignTrust
 from gatedtrain.canonical import sha256_bytes
-from gatedtrain.errors import Refused
+from gatedtrain.errors import Problem, Refused
 
 
 def rows(n: int, tag: str) -> bytes:
@@ -183,7 +183,7 @@ class CampaignCliTest(unittest.TestCase):
         root = self.confirmed(regression=True)
         _, status = run(["campaign", "status", str(root)])
         self.assertEqual(status["data"]["state"], "open")
-        self.assertIsNotNone(status["data"]["wealth"]["r"])
+        self.assertIs(status["data"]["wealth"]["r_can_fund"], True)
 
     def test_confirm_without_guard_or_regression_set_is_refused(self) -> None:
         root, data = self.root(), self.data(6380)
@@ -198,6 +198,95 @@ class CampaignCliTest(unittest.TestCase):
         self.assertIn("math", doc["data"]["sentence"])
         code, doc = run(["campaign", "confirm", str(root), "--yes"])
         self.assertEqual(code, 0, doc)
+
+    def test_confirm_sentence_comes_from_the_keeper_not_from_setup_json(self) -> None:     # R3
+        root, created = self.make(regression=True)
+        setup = json.loads((root / "setup.json").read_text())
+        setup["claim"] = {**setup["claim"], "closing_margin": 0.3, "direction": "lower_is_better"}
+        setup.update(gpu_hours=99.0, caps={"max_rounds": 7, "max_consecutive_fails": 7},
+                     start_files=[["model.safetensors", "sha256:" + "e" * 64]], n_sealed_each=12)
+        (root / "setup.json").write_text(json.dumps(setup))                  # edited after create
+        code, doc = run(["campaign", "confirm", str(root), "--yes"])
+        self.assertEqual(code, 0, doc)
+        sentence = doc["data"]["sentence"]
+        self.assertEqual(sentence, created["data"]["sentence"])
+        for part in ("exact_match (higher_is_better)", "closing margin 0;", "GPU budget 3.625 hours",
+                     "at most 3 rounds", "after 2 rounds", "1,595 items",
+                     campaign_client.file_sha256(self.model / "model.safetensors")):
+            self.assertIn(part, sentence)
+        for edited in ("99 hours", "margin 0.3", "lower_is_better", "e" * 64, "7 rounds", " 12 items"):
+            self.assertNotIn(edited, sentence)
+
+    def test_create_refused_by_the_keeper_leaves_no_bound_directory(self) -> None:
+        root, data = self.root(), self.data(1834)
+        code, doc = run(self.create_args(root, data, "--no-regression-guard"))
+        self.assertEqual((code, doc["problems"][0]["rule"]), (3, "AN-6"))
+        self.assertFalse(root.exists())
+        root.mkdir(mode=0o700)                                         # an empty directory the person made stays
+        code, doc = run(self.create_args(root, data, "--no-regression-guard"))
+        self.assertEqual(code, 3)
+        self.assertEqual(list(root.iterdir()), [])
+
+    def test_create_refuses_a_root_other_users_can_reach(self) -> None:
+        root = self.root()
+        root.mkdir(mode=0o755)
+        os.chmod(root, 0o755)
+        code, doc = run(self.create_args(root, self.data(6380), "--no-regression-guard"))
+        self.assertEqual(code, 3)
+        self.assertEqual((doc["problems"][0]["rule"], doc["problems"][0]["field"]), ("AN-14", "root"))
+        self.assertEqual(list(root.iterdir()), [])
+
+    def test_unreadable_model_file_is_a_plain_refusal(self) -> None:
+        model = self.base / f"locked-model-{self.counter}"
+        model.mkdir()
+        (model / "model.safetensors").write_bytes(b"w")
+        os.chmod(model / "model.safetensors", 0)
+        self.addCleanup(os.chmod, model / "model.safetensors", 0o600)
+        if os.access(model / "model.safetensors", os.R_OK):
+            self.skipTest("this user reads a mode 000 file (root)")
+        args = self.create_args(self.root(), self.data(6380), "--no-regression-guard")
+        args[args.index(str(self.model))] = str(model)
+        code, out, err = run_text(args)
+        self.assertEqual(code, 3)
+        self.assertIn("PermissionError", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_an_older_keeper_gets_a_plain_hint(self) -> None:
+        root = self.confirmed()
+        trust = CampaignTrust(root)
+        unknown = Refused([Problem("AN-12", "op", "unknown op", "send hello")])
+        with mock.patch.object(trust.client, "call", side_effect=unknown):
+            with self.assertRaises(Refused) as cm:
+                trust._call("campaign_status")
+        self.assertIn(f"gatedtrain {campaign_client.CAMPAIGN_KEEPER_VERSION} keeper", cm.exception.problems[0].fix)
+
+    def test_close_skip_closing_test_flag_reaches_the_keeper(self) -> None:
+        root = self.confirmed()
+        with mock.patch.object(CampaignTrust, "close", autospec=True,
+                               side_effect=CampaignTrust.close) as close:
+            code, doc = run(["campaign", "close", str(root), "--skip-closing-test"])
+        self.assertEqual(code, 0, doc)
+        self.assertIs(close.call_args.kwargs["skip_closing_test"], True)
+        self.assertEqual(doc["data"]["report"]["headline"], "no_gain_found")      # no accepted round: nothing to skip
+        self.assertIsNone(doc["data"]["report"]["closing_test"])
+
+    def test_report_text_names_each_closing_row(self) -> None:                          # B3
+        rec = {"headline": "regression_not_held", "summary": ["not passed"],
+               "rounds": [{"round": 1, "state": "passed", "accepted": True, "reason": "accepted"}],
+               "closing": {"c": {"status": "PASS", "display": {"effect": 0.1, "ci_lower": 0.02, "ci_upper": 0.2}},
+                           "regression": [{"name": "math", "tested": True, "held": False, "status": "FAIL"},
+                                          {"name": "code", "tested": False, "held": None,
+                                           "not_tested": "alpha_spent"}]},
+               "closing_test": None, "gpu": {"keeper_gpu_hours": 0.25, "budget_gpu_hours": 4.0}}
+        text = "\n".join(cli._report_lines(rec))
+        self.assertIn("closing test on C: PASS, effect 0.1, interval [0.02, 0.2]", text)
+        self.assertIn("regression set math: FAIL, not held", text)
+        self.assertIn("regression set code: not tested (alpha_spent)", text)
+        self.assertNotIn("None", text)
+        skipped = {**rec, "headline": "closing_test_not_run", "closing": {"c": None, "regression": []},
+                   "closing_test": {"run": False, "skipped_by": "person", "reason": "model_files_unavailable"}}
+        text = "\n".join(cli._report_lines(skipped))
+        self.assertIn("closing test: not run (closed by the person, reason model_files_unavailable)", text)
 
     # ---- status, report -------------------------------------------------------------------------------------------
 
@@ -275,7 +364,7 @@ class CampaignCliTest(unittest.TestCase):
         pid = self.project_id("p-lifecycle")
         code, doc = run(["campaign", "round-open", str(root), "--project-id", pid])
         self.assertEqual(code, 3)                                       # not approved yet
-        self.assertEqual(doc["problems"][0]["rule"], "AN-26")
+        self.assertEqual(doc["problems"][0]["rule"], "AN-27")
         self.assertEqual(run(["campaign", "approve", str(root), "--yes"])[0], 0)
         code, doc = run(["campaign", "round-open", str(root), "--project-id", pid])
         self.assertEqual(code, 0, doc)
@@ -308,7 +397,7 @@ class CampaignCliTest(unittest.TestCase):
         root = self.confirmed()
         code, doc = run(["campaign", "report", str(root)])
         self.assertEqual(code, 3)
-        self.assertEqual(doc["problems"][0]["rule"], "AN-26")
+        self.assertEqual(doc["problems"][0]["rule"], "AN-27")
         _, status = run(["campaign", "status", str(root)])
         self.assertEqual(status["data"]["state"], "open")
 
@@ -338,7 +427,7 @@ class CampaignCliTest(unittest.TestCase):
         code, doc = run(["campaign", "verify", str(root), "--keeper", str(self.kp.socket)])
         self.assertEqual(code, 3)
         self.assertFalse(doc["ok"])
-        self.assertEqual((doc["problems"][0]["rule"], doc["problems"][0]["field"]), ("AN-26", "report.json"))
+        self.assertEqual((doc["problems"][0]["rule"], doc["problems"][0]["field"]), ("AN-27", "report.json"))
 
     def test_verify_exit_codes_follow_verify(self) -> None:
         root = self.confirmed()

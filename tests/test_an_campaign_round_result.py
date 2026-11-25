@@ -26,7 +26,7 @@ from pathlib import Path
 from _keeper import skip_unless_linux
 
 from test_an_campaign_enrol import ROUND_MARGIN, Rounds, approve, files_of
-from test_an_campaign_ops import CID, CID2, data
+from test_an_campaign_ops import CID, CID2, data, sentence_for
 from test_an_keeper_attempts import BASE, arm, model
 from test_an_keeper_intake import intake_args, project_id as keeper_project_id
 from test_an_keeper_trust import KeeperProject
@@ -285,10 +285,8 @@ class RoundProjectTest(KeeperProject, unittest.TestCase):
                 "start_files": [{"name": os.path.basename(f["path"]), "sha256": f["sha256"]}
                                 for f in self.start_files],
                 "accept_inconclusive": True, "no_regression_guard": True}
-        n = c.call("campaign_open", CID, args)["power"]["n_sealed"]
-        c.call("campaign_confirm", CID, {"sentence": (
-            f"I confirm target {sha256_bytes(TOY)} with S and C of {n:,} items each, round margin "
-            f"{ROUND_MARGIN:g} and closing margin 0; accept_inconclusive; no-regression-guard.")})
+        c.call("campaign_open", CID, args)
+        c.call("campaign_confirm", CID, {"sentence": sentence_for(c.call("campaign_confirmation_plan", CID, {}))})
 
     def run_all(self, proj, *, confirm: bool = True) -> None:
         for ref in STAGES:
@@ -311,10 +309,8 @@ class RoundProjectTest(KeeperProject, unittest.TestCase):
                 "start_files": [{"name": os.path.basename(f["path"]), "sha256": f["sha256"]}
                                 for f in self.start_files],
                 "accept_inconclusive": True, "no_regression_guard": True}
-        n = c.call("campaign_open", CID2, args)["power"]["n_sealed"]
-        c.call("campaign_confirm", CID2, {"sentence": (
-            f"I confirm target {sha256_bytes(raw)} with S and C of {n:,} items each, round margin "
-            f"{ROUND_MARGIN:g} and closing margin 0; accept_inconclusive; no-regression-guard.")})
+        c.call("campaign_open", CID2, args)
+        c.call("campaign_confirm", CID2, {"sentence": sentence_for(c.call("campaign_confirmation_plan", CID2, {}))})
         pid = keeper_project_id("foreign-round-1")
         c.call("open_project", pid, {})
         approve(self.kp.client, CID2, 1)

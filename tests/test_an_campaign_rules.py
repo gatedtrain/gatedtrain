@@ -27,7 +27,7 @@ class CampaignRulesTest(unittest.TestCase):
 
     def test_refuse_when_max_rounds_reached(self):
         problems = admit(rounds_submitted=3)
-        self.assertEqual([p.rule for p in problems], ["AN-26"])
+        self.assertEqual([p.rule for p in problems], ["AN-27"])
         self.assertEqual(problems[0].field, "max_rounds")
 
     def test_refuse_after_two_consecutive_fails(self):
@@ -59,7 +59,7 @@ class CampaignRulesTest(unittest.TestCase):
             for secret in ("0.0051", "0.0104", "0.5"):
                 self.assertNotIn(secret, text)
             self.assertTrue(p.fix)
-            self.assertEqual(p.rule, "AN-26")
+            self.assertEqual(p.rule, "AN-27")
 
 
 if __name__ == "__main__":

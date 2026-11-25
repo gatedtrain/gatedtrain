@@ -45,7 +45,9 @@ SOCKET_TIMEOUT_S = 60.0
 LONG_OPS = frozenset({"intake", "evaluate", "gate", "report", "campaign_open", "campaign_add_regression",
                       "campaign_check_regression", "campaign_close"})
 LONG_OP_TIMEOUT_S = 3900.0      # >= a batch evaluation: GPU wait 900 s + 2 x 1200 s time limits + 600 s (AN-25)
-MAX_REGRESSION_SETS = 3         # regression sets per campaign (design section 5.6; the keeper state uses this cap)
+# Trust constant (not configurable): regression sets per campaign (design section 5.6; the keeper state uses this cap).
+# Each set takes up to max_rounds + 1 tests and the close runs them in sequence, so it also bounds a client's wait.
+MAX_REGRESSION_SETS = 3
 # ops that run several sealed tests in sequence: the closing test on C and one test per regression set (`report` of an
 # enrolled round runs the round's regression check, K12b)
 SEQUENTIAL_TEST_OPS = frozenset({"campaign_check_regression", "campaign_close", "report"})

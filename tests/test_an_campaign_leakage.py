@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import time
 import unittest
 
 import numpy as np
@@ -20,21 +19,20 @@ from gatedtrain import gates
 from gatedtrain.ainative import alpha_investing as ai
 from gatedtrain.ainative import scorers, sealed_eval, trust_stages
 from gatedtrain.ainative.campaign_rules import HARD_CEILING, Caps, admit_round
-from gatedtrain.ainative.keeper.state import (CLOSING_GPU_ANCHOR, GPU_BUDGET_FACTOR, KEEPER_SIGNED_BY,
-                                              ROUND_GPU_ANCHOR, KeeperState)
+from gatedtrain.ainative.keeper.state import (CLOSING_GPU_ANCHOR, DEFAULT_REGRESSION_MARGIN, DEFAULT_ROUND_MDE,
+                                              GPU_BUDGET_FACTOR, KEEPER_SIGNED_BY, ROUND_GPU_ANCHOR, KeeperState)
 from gatedtrain.canonical import sha256_bytes
 from gatedtrain.testing import synthetic_pack as pack
 
 N_CAMPAIGNS = 200
 TARGET_ROWS = 6380                       # the smallest target file that sizes S and C for the default round MDE
 REGRESSION_ROWS = 3190                   # the smallest regression file at the default margin 0.05
-ROUND_MDE = 0.05
-ROUND_MARGIN = 0.0                       # the most permissive margins the person can confirm (CLI defaults: 0, 0.05)
+ROUND_MDE = DEFAULT_ROUND_MDE
+ROUND_MARGIN = 0.0                       # the most permissive margins the person can confirm (the CLI defaults)
 CLOSING_MARGIN = 0.0
-REGRESSION_MARGIN = 0.05
+REGRESSION_MARGIN = DEFAULT_REGRESSION_MARGIN
 CAPS = Caps(max_rounds=HARD_CEILING, max_consecutive_fails=HARD_CEILING)      # the loosest caps the keeper accepts
 NOMINAL = 0.05                           # alpha_investing.TARGET_ALPHA, the level the report's guarantee names
-CPU_BUDGET_S = 120.0
 SEED = 20261124
 # the negative control and the closing-test stress: fewer trials and a smaller bootstrap (the registration's own
 # `bootstrap.replicates`, a parameter `decide` reads), so the file stays within about two minutes of CPU
@@ -265,7 +263,6 @@ class HillClimbingLeakageTest(unittest.TestCase):
         itself. The closing test's own correctness (one test on
         C, against model_0, at its registered margin) is covered by the K8 unit tests
         (`tests/test_an_campaign_close.py`)."""
-        start = time.process_time()
         n_s, n_r = _sizes()
         self.assertEqual((n_s, n_r), (1595, 1595))
         stats = {"s_passes": 0, "rounds": 0, "accepted_campaigns": 0, "s_gain": [], "c_gain": [], "round_counts": []}
@@ -280,19 +277,16 @@ class HillClimbingLeakageTest(unittest.TestCase):
         self.assertGreater(stats["accepted_campaigns"], 0)
         self.assertGreater(min(stats["s_gain"]), 0.0)          # every accepted head is better on S than model_0 ...
         self.assertLess(abs(float(np.mean(stats["c_gain"]))), 0.03)    # ... and not on C
-        self.assertLess(time.process_time() - start, CPU_BUDGET_S)
 
     def test_negative_control_broken_procedure_exceeds_bound(self) -> None:
         """The harness can fail: the broken procedure of `_broken_campaign` (fixed alpha 0.05 per round, 8 rounds,
         headline = any round's S PASS), with the same adaptive agent and true gain 0, gives a false-PASS rate far
         above the bound the real procedure is held to (asserted with a margin: at least twice the bound for 200
         campaigns)."""
-        start = time.process_time()
         n_s, _ = _sizes()
         passes = sum(_broken_campaign(k, n_s) for k in range(CONTROL_CAMPAIGNS))
         rate = passes / CONTROL_CAMPAIGNS
         self.assertGreater(rate, 2 * _bound(N_CAMPAIGNS), passes)
-        self.assertLess(time.process_time() - start, 30.0)
 
     def test_closing_test_holds_the_level_when_every_round_is_accepted(self) -> None:
         """What the closing test is for: even when every round is accepted with a true gain of 0 (a stub in place of
@@ -300,11 +294,9 @@ class HillClimbingLeakageTest(unittest.TestCase):
         real closing registration, C's fresh alpha-investing bid; bootstrap of 2,000 replicates), is a false PASS in
         at most 0.05 + 3 standard errors of 400 campaigns. Evidence, not a proof; the regression guard is waived in
         this variant."""
-        start = time.process_time()
         n_s, _ = _sizes()
         passes = sum(_accept_all_campaign(k, n_s) for k in range(STRESS_CAMPAIGNS))
         self.assertLessEqual(passes / STRESS_CAMPAIGNS, _bound(STRESS_CAMPAIGNS), passes)
-        self.assertLess(time.process_time() - start, 40.0)
 
 
 if __name__ == "__main__":

@@ -34,9 +34,12 @@ band (`fingerprint`), or none (the directory's own key copy: consistency only). 
     (`alpha_investing.replay`); the report's numbers are the settles'. S attempts belong to projects; C and R
     attempts to this campaign, purpose `round` or `closing`, bound to a round by their signed `round` field (the
     report's per-round regression rows are not used). Each round that passed S and was checked has exactly one
-    `round` test per R set with the start files as baseline and the round's S candidate as candidate; accepted is
-    S passed and every one of them passed; a round not passed, or closed with its check abandoned
-    (`regression_not_checked`), has none. The headline follows from the closing tests.
+    `round` test per R set with the start files as baseline and the round's S candidate as candidate, or none for a
+    set whose ledger, replayed up to that round, could not fund a test (the keeper then tests nothing and the set
+    counts as not held); accepted is S passed and every one of them passed; a round not passed, or closed with its
+    check abandoned (`regression_not_checked`), has none. The headline follows from the closing tests; a report
+    whose `closing_test` says the person closed without it (after an accepted round) has no closing rows and the
+    headline `closing_test_not_run`.
 (f) Counts and the close: every round was opened within `max_rounds` (at most `HARD_CEILING`) and before
     `max_consecutive_fails` rounds in a row were not accepted; R takes at most `max_rounds` round tests and one
     closing test per set; C takes one test, purpose closing, only when a round was accepted, its baseline the start
@@ -44,7 +47,7 @@ band (`fingerprint`), or none (the directory's own key copy: consistency only). 
     signed after the report. GPU hours are reported with their source: the keeper's own (signed gate records) and the
     driver-reported ones (cooperative, not checked).
 
-Failure is refused (AN-14; AN-15 for a ledger that does not replay; AN-26 for a campaign that is not closed yet).
+Failure is refused (AN-14; AN-15 for a ledger that does not replay; AN-27 for a campaign that is not closed yet).
 Returning without a refusal does not mean verified: a caller decides with `campaign_exit_ok(out)` (no anchor, a
 keeper that is no anchor, a report guarantee warning or a round project not found all leave it false) and shows
 `campaign_warnings(out)`, as the CLI does.
@@ -69,7 +72,7 @@ from .campaign_client import PUBLIC_KEY, RECORDS, REPORT, CampaignTrust, read_pr
 from .campaign_rules import HARD_CEILING
 from .keeper import protocol
 from .keeper.protocol import KeeperClient
-from .keeper.state import DRIVER_REPORTED, ROUND_REASONS, SCHEMA_CAMPAIGN_REPORT
+from .keeper.state import CLOSING_SKIP_REASONS, DRIVER_REPORTED, ROUND_REASONS, SCHEMA_CAMPAIGN_REPORT
 from .keeper.texts import REGRESSION_WAIVED
 from .keeper_trust import KEEPER_BINDING, _hello_key, load_binding
 from .project import Project, _refuse_links
@@ -195,7 +198,7 @@ def _report(root: Path, public: Any, by_sha: dict[str, dict], cid: str, fp: str)
     try:
         raw = (root / REPORT).read_bytes()
     except FileNotFoundError:
-        raise Refused([Problem("AN-26", REPORT, "the campaign is not closed, so it has no report to verify",
+        raise Refused([Problem("AN-27", REPORT, "the campaign is not closed, so it has no report to verify",
                                "close it with `gatedtrain campaign close`, then verify")]) from None
     except OSError as exc:
         raise _bad(REPORT, f"the report cannot be read ({type(exc).__name__})") from None
@@ -380,7 +383,7 @@ def _round_result_file(path: Path) -> dict | None:
 def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None) -> dict:
     """`{anchor, fingerprint, same_user, root_docker, campaign_id, checked, headline, regression_guard, rounds,
     projects_verified, projects_not_found, report_guarantees, gpu}` for a closed campaign whose records pass every
-    check of the module docstring; refused otherwise (AN-14, AN-15; AN-26 before the close)."""
+    check of the module docstring; refused otherwise (AN-14, AN-15; AN-27 before the close)."""
     root = Path(root).absolute()
     trust = CampaignTrust(root)                    # the binding and the key copy agree, or AN-14
     cid = trust.campaign_id
@@ -496,6 +499,16 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
                 if tests:
                     raise _bad(where, f"round {n} was not checked against the set but the set holds a test for it")
                 continue
+            if not tests:
+                # the keeper tests no set whose ledger cannot bid (the round counts as not held, nothing spent): only
+                # when the set's own ledger, replayed up to this round's check, could not fund a test
+                before = ai.replay([a["settle"] for a in r_atts[x["name"]]
+                                    if a["purpose"] == "round" and a["round"] < n])
+                if ai.can_bid(before):
+                    raise _bad(where, f"round {n} passed its round test, but the set holds no test for it although "
+                               "its ledger could fund one")
+                held = False
+                continue
             if len(tests) != 1:
                 raise _bad(where, f"round {n} passed its round test, but the set holds {len(tests)} tests for "
                            "it (exactly one expected)")
@@ -538,7 +551,24 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
     closing = _dict(rep.get("closing"))
     c_row = closing.get("c")
     final = rep.get("final")
-    if not any_accepted:
+    skipped = rep.get("closing_test")
+    if skipped is not None and (not isinstance(skipped, dict) or set(skipped) != {"run", "skipped_by", "reason"} or
+                                skipped["run"] is not False or skipped["skipped_by"] != "person" or
+                                skipped["reason"] not in CLOSING_SKIP_REASONS or not any_accepted):
+        raise _bad(f"{REPORT}.closing_test", "the report's closing_test is not a close without its closing test "
+                   "after an accepted round")
+    if skipped is not None:
+        # the person closed without the closing test: no closing row; a closing test a stopped close made stays in
+        # the ledgers and is checked below like any other
+        if c_row is not None or _list(closing.get("regression")) or _dict(final).get("files") != head:
+            raise _bad(f"{REPORT}.closing", "a close without its closing test states closing rows or another final "
+                       "model than the chain head")
+        for c in c_atts:
+            if c["baseline_files"] != start or c["candidate_files"] != head:
+                raise _bad("ledgers.c", "the closing test does not compare the chain head with the start files")
+            _check_registration(regs, c, "ledgers.c", clause_type="superiority", margin=claim.get("closing_margin"),
+                                scorer=claim.get("scorer"), direction=claim.get("direction"))
+    elif not any_accepted:
         if c_atts or final is not None or c_row is not None or _list(closing.get("regression")) or \
                 any(a["purpose"] == "closing" for atts in r_atts.values() for a in atts):
             raise _bad("ledgers.c", "no round was accepted, yet a closing test ran")
@@ -560,11 +590,19 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
             if str(a["claim"].get("utc")) > str(c["claim"].get("utc")):
                 raise _bad("ledgers.s", f"attempt {a['j']} on the round set came after the closing test")
     r_rows = _list(closing.get("regression"))
-    if any_accepted and not waived and [_dict(x).get("name") for x in r_rows] != [x["name"] for x in sets]:
+    if any_accepted and skipped is None and not waived and \
+            [_dict(x).get("name") for x in r_rows] != [x["name"] for x in sets]:
         raise _bad(f"{REPORT}.closing.regression", "the report's closing rows are not the regression sets")
     not_tested = False
     all_held = True
-    for x, row in zip(sets, r_rows if any_accepted else []):
+    for x in sets if skipped is not None else []:       # closing tests a stopped close made: checked, not shown
+        for t in [a for a in r_atts[x["name"]] if a["purpose"] == "closing"]:
+            if t["baseline_files"] != start or t["candidate_files"] != head:
+                raise _bad(f"ledgers.regression.{x['name']}", "the set's closing test does not compare the final "
+                           "model with the start files")
+            _check_registration(regs, t, f"ledgers.regression.{x['name']}", clause_type="non_inferiority",
+                                margin=x.get("margin"), scorer=x.get("scorer"), direction=x.get("direction"))
+    for x, row in zip(sets, r_rows if any_accepted and skipped is None else []):
         tests = [a for a in r_atts[x["name"]] if a["purpose"] == "closing"]
         where = f"ledgers.regression.{x['name']}"
         if not tests:
@@ -585,7 +623,8 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
     used_regs = {a["claim"]["registration_hash"] for atts in [c_atts, *r_atts.values()] for a in atts}
     if used_regs != set(regs):
         raise _bad(f"{REPORT}.registrations", "the report's registrations are not those of the campaign's tests")
-    headline = "no_gain_found" if not any_accepted else "closing_test_not_passed" if not \
+    headline = "no_gain_found" if not any_accepted else "closing_test_not_run" if skipped is not None else \
+        "closing_test_not_passed" if not \
         c_atts[0]["settle"]["passed"] else "regression_guard_not_completed" if not_tested else \
         "regression_not_held" if not all_held else "PASS"
     if rep.get("headline") != headline:

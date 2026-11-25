@@ -73,7 +73,7 @@ class ApprovalTest(Campaign, unittest.TestCase):
         pid = project_id("round-1")
         self.st.open_project(pid)
         p = self.refused(self.st.campaign_round_open, CID, pid)
-        self.assertEqual((p.rule, p.field), ("AN-26", "approval"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "approval"))
         self.assertEqual(self.st.campaigns.rounds(CID), [])
         plan = self.st.campaign_round_plan(CID)
         self.assertEqual((plan["campaign_id"], plan["round"]), (CID, 1))
@@ -108,21 +108,21 @@ class ApprovalTest(Campaign, unittest.TestCase):
         self.open()
         # only the next round can be approved
         p = self.refused(self.approve, 2)
-        self.assertEqual((p.rule, p.field), ("AN-26", "round"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "round"))
         first = self.approve(1)
         self.assertEqual(self.approve(1), first)                                 # the same approval again (a retry)
         p = self.refused(self.approve, 1, "I approve round 1 of campaign " + CID + " again, whatever it costs.")
-        self.assertEqual((p.rule, p.field), ("AN-26", "approval"))               # a second, other approval
+        self.assertEqual((p.rule, p.field), ("AN-27", "approval"))               # a second, other approval
         pid1 = self.open_round(1, approve=False)
         self.assertEqual(self.st.campaign_round_open(CID, pid1)["round"], 1)     # re-sent after a stop: the same
         # consumed: round 1's approval cannot be given again, nor serve round 2
         p = self.refused(self.approve, 1, approval_sentence({**self.st.campaign_round_plan(CID), "round": 1}))
-        self.assertEqual((p.rule, p.field), ("AN-26", "round"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "round"))
         self.st.campaign_round_abandon(CID, 1)
         pid2 = project_id("round-2")
         self.st.open_project(pid2)
         p = self.refused(self.st.campaign_round_open, CID, pid2)
-        self.assertEqual((p.rule, p.field), ("AN-26", "approval"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "approval"))
         p = self.refused(self.approve, 1, approval_sentence({**self.st.campaign_round_plan(CID), "round": 1}))
         self.assertEqual(p.field, "round")
         second = self.approve(2)
@@ -132,7 +132,7 @@ class ApprovalTest(Campaign, unittest.TestCase):
         self.assertEqual(self.st.campaign_round_open(CID, pid2), out)
         # a round that is not finished: the next round cannot be approved yet
         p = self.refused(self.approve, 3)
-        self.assertEqual((p.rule, p.field), ("AN-26", "round"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "round"))
         approvals = [signing.verify(e, self.st.key.public_key(), kind="round_open")
                      for e in self.st.campaigns.records(CID) if e["kind"] == "round_open"]
         self.assertEqual([(r["step"], r["round"]) for r in approvals],
@@ -169,7 +169,7 @@ class ApprovalTest(Campaign, unittest.TestCase):
                         caps={"max_rounds": 3, "max_consecutive_fails": 2}, gpu_hours=1.0, start_files=start,
                         accept_inconclusive=True, no_regression_guard=True, **bad)
                 (p,) = cm.exception.problems
-                self.assertEqual(p.rule, "AN-26")
+                self.assertEqual(p.rule, "AN-27")
                 self.assertIn(p.field, ("round_gpu_hours", "closing_gpu_hours", "gpu_hours"))
         self.assertEqual(self.st.campaigns.ids(), [])
 
@@ -194,13 +194,13 @@ class ApprovalTest(Campaign, unittest.TestCase):
         self.assertEqual((plan["round"], plan["gpu_hours_left"]), (2, 0.6))
         # 0.6 hours left < one round (0.4) + the closing test (0.3): round 2 is neither approved nor opened
         p = self.refused(self.approve, 2)
-        self.assertEqual((p.rule, p.field), ("AN-26", "gpu_hours"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "gpu_hours"))
         self.no_numbers(p)
         self.st.campaigns.append_record(CID, approval(self.st.key, CID, 2))       # an approval from before
         pid = project_id("round-2")
         self.st.open_project(pid)
         p = self.refused(self.st.campaign_round_open, CID, pid)
-        self.assertEqual((p.rule, p.field), ("AN-26", "gpu_hours"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "gpu_hours"))
         # the report lists the driver's numbers under their own label; after the close nothing more is taken
         env = self.st.campaign_close(CID)["report"]
         rep = signing.verify(env, self.st.key.public_key(), kind="campaign_report")
@@ -233,7 +233,7 @@ class ApprovalTest(Campaign, unittest.TestCase):
                          (0.4, 0.0, 0.6))
         self.assertEqual(self.st.campaign_status(CID)["gpu_hours_used"], 0.4)
         p = self.refused(self.approve, 2)
-        self.assertEqual((p.rule, p.field), ("AN-26", "gpu_hours"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "gpu_hours"))
 
     # ---- caps --------------------------------------------------------------------------------------------------
 
@@ -243,7 +243,7 @@ class ApprovalTest(Campaign, unittest.TestCase):
             _, passed = self.submit(n, self.model0, self.candidate(s_tokens=()))
             self.assertFalse(passed)
         p = self.refused(self.approve, 3)
-        self.assertEqual((p.rule, p.field), ("AN-26", "max_consecutive_fails"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "max_consecutive_fails"))
         self.assertIn("did not pass", p.message)
         self.assertIn("close the campaign", p.fix)
         self.no_numbers(p)
@@ -251,7 +251,7 @@ class ApprovalTest(Campaign, unittest.TestCase):
         pid = project_id("round-3")
         self.st.open_project(pid)
         p = self.refused(self.st.campaign_round_open, CID, pid)
-        self.assertEqual((p.rule, p.field), ("AN-26", "max_consecutive_fails"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "max_consecutive_fails"))
         self.no_numbers(p)
         self.assertEqual(len(self.st.campaigns.rounds(CID)), 2)
 
@@ -270,7 +270,7 @@ class ApprovalTest(Campaign, unittest.TestCase):
                          [(1, "abandoned"), (2, "settled"), (3, "settled")])
         self.assertEqual(status["gpu_hours_used"], 0.1)
         p = self.refused(self.approve, 4)
-        self.assertEqual((p.rule, p.field), ("AN-26", "max_rounds"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "max_rounds"))
         self.no_numbers(p)
 
 

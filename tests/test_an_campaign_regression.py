@@ -227,16 +227,16 @@ class RegressionTest(Campaign, unittest.TestCase):
         pid, passed = self.submit(1, self.model0, cand)
         self.assertIs(passed, False)
         p = self.refused(self.check, 1, cand)
-        self.assertEqual((p.rule, p.field), ("AN-26", "round"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "round"))
         for word in ("FAIL", "INCONCLUSIVE", "inconclusive", "failed"):
             self.assertNotIn(word, f"{p.message} {p.fix}")
         for prefix in PREFIXES:
             self.assertEqual(self.r_attempts(prefix), [])                  # no R ledger entry
         self.assertEqual(self.status()["rounds"], [{"n": 1, "state": "settled", "accepted": False}])
-        self.assertEqual(self.status()["wealth"]["r"], INITIAL_WEALTH)
+        self.assertIs(self.status()["wealth"]["r_can_fund"], True)
         # a round that is still planned or submitted is refused too, before anything is spent
         p = self.refused(self.st.campaign_check_regression, CID, 2, arm(self.model0), arm(cand))
-        self.assertEqual((p.rule, p.field), ("AN-26", "round"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "round"))
 
     def test_r_inconclusive_counts_as_not_held(self) -> None:
         self.campaign(prefixes=("q",))
@@ -248,8 +248,8 @@ class RegressionTest(Campaign, unittest.TestCase):
         settle = att["settle"]["record"]
         self.assertIs(settle["passed"], False)
         self.assertGreater(settle["cost"], 0.0)                            # costs R wealth
-        self.assertEqual(self.status()["wealth"]["r"], settle["wealth_after"])
         self.assertLess(settle["wealth_after"], INITIAL_WEALTH)
+        self.assertEqual(set(self.status()["wealth"]), {"s", "c", "r_can_fund"})    # one bit, no R wealth shown
         self.assertEqual(self.status()["rounds"][0]["accepted"], False)
 
     def test_registration_with_nonferiority_refused_outside_campaign(self) -> None:
@@ -347,7 +347,7 @@ class RegressionTest(Campaign, unittest.TestCase):
                          ("closing", None, {"kind": "campaign", "id": CID}))
         self.assertEqual(len(self.r_attempts("q")), 2)
         p = self.refused(closing)
-        self.assertEqual((p.rule, p.field), ("AN-26", "regression"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "regression"))
         self.assertEqual(len(self.r_attempts("q")), 2)                     # nothing spent
         self.assertNotIn(NAMES["q"], f"{p.message} {p.fix}")
 
@@ -440,12 +440,10 @@ class RegressionSocketTest(Rounds, unittest.TestCase):
         added = self.call("campaign_add_regression", CID, {
             "name": "math", "data_b64": base64.b64encode(raw).decode("ascii"), "data_sha256": sha256_bytes(raw),
             "margin": R_MARGIN})
-        doc = {"data_sha256": sha256_bytes(TOY), "n_sealed_each": opened["power"]["n_sealed"],
-               "claim": args["claim"], "accept_inconclusive": True,
-               "regression": [{"name": "math", "data_sha256": sha256_bytes(raw),
-                               "n_sealed": added["power"]["n_sealed"], "scorer": "exact_match",
-                               "margin": R_MARGIN}]}
-        self.call("campaign_confirm", CID, {"sentence": sentence_for(doc)})
+        plan = self.call("campaign_confirmation_plan", CID, {})
+        self.assertEqual([(x["name"], x["n_sealed"]) for x in plan["regression"]],
+                         [("math", added["power"]["n_sealed"])])
+        self.call("campaign_confirm", CID, {"sentence": sentence_for(plan)})
         pid = self.round(1, "r1", model0)
         cand = {**self.cand({**pack.fit(self.train[pid], 0.0), **r_table("q", HOLD)}, "clean")}
         self.assertIs(self.gate(pid, self.evaluate(pid, cand, baseline=model0))["passed"], True)
@@ -537,7 +535,7 @@ class ReportRunsTheCheckTest(Campaign, unittest.TestCase):
         pid, _ = self.submit(1, self.model0, cand)
         (self.kept_dir() / "model_0.json").unlink()                         # e.g. state from before the store
         p = self.refused(self.round_result, pid)
-        self.assertEqual((p.rule, p.field), ("AN-26", "regression"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "regression"))
         self.assertIn("model_0", p.message)
         self.assertIn("campaign_check_regression", p.fix)
         self.assertEqual(self.r_attempts("q"), [])

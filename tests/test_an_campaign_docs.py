@@ -29,7 +29,7 @@ STEPS = ("campaign create", "campaign add-regression", "campaign confirm", "camp
          "campaign round-open", "campaign close", "campaign report", "campaign verify")
 LIMITS = ("0.08", "0.0815", "600", "zero-width", "INCONCLUSIVE", "cooperative", "offline", "open attempt",
           "driver-reported", "1.5", "decoding")
-HOST_PATH = re.compile(r"(/home/|/Users/|/mnt/|ptc-oss-verify|ningx|nix@)")
+HOST_PATH = re.compile(r"(/home/|/Users/|/mnt/)")                    # generic host-path prefixes, no names
 
 
 class CampaignDocsTest(unittest.TestCase):

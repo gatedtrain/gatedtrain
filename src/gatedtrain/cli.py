@@ -828,7 +828,7 @@ def _campaign_file(path: str, field: str) -> bytes:
     try:
         return Path(path).read_bytes()
     except OSError as exc:
-        raise Refused([Problem("AN-26", field, f"cannot read the file ({type(exc).__name__})",
+        raise Refused([Problem("AN-27", field, f"cannot read the file ({type(exc).__name__})",
                                "pass the path of a readable file")]) from None
 
 
@@ -838,7 +838,7 @@ def _campaign_json(text: str, field: str) -> dict:
     except ValueError:
         doc = None
     if not isinstance(doc, dict):
-        raise Refused([Problem("AN-26", field, "the value is not a JSON object", "pass a JSON object, e.g. {}")])
+        raise Refused([Problem("AN-27", field, "the value is not a JSON object", "pass a JSON object, e.g. {}")])
     return doc
 
 
@@ -850,12 +850,31 @@ def _campaign_start_files(model_dir: str) -> list[dict]:
     try:
         files = sorted(p for p in path.iterdir() if p.is_file() and not p.is_symlink())
     except OSError as exc:
-        raise Refused([Problem("AN-26", "--start-model", f"cannot read the model directory ({type(exc).__name__})",
+        raise Refused([Problem("AN-27", "--start-model", f"cannot read the model directory ({type(exc).__name__})",
                                "pass the start model's directory")]) from None
     if not files:
-        raise Refused([Problem("AN-26", "--start-model", "the directory holds no model file",
+        raise Refused([Problem("AN-27", "--start-model", "the directory holds no model file",
                                "pass the directory of the start model (its files are hashed)")])
     return [{"name": p.name, "sha256": file_sha256(p)} for p in files]
+
+
+def _campaign_os_problem(exc: OSError) -> Problem:
+    """A file system error of a campaign command as a plain refusal (its class and the system's message, no
+    traceback)."""
+    return Problem("AN-27", "file", f"a file operation failed ({type(exc).__name__}: {exc.strerror or exc})",
+                   "check the paths given and their permissions, then run the command again")
+
+
+def _unbind(made: list[Path]) -> None:
+    """Remove the binding files (and the empty directory) a refused `campaign create` made; best effort."""
+    for path in reversed(made):
+        try:
+            if path.is_dir() and not path.is_symlink():
+                path.rmdir()
+            else:
+                path.unlink()
+        except OSError:
+            pass
 
 
 def _campaign_yes(args, sentence: str, shown: str, what: str) -> None:
@@ -876,13 +895,18 @@ def _campaign_yes(args, sentence: str, shown: str, what: str) -> None:
                                "read the sentence and answer yes to confirm it")])
 
 
-def _campaign_summary(trust, plan: dict) -> dict:
-    setup = trust.setup() or {}
-    return {"campaign_id": trust.campaign_id, "regression": setup.get("regression", []),
-            "gpu_hours": setup.get("gpu_hours"), "round_gpu_hours": plan["round_gpu_hours"],
-            "closing_gpu_hours": plan["closing_gpu_hours"], "n_sealed_each": setup.get("n_sealed_each"),
-            "accept_inconclusive": setup.get("accept_inconclusive"),
-            "no_regression_guard": setup.get("no_regression_guard")}
+def _campaign_summary(trust, values: dict) -> dict:
+    """What `create` and `add-regression` show, from the keeper's `campaign_confirmation_plan` (`values`)."""
+    from .ainative.keeper.state import _shown_hours
+
+    regs = values["regression"] if isinstance(values["regression"], list) else []
+    return {"campaign_id": trust.campaign_id,
+            "regression": [{k: r[k] for k in ("name", "data_sha256", "n_sealed", "margin", "scorer")} for r in regs],
+            "gpu_hours": values["gpu_hours"], "round_gpu_hours": _shown_hours(values["round_gpu_hours"]),
+            "closing_gpu_hours": _shown_hours(values["closing_gpu_hours"]),
+            "n_sealed_each": values["target"]["n_sealed_each"],
+            "accept_inconclusive": values["accept_inconclusive"],
+            "no_regression_guard": values["no_regression_guard"]}
 
 
 def _campaign_human(root, summary: dict, sentence: str, extra: str = "") -> str:
@@ -911,10 +935,10 @@ def cmd_campaign_create(args) -> int:
         reg_raw = None
         if args.regression_data is not None:
             if args.no_regression_guard:
-                raise Refused([Problem("AN-26", "--no-regression-guard", "a regression set and the waiver of the "
+                raise Refused([Problem("AN-27", "--no-regression-guard", "a regression set and the waiver of the "
                                        "regression guard exclude each other", "pass one of them")])
             if args.regression_name is None:
-                raise Refused([Problem("AN-26", "--regression-name", "a regression set needs a name",
+                raise Refused([Problem("AN-27", "--regression-name", "a regression set needs a name",
                                        "pass --regression-name NAME")])
             reg_raw = _campaign_file(args.regression_data, "--regression-data")
         spec = scorers.resolve(args.scorer)
@@ -926,22 +950,34 @@ def cmd_campaign_create(args) -> int:
             (args.max_rounds * keeper_state.ROUND_GPU_ANCHOR + keeper_state.CLOSING_GPU_ANCHOR)
             * keeper_state.GPU_BUDGET_FACTOR, 4)
         start = _campaign_start_files(args.start_model)
-        trust = CampaignTrust.bind(Path(args.root), Path(args.keeper))
-        trust.open(raw, claim=claim, caps=caps, gpu_hours=gpu_hours, start_files=start, round_mde=args.round_mde,
-                   accept_inconclusive=args.accept_inconclusive, no_regression_guard=args.no_regression_guard,
-                   round_gpu_hours=args.round_gpu_hours, closing_gpu_hours=args.closing_gpu_hours)
+        root = Path(args.root)
+        made = [p for p in (root, root / "campaign.json", root / "keeper.pub") if not p.exists()]
+        trust = CampaignTrust.bind(root, Path(args.keeper))
+        try:
+            trust.open(raw, claim=claim, caps=caps, gpu_hours=gpu_hours, start_files=start,
+                       round_mde=args.round_mde, accept_inconclusive=args.accept_inconclusive,
+                       no_regression_guard=args.no_regression_guard, round_gpu_hours=args.round_gpu_hours,
+                       closing_gpu_hours=args.closing_gpu_hours)
+        except Refused as exc:
+            # the keeper refused before it stored anything (any refusal but a transport or state one, AN-12): undo
+            # the binding this call made, so the directory is not left bound to a campaign that does not exist
+            if not any(p.rule == "AN-12" for p in exc.problems):
+                _unbind(made)
+            raise
         if reg_raw is not None:
             trust.add_regression(reg_raw, name=args.regression_name, margin=args.regression_margin,
                                  scorer=args.regression_scorer,
                                  scorer_params=(_campaign_json(args.regression_scorer_params,
                                                                "--regression-scorer-params")
                                                 if args.regression_scorer_params else None))
-        plan = trust.round_plan()
-        sentence = confirmation_sentence(trust.setup(), plan)
+        values = trust.confirmation_plan()
+        sentence = confirmation_sentence(values)
         status = trust.status()
     except Refused as exc:
         return _krefuse(args, exc.problems)
-    summary = _campaign_summary(trust, plan)
+    except OSError as exc:
+        return _krefuse(args, [_campaign_os_problem(exc)])
+    summary = _campaign_summary(trust, values)
     data = {**summary, "root": str(trust.root), "state": status["state"], "sentence": sentence,
             "keeper": {"socket": trust.socket, "fingerprint": trust.fingerprint}}
     extra = "" if args.no_regression_guard or reg_raw is not None else \
@@ -955,38 +991,43 @@ def cmd_campaign_add_regression(args) -> int:
     try:
         for flag, value in (("--regression-data", args.regression_data), ("--regression-name", args.regression_name)):
             if value is None:
-                raise Refused([Problem("AN-26", flag, "a regression set needs its data and its name",
+                raise Refused([Problem("AN-27", flag, "a regression set needs its data and its name",
                                        "pass --regression-data FILE --regression-name NAME")])
         trust = CampaignTrust(Path(args.root))
         trust.add_regression(_campaign_file(args.regression_data, "--regression-data"), name=args.regression_name,
                              margin=args.regression_margin, scorer=args.regression_scorer,
                              scorer_params=(_campaign_json(args.regression_scorer_params, "--regression-scorer-params")
                                             if args.regression_scorer_params else None))
-        plan = trust.round_plan()
-        sentence = confirmation_sentence(trust.setup(), plan)
+        values = trust.confirmation_plan()
+        sentence = confirmation_sentence(values)
     except Refused as exc:
         return _krefuse(args, exc.problems)
-    summary = _campaign_summary(trust, plan)
+    except OSError as exc:
+        return _krefuse(args, [_campaign_os_problem(exc)])
+    summary = _campaign_summary(trust, values)
     return _kfinish(args, {**summary, "sentence": sentence}, _campaign_human(args.root, summary, sentence))
 
 
 def cmd_campaign_confirm(args) -> int:
-    """The person confirms the campaign: the sentence (built from what `create` showed) names the data, sizes, margins,
-    regression sets, caps and GPU budget; `yes` on stdin or `--yes` records it in the keeper."""
+    """The person confirms the campaign: the sentence, built from the values the keeper will sign
+    (`campaign_confirmation_plan`, never from a file in the campaign directory), names the data, sizes, the claim,
+    margins, regression sets, caps, GPU budget and start files; `yes` on stdin or `--yes` records it in the keeper."""
     from .ainative import signing
     from .ainative.campaign_client import CampaignTrust, confirmation_sentence
 
     try:
         trust = CampaignTrust(Path(args.root))
-        setup = trust.setup()
-        if setup is None:
-            raise Refused([Problem("AN-26", "setup", "the campaign directory holds no setup record",
-                                   "create the campaign with `gatedtrain campaign create`")])
-        sentence = confirmation_sentence(setup, trust.round_plan())
+        sentence = confirmation_sentence(trust.confirmation_plan())
         _campaign_yes(args, sentence, sentence, "this campaign confirmation")
         env = trust.confirm(sentence)
+        if env["record"].get("sentence") != sentence:
+            raise Refused([Problem("AN-14", "campaign_confirmation", "the keeper's signed confirmation holds another "
+                                   "sentence than the one shown (the campaign was confirmed before)",
+                                   "a confirmed campaign is fixed; open a new campaign to change it")])
     except Refused as exc:
         return _krefuse(args, exc.problems)
+    except OSError as exc:
+        return _krefuse(args, [_campaign_os_problem(exc)])
     sha = signing.envelope_sha256(env)
     return _kfinish(args, {"sentence": sentence, "envelope_sha256": sha}, f"{sentence}\nconfirmed: {sha}\n")
 
@@ -1008,6 +1049,8 @@ def cmd_campaign_approve(args) -> int:
         env = trust.approve_round(plan["round"], sentence)
     except Refused as exc:
         return _krefuse(args, exc.problems)
+    except OSError as exc:
+        return _krefuse(args, [_campaign_os_problem(exc)])
     sha = signing.envelope_sha256(env)
     data = {"round": plan["round"], "round_gpu_hours": plan["round_gpu_hours"],
             "closing_gpu_hours": plan["closing_gpu_hours"], "gpu_hours_left": plan["gpu_hours_left"],
@@ -1040,6 +1083,8 @@ def cmd_campaign_round_open(args) -> int:
         result = trust.round_open(project_id, project=project_dir)
     except Refused as exc:
         return _krefuse(args, exc.problems)
+    except OSError as exc:
+        return _krefuse(args, [_campaign_os_problem(exc)])
     sha = signing.envelope_sha256(result["round_open"])
     data = {"round": result["round"], "start_files": result["start_files"], "envelope_sha256": sha}
     return _kfinish(args, data, f"round {result['round']} opened for project {project_id}\n")
@@ -1052,6 +1097,8 @@ def cmd_campaign_abandon(args) -> int:
         result = CampaignTrust(Path(args.root)).round_abandon(args.round)
     except Refused as exc:
         return _krefuse(args, exc.problems)
+    except OSError as exc:
+        return _krefuse(args, [_campaign_os_problem(exc)])
     return _kfinish(args, result, f"round {result['round']} abandoned\n")
 
 
@@ -1063,13 +1110,18 @@ def cmd_campaign_status(args) -> int:
         status = CampaignTrust(Path(args.root)).status()
     except Refused as exc:
         return _krefuse(args, exc.problems)
-    lines = [f"state: {status['state']}", f"GPU hours used: {status['gpu_hours_used']:g}",
+    except OSError as exc:
+        return _krefuse(args, [_campaign_os_problem(exc)])
+    lines = [f"state: {status['state']}",
+             f"GPU hours used (driver-reported plus the keeper's own): {status['gpu_hours_used']:g}",
              f"caps: {status['caps']['max_rounds']} rounds, stop after {status['caps']['max_consecutive_fails']} "
              "that did not pass in a row"]
     for r in status["rounds"]:
         lines.append(f"round {r['n']}: {r['state']}, {'accepted' if r['accepted'] else 'not accepted'}")
     w = status["wealth"]
-    lines.append("alpha wealth: S " + f"{w['s']:g}, C {w['c']:g}" + ("" if w["r"] is None else f", R {w['r']:g}"))
+    lines.append("alpha wealth: S " + f"{w['s']:g}, C {w['c']:g}" + (
+        "" if w["r_can_fund"] is None else
+        f"; regression sets {'can' if w['r_can_fund'] else 'cannot'} fund another round and the closing test"))
     lines.append("chain head: " + ", ".join(f"{n} {s}" for n, s in status["chain_head"]))
     return _kfinish(args, status, "\n".join(lines) + "\n")
 
@@ -1094,10 +1146,17 @@ def _report_lines(rec: dict) -> list[str]:
     closing = (rec.get("closing") or {}).get("c")
     if closing:
         shown = closing.get("display") or {}
-        lines.append(f"closing test on C: effect {shown.get('effect')}, interval [{shown.get('ci_lower')}, "
-                     f"{shown.get('ci_upper')}]")
+        lines.append(f"closing test on C: {closing.get('status')}, effect {shown.get('effect')}, interval "
+                     f"[{shown.get('ci_lower')}, {shown.get('ci_upper')}]")
+    skipped = rec.get("closing_test")
+    if skipped:
+        lines.append(f"closing test: not run (closed by the person, reason {skipped.get('reason')})")
     for reg in (rec.get("closing") or {}).get("regression") or []:
-        lines.append(f"regression set {reg.get('name')}: {(reg.get('gate_result') or {}).get('status')}")
+        if reg.get("tested"):
+            lines.append(f"regression set {reg.get('name')}: {reg.get('status')}, "
+                         f"{'held' if reg.get('held') else 'not held'}")
+        else:
+            lines.append(f"regression set {reg.get('name')}: not tested ({reg.get('not_tested')})")
     gpu = rec.get("gpu") or {}
     if gpu.get("keeper_gpu_hours") is not None:
         lines.append(f"keeper GPU hours: {gpu['keeper_gpu_hours']:.2f} of {gpu.get('budget_gpu_hours')}")
@@ -1118,9 +1177,11 @@ def cmd_campaign_close(args) -> int:
     try:
         trust = CampaignTrust(Path(args.root))
         env = trust.close(_campaign_arm(args.final, "--final"), _campaign_arm(args.baseline, "--baseline"),
-                          abandon_pending=args.abandon_pending)
+                          abandon_pending=args.abandon_pending, skip_closing_test=args.skip_closing_test)
     except Refused as exc:
         return _krefuse(args, exc.problems)
+    except OSError as exc:
+        return _krefuse(args, [_campaign_os_problem(exc)])
     return _campaign_report_result(args, env)
 
 
@@ -1134,11 +1195,13 @@ def cmd_campaign_report(args) -> int:
         env = trust.stored_report()
         if env is None:
             if trust.status()["state"] != "closed":
-                raise Refused([Problem("AN-26", "campaign", "the campaign is not closed, so it has no report yet",
+                raise Refused([Problem("AN-27", "campaign", "the campaign is not closed, so it has no report yet",
                                        "close it with `gatedtrain campaign close`")])
             env = trust.close()                   # a closed campaign: the keeper returns its stored report
     except Refused as exc:
         return _krefuse(args, exc.problems)
+    except OSError as exc:
+        return _krefuse(args, [_campaign_os_problem(exc)])
     return _campaign_report_result(args, env)
 
 
@@ -1155,6 +1218,8 @@ def cmd_campaign_verify(args) -> int:
                               fingerprint=args.fingerprint)
     except Refused as exc:
         return _krefuse(args, exc.problems)
+    except OSError as exc:
+        return _krefuse(args, [_campaign_os_problem(exc)])
     gpu = out["gpu"]
     lines = [f"headline: {out['headline']}; {out['rounds']} round(s); regression guard {out['regression_guard']}",
              f"GPU hours, {gpu['keeper']['label']}: {gpu['keeper']['gpu_hours']}"]
@@ -1169,6 +1234,9 @@ def cmd_campaign_verify(args) -> int:
 
 
 def _add_campaign(sub) -> None:
+    from .ainative import campaign_rules
+    from .ainative.keeper import state as keeper_state
+
     p = sub.add_parser("campaign", help="self-rewriting campaigns: create, confirm, approve rounds, close, report")
     cs = p.add_subparsers(dest="campaign_cmd", required=True)
 
@@ -1176,7 +1244,8 @@ def _add_campaign(sub) -> None:
         c.add_argument("--regression-data", metavar="FILE", help="a regression set's labelled rows (JSONL)")
         c.add_argument("--regression-name", metavar="NAME", help="the regression set's name")
         c.add_argument("--regression-margin", type=float, default=None, metavar="M",
-                       help="the largest drop that still counts as held (default 0.05)")
+                       help="the largest drop that still counts as held "
+                            f"(default {keeper_state.DEFAULT_REGRESSION_MARGIN:g})")
         c.add_argument("--regression-scorer", metavar="S", help="the regression set's scorer (default: the claim's)")
         c.add_argument("--regression-scorer-params", metavar="JSON", help="the regression scorer's parameters")
 
@@ -1188,15 +1257,21 @@ def _add_campaign(sub) -> None:
     c.add_argument("--scorer-params", default="{}", metavar="JSON", help="the scorer's parameters (a JSON object)")
     c.add_argument("--round-margin", type=float, default=0.0, metavar="M",
                    help="the gain a round must show on S to pass (default 0)")
-    c.add_argument("--closing-margin", type=float, default=0.05, metavar="M",
-                   help="the gain the final model must show on C (default 0.05)")
+    c.add_argument("--closing-margin", type=float, default=0.0, metavar="M",
+                   help="the gain the final model must show on C, more than this (default 0: any gain)")
     c.add_argument("--round-mde", type=float, default=None, metavar="M",
-                   help="the smallest round gain the sets are sized for (default 0.05)")
+                   help=f"the smallest round gain the sets are sized for (default {keeper_state.DEFAULT_ROUND_MDE:g})")
     c.add_argument("--start-model", required=True, metavar="DIR", help="the start model's directory (files are hashed)")
-    c.add_argument("--max-rounds", type=int, default=3)
-    c.add_argument("--max-consecutive-fails", type=int, default=2)
+    c.add_argument("--max-rounds", type=int, default=campaign_rules.DEFAULT_MAX_ROUNDS,
+                   help=f"rounds at most (default {campaign_rules.DEFAULT_MAX_ROUNDS}, "
+                        f"at most {campaign_rules.HARD_CEILING})")
+    c.add_argument("--max-consecutive-fails", type=int, default=campaign_rules.DEFAULT_MAX_CONSECUTIVE_FAILS,
+                   help="stop after this many rounds in a row that were not accepted "
+                        f"(default {campaign_rules.DEFAULT_MAX_CONSECUTIVE_FAILS})")
     c.add_argument("--gpu-hours", type=float, default=None, metavar="H",
-                   help="the campaign's GPU budget (default: 3 rounds and the closing test, plus 25 percent)")
+                   help=f"the campaign's GPU budget (default: --max-rounds rounds at {keeper_state.ROUND_GPU_ANCHOR:g} "
+                        f"hours and the closing test at {keeper_state.CLOSING_GPU_ANCHOR:g} hours, plus "
+                        f"{(keeper_state.GPU_BUDGET_FACTOR - 1) * 100:g} percent)")
     c.add_argument("--round-gpu-hours", type=float, default=None, metavar="H", help="one round's GPU estimate")
     c.add_argument("--closing-gpu-hours", type=float, default=None, metavar="H", help="the closing test's GPU estimate")
     c.add_argument("--accept-inconclusive", action="store_true",
@@ -1240,10 +1315,15 @@ def _add_campaign(sub) -> None:
 
     c = cs.add_parser("close", help="close the campaign and print its signed report")
     c.add_argument("root")
-    c.add_argument("--final", metavar="FILE", help="the final model's record (JSON; with an accepted round)")
-    c.add_argument("--baseline", metavar="FILE", help="the start model's record (JSON; with an accepted round)")
+    c.add_argument("--final", metavar="FILE", help="the final model's record (JSON; optional: the keeper uses the "
+                   "record it kept; checked to list the chain head's files)")
+    c.add_argument("--baseline", metavar="FILE", help="the start model's record (JSON; optional: the keeper uses the "
+                   "record it kept; checked to list the start files)")
     c.add_argument("--abandon-pending", action="store_true",
                    help="the person's choice: close past a round whose regression check cannot complete")
+    c.add_argument("--skip-closing-test", action="store_true",
+                   help="the person's choice: close without the closing test when it can never run (headline "
+                        "closing_test_not_run, never PASS)")
     c.set_defaults(func=cmd_campaign_close)
 
     c = cs.add_parser("report", help="print the closed campaign's signed report")

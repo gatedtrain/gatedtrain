@@ -117,7 +117,7 @@ class EnrolStateTest(unittest.TestCase):
         pid = project_id("round-1")
         self.st.open_project(pid)
         p = self.refused(self.st.campaign_round_open, CID, pid)
-        self.assertEqual((p.rule, p.field), ("AN-26", "approval"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "approval"))
         self.assertEqual(self.st.campaigns.rounds(CID), [])
         self.st.campaigns.append_record(CID, approval(self.st.key, CID, 2))        # another round's approval
         self.assertEqual(self.refused(self.st.campaign_round_open, CID, pid).field, "approval")
@@ -151,7 +151,7 @@ class EnrolStateTest(unittest.TestCase):
         self.st.open_project(pid)
         self.st.campaigns.append_record(cid, approval(self.st.key, cid, 1))
         p = self.refused(self.st.campaign_round_open, cid, pid)
-        self.assertEqual((p.rule, p.field), ("AN-26", "campaign"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "campaign"))
 
     def test_abandon_before_submit_spends_nothing(self) -> None:
         pid = project_id("round-1")
@@ -229,10 +229,8 @@ class Rounds(Attempts):
         opened = self.call("campaign_open", CID, args)
         self.s_id = opened["s_sealed_id"]
         self.toy_train = opened["train_rows"]
-        n = opened["power"]["n_sealed"]
-        sentence = (f"I confirm target {sha256_bytes(TOY)} with S and C of {n:,} items each, round margin "
-                    f"{ROUND_MARGIN:g} and closing margin 0; accept_inconclusive; no-regression-guard.")
-        self.call("campaign_confirm", CID, {"sentence": sentence})
+        self.call("campaign_confirm", CID, {"sentence": sentence_for(self.call("campaign_confirmation_plan", CID,
+                                                                                 {}))})
 
     def round(self, n: int, name: str, base: dict, dep: dict | None = None) -> str:
         """Open round n for a new project, take in the target data and register against `base`."""
@@ -381,7 +379,7 @@ class EnrolRoundsTest(Rounds, unittest.TestCase):
         a1 = self.evaluate(pid, self.cand(pack.fit(self.train[pid], 1.0), "noise"), baseline=base)
         self.assertEqual(self.status()["rounds"][0]["state"], "submitted")
         exc = self.refused("campaign_round_abandon", CID, {"round": 1})
-        self.assertEqual((exc.problems[0].rule, exc.problems[0].field), ("AN-26", "round"))
+        self.assertEqual((exc.problems[0].rule, exc.problems[0].field), ("AN-27", "round"))
         self.gate(pid, a1)
         self.assertEqual(self.refused("campaign_round_abandon", CID, {"round": 1}).problems[0].field, "round")
         self.assertNotEqual(self.status()["rounds"][0]["state"], "abandoned")

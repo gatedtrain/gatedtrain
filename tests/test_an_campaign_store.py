@@ -78,7 +78,7 @@ class TestCampaignStore(unittest.TestCase):
         self.assertEqual(self.store.by_target_set(SET_S), CID)
         with self.assertRaises(Refused) as cm:
             self.store.open(CID2, doc())
-        self.assertEqual(cm.exception.problems[0].rule, "AN-26")
+        self.assertEqual(cm.exception.problems[0].rule, "AN-27")
         self.assertIsNone(self.store.by_target_set(SET_S2))
         self.store.open(CID2, doc(SET_S2))
         self.assertEqual(self.store.open(CID, doc(SET_S2)), doc())    # same id: the stored one, no change

@@ -16,12 +16,16 @@ environment record once.
 (`registration_hash`, `baseline`, `candidate`), `gate` (`attempt_id`) and `report` (optional `compute`, AN-10), each
 taking exactly the args it names; and the campaign ops `campaign_open` (`data_b64`, `data_sha256`, `claim`, `caps`,
 `gpu_hours`, `start_files`, optional `round_mde`, `accept_inconclusive` and `no_regression_guard`),
-`campaign_add_regression` (`name`, `data_b64`, `data_sha256`, optional `margin`, `scorer` and `scorer_params`), `campaign_confirm` (`sentence`, owner uid only), `campaign_status`,
+`campaign_add_regression` (`name`, `data_b64`, `data_sha256`, optional `margin`, `scorer` and `scorer_params`),
+`campaign_confirmation_plan` (the values the confirmation sentence must name, as the keeper signs them),
+`campaign_confirm` (`sentence`, owner uid only), `campaign_status`, `campaign_round_plan`,
+`campaign_approve_round` (`round`, `sentence`, owner uid only), `campaign_account_gpu` (`round`, `gpu_seconds`),
 `campaign_records` (every envelope signed for the campaign, which `campaign verify --keeper` compares),
 `campaign_round_open` (`project_id`: the round's new project, enrolled by the op), `campaign_round_abandon`
 (`round`) and `campaign_check_regression` (`round`, `baseline`: model_0's record, `candidate`: the round's; returns
-`{held}` only) and `campaign_close` (optional `final`: the chain head's record, `baseline`: model_0's,
-`abandon_pending`: the person's (owner uid) close past a regression check that cannot complete; returns `{report}`,
+`{held}` only) and `campaign_close` (optional `final`: the chain head's record, `baseline`: model_0's, both used
+only when the keeper kept no record of them; `abandon_pending`: the person's (owner uid) close past a regression
+check that cannot complete; `skip_closing_test`: the person's close without the closing test; returns `{report}`,
 the signed campaign report), whose request carries the campaign id in its `project` field. A refusal after a spend
 (`RefusedAfterSpend`) carries the spend's signed envelopes in `result`.
 
@@ -59,6 +63,7 @@ from .protocol import RefusedAfterSpend
 from ..runtime import DockerCLIRuntime, Runtime
 from .inference import InferenceConfig, KeeperInference
 from .state import KEY_FILE, KeeperState  # noqa: F401  (KEY_FILE: the key's name in the state directory)
+from .state import DEFAULT_REGRESSION_MARGIN, DEFAULT_ROUND_MDE
 
 _ACCEPT_POLL_S = 0.2             # how often the idle loop checks for a stop request
 MAX_START_PROBLEMS = 20          # start-up problems printed; the rest are counted in one more line
@@ -160,7 +165,7 @@ def _intake(state: KeeperState, project: str, args: dict, peer: int) -> dict:
 def _campaign_open(state: KeeperState, campaign: str, args: dict, peer: int) -> dict:
     return state.campaign_open(campaign, _data(args), args["data_sha256"], claim=args["claim"], caps=args["caps"],
                                gpu_hours=args["gpu_hours"], start_files=args["start_files"],
-                               round_mde=args.get("round_mde", 0.05),
+                               round_mde=args.get("round_mde", DEFAULT_ROUND_MDE),
                                accept_inconclusive=args.get("accept_inconclusive", False),
                                no_regression_guard=args.get("no_regression_guard", False),
                                round_gpu_hours=args.get("round_gpu_hours"),
@@ -169,8 +174,8 @@ def _campaign_open(state: KeeperState, campaign: str, args: dict, peer: int) -> 
 
 def _campaign_add_regression(state: KeeperState, campaign: str, args: dict, peer: int) -> dict:
     return state.campaign_add_regression(campaign, _data(args), args["data_sha256"], name=args["name"],
-                                         margin=args.get("margin", 0.05), scorer=args.get("scorer"),
-                                         scorer_params=args.get("scorer_params"))
+                                         margin=args.get("margin", DEFAULT_REGRESSION_MARGIN),
+                                         scorer=args.get("scorer"), scorer_params=args.get("scorer_params"))
 
 
 def _confirm(state: KeeperState, project: str, args: dict, peer: int) -> dict:
@@ -205,6 +210,7 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     "campaign_confirm": _state_op(lambda st, pr, a, peer: st.campaign_confirm(pr, a["sentence"], peer),
                                   ("sentence",)),
     "campaign_status": _state_op(lambda st, pr, a, peer: st.campaign_status(pr)),
+    "campaign_confirmation_plan": _state_op(lambda st, pr, a, peer: st.campaign_confirmation_plan(pr)),
     "campaign_records": _state_op(lambda st, pr, a, peer: st.campaign_records(pr)),
     "campaign_round_plan": _state_op(lambda st, pr, a, peer: st.campaign_round_plan(pr)),
     # the person's step (owner uid only, checked by the state): the CLI calls it, no MCP tool wraps it
@@ -220,8 +226,9 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     "campaign_check_regression": _state_op(lambda st, pr, a, peer: st.campaign_check_regression(
         pr, a["round"], a["baseline"], a["candidate"]), ("round", "baseline", "candidate")),
     "campaign_close": _state_op(lambda st, pr, a, peer: st.campaign_close(
-        pr, a.get("final"), a.get("baseline"), abandon_pending=a.get("abandon_pending", False), peer_uid=peer),
-        (), ("final", "baseline", "abandon_pending")),
+        pr, a.get("final"), a.get("baseline"), abandon_pending=a.get("abandon_pending", False),
+        skip_closing_test=a.get("skip_closing_test", False), peer_uid=peer),
+        (), ("final", "baseline", "abandon_pending", "skip_closing_test")),
 }
 
 

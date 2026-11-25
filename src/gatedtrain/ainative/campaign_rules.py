@@ -1,4 +1,4 @@
-"""AN-26 (campaign): pure admission rules for the next round of a self-rewriting campaign (design section 5.4).
+"""AN-27 (campaign): pure admission rules for the next round of a self-rewriting campaign (design section 5.4).
 
 No I/O. Refusals carry the rule, the field and a fix; they never quote sealed-derived values (wealth, scores).
 """
@@ -10,15 +10,20 @@ from dataclasses import dataclass
 from ..errors import Problem
 from .alpha_investing import bid, can_bid, settle
 
-RULE = "AN-26"
+RULE = "AN-27"
+# Trust constant (not configurable): the most rounds any campaign may confirm (design section 5.4). Each round spends
+# S alpha and up to one test per regression set; past eight rounds S's alpha-investing bids are too small to pass.
 HARD_CEILING = 8
+# Configuration defaults (the person may confirm other caps within 1..HARD_CEILING; design section 5.4).
+DEFAULT_MAX_ROUNDS = 3
+DEFAULT_MAX_CONSECUTIVE_FAILS = 2
 
 
 @dataclass(frozen=True)
 class Caps:
-    max_rounds: int = 3
-    max_consecutive_fails: int = 2
-    ceiling: int = 8
+    max_rounds: int = DEFAULT_MAX_ROUNDS
+    max_consecutive_fails: int = DEFAULT_MAX_CONSECUTIVE_FAILS
+    ceiling: int = HARD_CEILING
 
 
 def failed_bids(wealth: float) -> list[float]:
@@ -29,6 +34,14 @@ def failed_bids(wealth: float) -> list[float]:
         out.append(alpha)
         wealth = settle(wealth, alpha, False)["wealth_after"]
     return out
+
+
+def r_can_fund(wealth: float) -> bool:
+    """A regression set's ledger can fund the next round's test and, after that test fails, still the closing test
+    (the reserve `admit_round` keeps; design section 5.4)."""
+    if not can_bid(wealth):
+        return False
+    return can_bid(settle(wealth, bid(wealth), False)["wealth_after"])
 
 
 def _problem(field: str, message: str, fix: str) -> Problem:
@@ -54,13 +67,12 @@ def admit_round(*, rounds_submitted: int, consecutive_fails: int, caps: Caps, s_
         problems.append(_problem("s_wealth", "the round set's alpha wealth cannot fund another attempt",
                                  "close the campaign; the alpha ledger of this set has run out"))
     for wealth in r_wealths:
-        alpha = bid(wealth) if can_bid(wealth) else 0.0
-        after = settle(wealth, alpha, False)["wealth_after"] if alpha else wealth
-        if not can_bid(wealth) or not can_bid(after):
+        if not r_can_fund(wealth):
             problems.append(_problem("r_wealth", "a regression set could not fund the closing test after a failed "
                                      "round test", "close the campaign without starting another round"))
             break
     if gpu_hours_left < round_gpu_hours + closing_gpu_hours:
         problems.append(_problem("gpu_hours", "the remaining GPU budget does not cover one more round plus the "
-                                 "closing test", "close the campaign, or raise gpu_hours before starting"))
+                                 "closing test", "close the campaign; the GPU budget was fixed when the campaign was "
+                                 "confirmed, so a larger budget needs a new campaign"))
     return problems

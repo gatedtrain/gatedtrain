@@ -129,7 +129,7 @@ class InProcessVerifyTest(Close, unittest.TestCase):
         real = KeeperState._build_campaign_report
         test = self
 
-        def late(state, cid, doc, head, plan, c_att, r_atts):
+        def late(state, cid, doc, head, plan, c_att, r_atts, **kw):
             state._regression_test(cid, doc["regression"][0], purpose="round", n=2, baseline=arm(test.model0),
                                    candidate=arm(cand), candidate_files=files_of(cand), source=plan["source"])
             return real(state, cid, doc, head, plan, c_att, r_atts)
@@ -553,11 +553,57 @@ class InProcessVerifyTest(Close, unittest.TestCase):
         self.refused_after(lambda rec: rec["closing"].update(regression=[{"name": "math", "tested": False}]),
                            "ledgers.c", "no round was accepted")
 
+    def test_close_without_the_closing_test_verifies_and_is_never_pass(self) -> None:   # R1
+        self.campaign(prefixes=("q",))
+        cand = self.accepted_round()
+        for f in cand["files"]:
+            os.unlink(f["path"])
+        env = self.st.campaign_close(CID, skip_closing_test=True, peer_uid=os.getuid())["report"]
+        self.root = self.write_root(env)
+        out = self.offline()
+        self.assertEqual(out["headline"], "closing_test_not_run")
+        self.refused_after(lambda rec: rec.update(headline="PASS"), "headline")
+        self.forge_report(lambda rec: rec.update(headline="closing_test_not_run"))         # restore
+        self.refused_after(lambda rec: rec["closing_test"].update(reason="anything"), "closing_test")
+        self.forge_report(lambda rec: rec["closing_test"].update(reason="model_files_unavailable"))
+        self.refused_after(lambda rec: rec.update(closing_test=None), "ledgers.c")
+        self.forge_report(lambda rec: rec.update(closing_test={"run": False, "skipped_by": "person",
+                                                               "reason": "model_files_unavailable"}))
+        self.assertEqual(self.offline()["headline"], "closing_test_not_run")
+
+    def test_round_check_on_a_set_that_cannot_bid_is_not_held_and_verifies(self) -> None:   # R7
+        """The keeper tests no regression set whose ledger cannot bid (the round is not held, nothing is spent); the
+        round path keeps a reserve (`admit_round`), so admission is lifted here to drain the set's ledger."""
+        from gatedtrain.ainative.keeper import state as state_mod
+        from test_an_campaign_regression import HOLD, REGRESS
+
+        real = state_mod.admit_round
+        state_mod.admit_round = lambda **kw: []
+        self.addCleanup(setattr, state_mod, "admit_round", real)
+        self.campaign(prefixes=("q",), max_rounds=8, max_fails=8)
+        n = 0
+        while ai.can_bid(self.st._wealth(self.st._attempts(self.r_ids["q"]))):
+            n += 1
+            cand = self.candidate(q=REGRESS)
+            self.assertIs(self.submit(n, self.model0, cand)[1], True)
+            self.assertEqual(self.check(n, cand), {"held": False})
+        tested = len(self.r_attempts("q"))
+        cand = self.candidate(q=HOLD)
+        self.assertIs(self.submit(n + 1, self.model0, cand)[1], True)
+        self.assertEqual(self.check(n + 1, cand), {"held": False})                 # cannot bid: not held
+        self.assertEqual(len(self.r_attempts("q")), tested)                         # nothing spent
+        env = self.close()
+        rep = self.report(env)
+        self.assertEqual(rep["rounds"][-1]["regression"], [{"name": "math", "tested": False}])
+        self.root = self.write_root(env)
+        out = self.offline()
+        self.assertEqual((out["headline"], out["rounds"]), ("no_gain_found", n + 1))
+
     def test_not_closed_campaign_refused(self) -> None:
         self.run_campaign()
         os.unlink(self.root / "report.json")
         p = self.refused()
-        self.assertEqual((p.rule, p.field), ("AN-26", "report.json"))
+        self.assertEqual((p.rule, p.field), ("AN-27", "report.json"))
 
 
 @skip_unless_linux
@@ -588,7 +634,7 @@ class RoundProjectsVerifyTest(KeeperProject, unittest.TestCase):
                    start_files=[{"name": os.path.basename(f["path"]), "sha256": f["sha256"]}
                                 for f in self.start_files],
                    accept_inconclusive=True, no_regression_guard=True)
-        trust.confirm(confirmation_sentence(trust.setup(), trust.round_plan()))
+        trust.confirm(confirmation_sentence(trust.confirmation_plan()))
         trust.approve_round(1, approval_sentence(trust.campaign_id, trust.round_plan()))
         proj = self.make("campaign/round1")                   # round projects live inside the campaign directory
         trust.round_open(driver_project_id(proj), project=proj.root)

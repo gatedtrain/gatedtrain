@@ -4,8 +4,9 @@ through the keeper client and keeps the small driver-side record of the campaign
 Root layout (written by the driver; the keeper's records stay the authority):
 - `campaign.json`: the binding (`BINDING_SCHEMA`): the keeper's socket, the key fingerprint it served and the campaign id.
 - `keeper.pub`: the public key the keeper served when the campaign was bound.
-- `setup.json`: what the person was shown at create and add-regression (data hash, claim, caps, budget, the sealed
-  size, the regression sets), from which the confirmation sentence is built. Nothing here is sealed-derived.
+- `setup.json`: the driver's own note of what it sent at create and add-regression (data hash, claim, caps, budget,
+  the sealed size, the regression sets). Nothing here is sealed-derived, and nothing the person confirms is read from
+  it: the confirmation sentence is built from the keeper's `campaign_confirmation_plan`, the values the keeper signs.
 - `records.jsonl`: every signed envelope the keeper returned (confirmation, approvals, round opens, the report),
   verified against `keeper.pub` first, one canonical JSON object per line.
 - `report.json`: the signed campaign report envelope, once the campaign is closed. The close also fetches every
@@ -15,7 +16,8 @@ Root layout (written by the driver; the keeper's records stay the authority):
   verify`, which takes only directories inside the campaign root and checks each project's own binding; nothing in
   it is trusted.
 
-The directory is made mode 0700 and `records.jsonl` 0600 (the other files are written through temp files, 0600).
+The directory is made mode 0700 (an existing directory that other users can reach is refused) and `records.jsonl`
+0600 (the other files are written through temp files, 0600).
 
 Every call first asks the keeper's key (`hello`) and refuses (AN-14) another key than the binding's. Failures are
 `Refused`; the CLI shows them as exit 3.
@@ -38,6 +40,7 @@ from ..errors import Problem, Refused
 from . import signing
 from .keeper import protocol
 from .keeper.protocol import KeeperClient
+from .keeper.state import DEFAULT_REGRESSION_MARGIN
 from .keeper_trust import _hello_key
 from .project import _refuse_links, _write_atomic
 
@@ -52,6 +55,22 @@ BINDING_SCHEMA = "gatedtrain.ainative.campaign_binding"
 SETUP_SCHEMA = "gatedtrain.ainative.campaign_setup"
 SCHEMA_VERSION = 1
 _BINDING_KEYS = frozenset({"schema", "schema_version", "socket", "fingerprint", "campaign_id"})
+CAMPAIGN_KEEPER_VERSION = "0.7.0"          # the first keeper release that serves campaign ops
+
+
+def _private_root(root: Path) -> None:
+    """Refuse (AN-14) a campaign root that is a link, not a directory, or reachable by other users (group or world
+    bits): its records are the person's. A root this user created is made 0700 by `bind`."""
+    try:
+        st = os.lstat(root)
+    except OSError as exc:
+        raise _anchor("root", f"the campaign directory cannot be read ({type(exc).__name__})",
+                      "pass a directory you own") from None
+    if not os.path.isdir(root) or os.path.islink(root):
+        raise _anchor("root", "the campaign path is not a plain directory", "pass a directory, not a link or a file")
+    if st.st_mode & 0o077:
+        raise _anchor("root", "the campaign directory can be read or entered by other users (its mode is not 0700)",
+                      "run `chmod 700` on the directory, or pass a new one")
 
 
 def _refuse(rule: str, field: str, message: str, fix: str) -> Refused:
@@ -92,30 +111,31 @@ def _num(x: Any) -> str:
 
 # ---- the sentences the person confirms (the keeper checks that they name what it requires) -------------------------
 
-def confirmation_sentence(setup: dict, plan: dict) -> str:
-    """The plain sentence the person confirms for the campaign: every value the keeper requires (the target data's
-    sha256, the size of S and C, both margins, each regression set's name, sha256, size, scorer and margin, or the
-    waiver, and `accept_inconclusive`) and, for the person's own check, the caps, the GPU budget with its estimates
-    and the start files."""
-    claim = setup["claim"]
-    parts = [f"campaign {setup['campaign_id']}",
-             f"target data {setup['data_sha256']} with S and C of {setup['n_sealed_each']:,} items each",
-             f"scorer {claim['scorer']}, round margin {_num(claim['round_margin'])} and closing margin "
-             f"{_num(claim['closing_margin'])}"]
-    if setup["accept_inconclusive"]:
+def confirmation_sentence(values: dict) -> str:
+    """The plain sentence the person confirms for the campaign, built from the keeper's `campaign_confirmation_plan`
+    (`values`: what the keeper will sign, never a driver-side file): every value the keeper requires (the target
+    data's sha256, the size of S and C, the claim's scorer and direction, both margins, the caps, the GPU budget, every
+    start file's sha256, each regression set's name, sha256, size, scorer and margin, or the waiver, and
+    `accept_inconclusive`) and, for the person's own check, the round and closing GPU estimates."""
+    claim, target = values["claim"], values["target"]
+    parts = [f"campaign {values['campaign_id']}",
+             f"target data {target['data_sha256']} with S and C of {target['n_sealed_each']:,} items each",
+             f"scorer {claim['scorer']} ({claim['direction']}), round margin {_num(claim['round_margin'])} and "
+             f"closing margin {_num(claim['closing_margin'])}"]
+    if values["accept_inconclusive"]:
         parts.append("the sets are smaller than the plan needs, so the tests will most likely be INCONCLUSIVE "
                      "(accept_inconclusive)")
-    if setup["no_regression_guard"]:
+    if values["no_regression_guard"]:
         parts.append("other abilities are not checked (no-regression-guard)")
-    for reg in setup["regression"]:
+    for reg in values["regression"] if isinstance(values["regression"], list) else []:
         parts.append(f"regression set {reg['name']} {reg['data_sha256']} with {reg['n_sealed']:,} items, scorer "
                      f"{reg['scorer']}, margin {_num(reg['margin'])}")
-    caps = setup["caps"]
+    caps = values["caps"]
     parts.append(f"at most {caps['max_rounds']} rounds and a stop after {caps['max_consecutive_fails']} rounds "
                  "that did not pass in a row")
-    parts.append(f"GPU budget {_num(setup['gpu_hours'])} hours, about {_num(plan['round_gpu_hours'])} hours for "
-                 f"a round and {_num(plan['closing_gpu_hours'])} hours for the closing test")
-    parts.append("start model files " + ", ".join(f"{n} {s}" for n, s in setup["start_files"]))
+    parts.append(f"GPU budget {_num(values['gpu_hours'])} hours, about {_num(values['round_gpu_hours'])} hours for "
+                 f"a round and {_num(values['closing_gpu_hours'])} hours for the closing test")
+    parts.append("start model files " + ", ".join(f"{n} {s}" for n, s in values["start_files"]))
     return "I confirm " + "; ".join(parts) + "."
 
 
@@ -179,6 +199,8 @@ class CampaignTrust:
         create that stopped half way resumes); another key is refused (AN-14)."""
         root, socket = Path(root).absolute(), Path(socket).absolute()
         fp, pem = _hello_key(KeeperClient(socket, timeout=protocol.LONG_OP_TIMEOUT_S).call("hello", None, {}))
+        if root.exists():
+            _private_root(root)
         if (root / BINDING).exists():
             existing = cls(root)
             if existing.fingerprint != fp:
@@ -210,7 +232,14 @@ class CampaignTrust:
 
     def _call(self, op: str, args: dict | None = None) -> Any:
         self.check()
-        return self.client.call(op, self.campaign_id, args or {})
+        try:
+            return self.client.call(op, self.campaign_id, args or {})
+        except Refused as exc:
+            if any(p.rule == protocol.RULE and p.field == "op" for p in exc.problems):    # a keeper before campaigns
+                raise _refuse(protocol.RULE, "op", f"the keeper does not know the op {op}",
+                              f"campaigns need a gatedtrain {CAMPAIGN_KEEPER_VERSION} keeper or later; update the "
+                              "keeper (`gatedtrain setup keeper`) and start it again") from None
+            raise
 
     def _keep(self, envelope: Any, kind: str) -> dict:
         """Verify an envelope against the bound key and append it to the records unless it is there already."""
@@ -285,11 +314,19 @@ class CampaignTrust:
         if setup is not None:
             claim = setup["claim"]
             reg = {"name": name, "data_sha256": args["data_sha256"], "n_sealed": result["power"]["n_sealed"],
-                   "margin": float(0.05 if margin is None else margin),
+                   "margin": float(DEFAULT_REGRESSION_MARGIN if margin is None else margin),
                    "scorer": claim["scorer"] if scorer is None else scorer}
             setup["regression"] = [r for r in setup["regression"] if r["name"] != name] + [reg]
             self._save_setup({k: v for k, v in setup.items() if k not in ("schema", "schema_version", "campaign_id")})
         return result
+
+    def confirmation_plan(self) -> dict:
+        """`campaign_confirmation_plan`: what the confirmation sentence must show, as the keeper will sign it."""
+        plan = self._call("campaign_confirmation_plan")
+        if not (isinstance(plan, dict) and plan.get("campaign_id") == self.campaign_id):
+            raise _anchor("campaign_confirmation_plan", "the keeper's confirmation values are malformed",
+                          "check the keeper")
+        return plan
 
     def confirm(self, sentence: str) -> dict:
         """`campaign_confirm` (owner uid only): the signed confirmation envelope."""
@@ -344,9 +381,9 @@ class CampaignTrust:
                                                          "candidate": candidate})
 
     def close(self, final: dict | None = None, baseline: dict | None = None, *,
-              abandon_pending: bool = False) -> dict:
-        """`campaign_close`: the signed report envelope, also stored in `report.json`. `abandon_pending` is the
-        person's (owner uid only)."""
+              abandon_pending: bool = False, skip_closing_test: bool = False) -> dict:
+        """`campaign_close`: the signed report envelope, also stored in `report.json`. `abandon_pending` and
+        `skip_closing_test` are the person's (owner uid only)."""
         args: dict[str, Any] = {}
         if final is not None:
             args["final"] = final
@@ -354,6 +391,8 @@ class CampaignTrust:
             args["baseline"] = baseline
         if abandon_pending:
             args["abandon_pending"] = True
+        if skip_closing_test:
+            args["skip_closing_test"] = True
         env = self._call("campaign_close", args)["report"]
         self._keep(env, "campaign_report")
         _refuse_links(self.root, REPORT)

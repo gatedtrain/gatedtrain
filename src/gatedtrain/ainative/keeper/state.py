@@ -120,7 +120,7 @@ from ... import gates
 from ...errors import Problem, Refused
 from ...registration import check_contents, resolved_evaluator_hash
 from .. import alpha_investing as ai, scorers, sealed_eval, signing
-from ..campaign_rules import HARD_CEILING, Caps, admit_round
+from ..campaign_rules import HARD_CEILING, Caps, admit_round, r_can_fund
 from ..batch import BatchGenerator, BatchRunner
 from ..alpha_investing import PLANNING_ALPHA
 from ..project import _utc_now, _write_atomic
@@ -167,9 +167,20 @@ SCHEMA_STORED_CAMPAIGN_REPORT = "gatedtrain.ainative.keeper_campaign_report"
 CAMPAIGN_REPORT_SCHEMA_VERSION = 1
 # A round's reason class in the report (AG5): never a statistic.
 ROUND_REASONS = ("accepted", "not_accepted", "abandoned", "crashed", "regression_not_checked")
+# Why the person closed a campaign without its closing test (`campaign_close` with `skip_closing_test`, owner uid
+# only): the first check that would refuse the test, found without copying the models, else the person's own choice.
+# The report states the class, never a path or a sealed value; its headline is then `closing_test_not_run`.
+CLOSING_SKIP_REASONS = ("generator_not_served", "registration_refused", "model_records_not_available",
+                        "model_files_mismatch", "model_files_unavailable", "keeper_state_damaged", "person_choice")
+# Configuration defaults of a campaign (the person may confirm others; each is signed in the open and the
+# confirmation): the smallest round gain S and C are sized for, and a regression set's non-inferiority margin.
+DEFAULT_ROUND_MDE = 0.05
+DEFAULT_REGRESSION_MARGIN = 0.05
 # The campaign's GPU budget (design section 5.10): budget = (rounds x per-round estimate + closing arms) x 1.25. The
 # keeper knows no pack, so a campaign opened without its own estimates splits the budget at the plan's text-pack
 # anchors (0.8 GPU-h per round, 0.5 GPU-h for the closing arms): 3 rounds and 3.625 h give back 0.8 and 0.5.
+# Configuration (planning) values, not trust constants: they only split a budget the person confirms, and every
+# campaign may state its own estimates (`round_gpu_hours`, `closing_gpu_hours`).
 GPU_BUDGET_FACTOR = 1.25
 ROUND_GPU_ANCHOR = 0.8
 CLOSING_GPU_ANCHOR = 0.5
@@ -206,7 +217,7 @@ def _gpu_estimates(gpu_hours: float, max_rounds: int, round_hours: Any = None,
                    closing_hours: Any = None) -> tuple[float, float]:
     """(one round's GPU hours, the closing arms' GPU hours) of a campaign: the values given, else the budget's share
     at the plan's anchors (`ROUND_GPU_ANCHOR`, `CLOSING_GPU_ANCHOR`) after the 1.25 margin. A given value must be a
-    finite number above 0, and one round plus the closing arms must fit the budget (AN-26)."""
+    finite number above 0, and one round plus the closing arms must fit the budget (AN-27)."""
     share = gpu_hours / GPU_BUDGET_FACTOR / (max_rounds * ROUND_GPU_ANCHOR + CLOSING_GPU_ANCHOR)
     out = []
     for field, value, anchor in (("round_gpu_hours", round_hours, ROUND_GPU_ANCHOR),
@@ -216,10 +227,10 @@ def _gpu_estimates(gpu_hours: float, max_rounds: int, round_hours: Any = None,
         elif _num(value) and math.isfinite(value) and value > 0:
             out.append(float(value))
         else:
-            raise _problem("AN-26", field, f"{field} is not a positive number",
+            raise _problem("AN-27", field, f"{field} is not a positive number",
                            f"send the GPU hours estimate in hours, or leave {field} out (a share of gpu_hours)")
     if out[0] + out[1] > gpu_hours:
-        raise _problem("AN-26", "gpu_hours", "the GPU budget does not cover one round plus the closing test",
+        raise _problem("AN-27", "gpu_hours", "the GPU budget does not cover one round plus the closing test",
                        "raise gpu_hours, or lower round_gpu_hours or closing_gpu_hours")
     return out[0], out[1]
 
@@ -246,6 +257,7 @@ class KeeperState:
             self._load_index()
             from .campaigns import CampaignStore              # lazy: campaigns imports this module
             self.campaigns = CampaignStore(self)
+            self._repair_campaign_opens()
             self._repair_round_results()
             self._settle_campaign_attempts()
             self._repair_campaign_reports()
@@ -625,11 +637,12 @@ class KeeperState:
         if not s["conclusive"] and not accept_inconclusive:        # as intake's AN-6; nothing is stored yet
             total = int(round(2 * s["n_needed"] / sealed_eval.MAX_SEALED_FRACTION))
             points = f"{s['mde'] * 100:.1f}"
+            per_set = self._regression_rows(DEFAULT_REGRESSION_MARGIN)
             raise _problem("AN-6", "accept_inconclusive",
                            f"the target data have {n:,} distinct rows; a campaign that can reliably see a gain of "
                            f"{round_mde * 100:g} points needs {total:,} ({2 * s['n_needed']:,} sealed in S and C, as "
-                           f"many released), plus {self._regression_rows(0.05):,} for each regression set at the "
-                           f"default margin; short by {s['more']:,}. With these rows S and C get {each:,} sealed "
+                           f"many released), plus {per_set:,} for each regression set at the default margin; short "
+                           f"by {s['more']:,}. With these rows S and C get {each:,} sealed "
                            f"items each, which can see a gain of about {points} points (accept_inconclusive)",
                            f"add {s['more']:,} labelled rows, or send accept_inconclusive true, which plans S and C for "
                            f"the largest effect these rows support (about {points} points) and says so in every "
@@ -701,13 +714,13 @@ class KeeperState:
     def _campaign_caps(caps: Any) -> dict:
         if not isinstance(caps, dict) or set(caps) != {"max_rounds", "max_consecutive_fails"} or \
                 not all(isinstance(v, int) and not isinstance(v, bool) for v in caps.values()):
-            raise _problem("AN-26", "caps", "the caps are not {max_rounds, max_consecutive_fails} as whole numbers",
+            raise _problem("AN-27", "caps", "the caps are not {max_rounds, max_consecutive_fails} as whole numbers",
                            "send max_rounds (default 3) and max_consecutive_fails (default 2)")
         if not 1 <= caps["max_rounds"] <= HARD_CEILING:
-            raise _problem("AN-26", "caps.max_rounds", f"max_rounds is not from 1 to {HARD_CEILING}",
+            raise _problem("AN-27", "caps.max_rounds", f"max_rounds is not from 1 to {HARD_CEILING}",
                            f"choose at most {HARD_CEILING} rounds (default 3)")
         if not 1 <= caps["max_consecutive_fails"] <= caps["max_rounds"]:
-            raise _problem("AN-26", "caps.max_consecutive_fails", "max_consecutive_fails is not from 1 to max_rounds",
+            raise _problem("AN-27", "caps.max_consecutive_fails", "max_consecutive_fails is not from 1 to max_rounds",
                            "choose a number from 1 to max_rounds (default 2)")
         return {"max_rounds": caps["max_rounds"], "max_consecutive_fails": caps["max_consecutive_fails"]}
 
@@ -716,18 +729,18 @@ class KeeperState:
         """The start model's files as sorted `[name, sha256]` pairs (the chain head's form)."""
         if not (isinstance(files, list) and files and all(isinstance(f, dict) and set(f) == {"name", "sha256"}
                                                           for f in files)):
-            raise _problem("AN-26", "start_files", "start_files is not a non-empty list of {name, sha256}",
+            raise _problem("AN-27", "start_files", "start_files is not a non-empty list of {name, sha256}",
                            "send each file of the start model with its sha256")
         pairs = []
         for f in files:
             name = f["name"]
             if not (isinstance(name, str) and 0 < len(name) <= 255 and "/" not in name and "\0" not in name
                     and name not in (".", "..")):
-                raise _problem("AN-26", "start_files.name", "a file name is not a plain name of 1 to 255 characters",
+                raise _problem("AN-27", "start_files.name", "a file name is not a plain name of 1 to 255 characters",
                                "send the file names of the model directory, without a path")
-            pairs.append([name, _check_sha(f["sha256"], "start_files.sha256", "AN-26")])
+            pairs.append([name, _check_sha(f["sha256"], "start_files.sha256", "AN-27")])
         if len({p[0] for p in pairs}) != len(pairs):
-            raise _problem("AN-26", "start_files.name", "a file name appears twice", "send each file once")
+            raise _problem("AN-27", "start_files.name", "a file name appears twice", "send each file once")
         return sorted(pairs)
 
     def _campaign_result(self, doc: dict) -> dict:
@@ -752,7 +765,7 @@ class KeeperState:
         return {"scorer": spec.name, "scorer_params": bound, "direction": spec.direction}
 
     def campaign_open(self, campaign_id: str, raw: bytes, data_sha256: str, *, claim: dict, caps: dict,
-                      gpu_hours: float, start_files: list, round_mde: float = 0.05,
+                      gpu_hours: float, start_files: list, round_mde: float = DEFAULT_ROUND_MDE,
                       accept_inconclusive: bool = False, no_regression_guard: bool = False,
                       round_gpu_hours: float | None = None, closing_gpu_hours: float | None = None) -> dict:
         """Open a campaign on a target data file: seal S (round gates) and C (closing test), release the rest as
@@ -760,16 +773,16 @@ class KeeperState:
         estimates of one round and of the closing arms (`round_gpu_hours`, `closing_gpu_hours`, for the reserve
         that keeps rounds from starving the closing test) are stored as given, else as the budget's share at the
         plan's anchors (`_gpu_estimates`). Every
-        argument is checked and the data are sized before anything is stored (AN-6, AN-16, AN-26). The same open
+        argument is checked and the data are sized before anything is stored (AN-6, AN-16, AN-27). The same open
         again returns the stored result; one campaign runs per target set, whatever its id. `no_regression_guard`
         (the person's waiver, design section 5.6) records `regression: "waived"`: no regression set can be added.
         Returns `{campaign_id, s_sealed_id, c_sealed_id, train_rows, sealed_summary, power, reused}`."""
         with self._mutex:
-            _check_sha(campaign_id, "campaign", "AN-26")
+            _check_sha(campaign_id, "campaign", "AN-27")
             for key, flag in (("accept_inconclusive", accept_inconclusive),
                               ("no_regression_guard", no_regression_guard)):
                 if not isinstance(flag, bool):
-                    raise _problem("AN-6" if key == "accept_inconclusive" else "AN-26", key,
+                    raise _problem("AN-6" if key == "accept_inconclusive" else "AN-27", key,
                                    f"{key} is not true or false", "send true or false, or leave it out")
             self._check_data(raw, data_sha256)
             settings = {"data_sha256": data_sha256, "claim": self._campaign_claim(claim),
@@ -779,7 +792,7 @@ class KeeperState:
                 raise _problem("AN-6", "round_mde", f"round_mde is not a number above 0 and at most {MAX_MARGIN}",
                                "give the smallest round gain the sets are sized for (default 0.05)")
             if not (_num(gpu_hours) and math.isfinite(gpu_hours) and gpu_hours > 0):
-                raise _problem("AN-26", "gpu_hours", "gpu_hours is not a positive number",
+                raise _problem("AN-27", "gpu_hours", "gpu_hours is not a positive number",
                                "send the campaign's GPU budget in hours")
             settings.update(round_mde=float(round_mde), gpu_hours=float(gpu_hours))
             settings["round_gpu_hours"], settings["closing_gpu_hours"] = _gpu_estimates(
@@ -787,14 +800,14 @@ class KeeperState:
             existing = self.campaigns._load(campaign_id)
             if existing is not None:
                 if {k: existing.get(k) for k in settings} != settings:
-                    raise _problem("AN-26", "campaign", "this campaign is already open with other settings",
+                    raise _problem("AN-27", "campaign", "this campaign is already open with other settings",
                                    "use the stored campaign (`campaign_status`), or open a new one on new data")
                 self.campaigns.append_record(campaign_id, existing["open_envelope"])
                 return self._campaign_result(existing)
             rec = self._intake_record(data_sha256)
             if rec is not None:
                 if self.campaigns.by_target_set(rec["sealed_id"]) is not None:
-                    raise _problem("AN-26", "data", "these data already have a campaign (open or closed)",
+                    raise _problem("AN-27", "data", "these data already have a campaign (open or closed)",
                                    "use that campaign; " + NEW_DATA_FIX)
                 if rec.get("closing_sealed_id") is None or rec["first_project_id"] != campaign_id:
                     raise _problem("AN-16", "data", "these data were taken in before, so their sealed rows cannot "
@@ -834,16 +847,16 @@ class KeeperState:
                            "send accept_inconclusive true to go on, or " + NEW_DATA_FIX)
 
     def campaign_add_regression(self, campaign_id: str, raw: bytes, data_sha256: str, *, name: str,
-                                margin: float = 0.05, scorer: str | None = None,
+                                margin: float = DEFAULT_REGRESSION_MARGIN, scorer: str | None = None,
                                 scorer_params: dict | None = None) -> dict:
         """Seal a regression set R from a regression file (non-inferiority plan at `margin`, design section 5.6)
         with its own scorer (default: the claim's scorer, and its parameters when `scorer` is left out); at most
         `MAX_REGRESSION_SETS` per campaign, each name once, only before the confirmation and not after the waiver.
         Refused before anything is stored. Returns `{regression_sealed_id, train_rows, power}`."""
         with self._mutex:
-            doc = self.campaigns.get(campaign_id)
+            doc = self._adopt_confirmation(campaign_id)
             if not (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name)):
-                raise _problem("AN-26", "name", "the name is not 1 to 64 letters, digits, '_', '.' or '-'",
+                raise _problem("AN-27", "name", "the name is not 1 to 64 letters, digits, '_', '.' or '-'",
                                "name the regression set, such as math")
             if not (_num(margin) and 0 < margin <= MAX_MARGIN):
                 raise _problem("AN-7", "margin", f"the margin is not a number above 0 and at most {MAX_MARGIN}",
@@ -857,20 +870,20 @@ class KeeperState:
             self._check_data(raw, data_sha256)
             margin = float(margin)
             if doc["regression"] == "waived":
-                raise _problem("AN-26", "regression", "the campaign was opened with no_regression_guard",
+                raise _problem("AN-27", "regression", "the campaign was opened with no_regression_guard",
                                "open a new campaign without the waiver to add regression sets")
             for reg in doc["regression"]:
                 if reg["name"] == name:
                     if (reg["data_sha256"], reg["margin"], reg["scorer"], reg["scorer_params"]) != \
                             (data_sha256, margin, found["scorer"], found["scorer_params"]):
-                        raise _problem("AN-26", "name", "the campaign has a regression set of this name",
+                        raise _problem("AN-27", "name", "the campaign has a regression set of this name",
                                        "give each regression set its own name")
                     return self._regression_result(reg)
             if doc["confirmation"] is not None or doc["status"] != "open":
-                raise _problem("AN-26", "regression", "the campaign's regression sets were fixed at its confirmation",
+                raise _problem("AN-27", "regression", "the campaign's regression sets were fixed at its confirmation",
                                "open a new campaign on new data for other regression sets")
             if len(doc["regression"]) >= MAX_REGRESSION_SETS:
-                raise _problem("AN-26", "regression", f"the campaign has {MAX_REGRESSION_SETS} regression sets, "
+                raise _problem("AN-27", "regression", f"the campaign has {MAX_REGRESSION_SETS} regression sets, "
                                "the most it takes", "drop a regression set from the plan")
             rec = self._intake_record(data_sha256)
             if rec is not None:
@@ -911,15 +924,82 @@ class KeeperState:
         return any(re.search(rf"(?<![\w.]){r'(?<!\d,)' if f[:1].isdigit() else ''}{re.escape(f)}(?!\w|[.,]\d)",
                              sentence) for f in forms)
 
-    def campaign_confirm(self, campaign_id: str, sentence: str, peer_uid: int) -> dict:
-        """Record and sign the owner's confirmation of the campaign (`campaign_confirmation`): the claim and margins,
-        every data file's hash and sizes, every regression set's name, scorer and margin (or the waiver), the caps,
-        the GPU budget with its round and closing estimates and the start files. The sentence shown to the person must name each of these values (as
-        whole tokens), and `accept_inconclusive` or `no-regression-guard` when the campaign uses them. A campaign
-        with no regression set and no waiver is refused. Returns the envelope; the same confirmation again returns
-        the one on record."""
+    @staticmethod
+    def _confirmation_values(doc: dict) -> dict:
+        """What the person confirms of a campaign (the `campaign_confirmation` record without the sentence and the
+        peer): the claim, the target data and its sealed sizes, the regression sets (or `waived`), the caps, the GPU
+        budget with its estimates, the start files and the options. Nothing in it is derived from a sealed item."""
+        return {"campaign_id": doc["campaign_id"], "claim": doc["claim"],
+                "target": {"data_sha256": doc["data_sha256"], "n_unique": doc["n_unique"],
+                           "s_sealed_id": doc["target_sealed_id"], "c_sealed_id": doc["closing_sealed_id"],
+                           "n_sealed_each": doc["n_sealed_each"], "train_rows": doc["train_rows"],
+                           "round_mde": doc["round_mde"]},
+                "regression": doc["regression"], "caps": doc["caps"], "gpu_hours": doc["gpu_hours"],
+                "round_gpu_hours": doc["round_gpu_hours"], "closing_gpu_hours": doc["closing_gpu_hours"],
+                "start_files": doc["start_files"], "accept_inconclusive": doc["accept_inconclusive"],
+                "no_regression_guard": doc["no_regression_guard"], "approval": doc["approval"]}
+
+    @staticmethod
+    def _confirmation_tokens(doc: dict) -> list[tuple[str, Any]]:
+        """(what, value) of every value the confirmation sentence must name as a whole token."""
+        claim, caps = doc["claim"], doc["caps"]
+        named = [("the target data's sha256", doc["data_sha256"]),
+                 ("the size of S and C", doc["n_sealed_each"]),
+                 ("the claim's scorer", claim["scorer"]), ("the claim's direction", claim["direction"]),
+                 ("the round margin", claim["round_margin"]), ("the closing margin", claim["closing_margin"]),
+                 ("max_rounds", caps["max_rounds"]), ("max_consecutive_fails", caps["max_consecutive_fails"]),
+                 ("the GPU budget (gpu_hours)", doc["gpu_hours"])]
+        named += [(f"start file {name}'s sha256", sha) for name, sha in doc["start_files"]]
+        if doc["accept_inconclusive"]:
+            named.append(("accept_inconclusive", "accept_inconclusive"))
+        if doc["regression"] == "waived":
+            named.append(("the waiver no-regression-guard", "no-regression-guard"))
+        else:
+            for reg in doc["regression"]:
+                named += [(f"regression set {reg['name']}'s name", reg["name"]),
+                          (f"regression set {reg['name']}'s sha256", reg["data_sha256"]),
+                          (f"regression set {reg['name']}'s size", reg["n_sealed"]),
+                          (f"regression set {reg['name']}'s margin", reg["margin"]),
+                          (f"regression set {reg['name']}'s scorer", reg["scorer"])]
+        return named
+
+    def campaign_confirmation_plan(self, campaign_id: str) -> dict:
+        """What the confirmation sentence must show, as the keeper will sign it (`_confirmation_values`): the CLI
+        builds the person's sentence from this, never from a driver-side file. Returns the values and `confirmed`
+        (whether the campaign was confirmed already)."""
         with self._mutex:
-            doc = self.campaigns.get(campaign_id)
+            doc = self._adopt_confirmation(campaign_id)
+            return {**self._confirmation_values(doc), "confirmed": doc["confirmation"] is not None}
+
+    def _adopt_confirmation(self, campaign_id: str) -> dict:
+        """The signed confirmation is committed when it is appended to the campaign's records; a stop before the
+        campaign document noted it leaves `confirmation` null. Note the one signed confirmation now (more than one is
+        damage). Returns the campaign document."""
+        doc = self.campaigns.get(campaign_id)
+        if doc.get("confirmation") is not None:
+            return doc
+        signed = [env for env in self.campaigns.records(campaign_id) if env.get("kind") == "campaign_confirmation"]
+        if not signed:
+            return doc
+        if len(signed) != 1:
+            raise _damaged(f"{self.campaigns._rel(campaign_id)}/records.jsonl")
+        signing.verify(signed[0], self.key.public_key(), kind="campaign_confirmation")
+        doc = {**doc, "confirmation": signing.envelope_sha256(signed[0])}
+        self.campaigns.update(campaign_id, doc)
+        return doc
+
+    def campaign_confirm(self, campaign_id: str, sentence: str, peer_uid: int) -> dict:
+        """Record and sign the owner's confirmation of the campaign (`campaign_confirmation`): the claim (scorer,
+        direction and margins), every data file's hash and sizes, every regression set's name, scorer and margin (or
+        the waiver), the caps, the GPU budget with its round and closing estimates and the start files. The sentence
+        shown to the person must name each value of `_confirmation_tokens` (as whole tokens: the claim's scorer and
+        direction, both margins, max_rounds, max_consecutive_fails, gpu_hours, every start file's sha256, the target's
+        sha256 and sealed size, each regression set's name, sha256, size, margin and scorer), and `accept_inconclusive`
+        or `no-regression-guard` when the campaign uses them. A campaign with no regression set and no waiver is
+        refused. Returns the envelope; the same confirmation again returns the one on record. A confirmation signed
+        before a stop is adopted (`_adopt_confirmation`); another sentence after it is refused."""
+        with self._mutex:
+            doc = self._adopt_confirmation(campaign_id)
             if peer_uid != self.owner_uid:
                 raise _problem("AN-18", "peer", "the confirmation did not come from the owner uid",
                                "confirm the campaign as the user the keeper serves")
@@ -930,52 +1010,29 @@ class KeeperState:
                 raise _problem("AN-18", "regression", "the campaign has no regression set and the person did not "
                                "waive the regression guard", "add a regression set, or open the campaign with "
                                "no_regression_guard (the person's choice)")
-            claim = doc["claim"]
-            named = [("the target data's sha256", doc["data_sha256"]),
-                     ("the size of S and C", doc["n_sealed_each"]),
-                     ("the round margin", claim["round_margin"]), ("the closing margin", claim["closing_margin"])]
-            if doc["accept_inconclusive"]:
-                named.append(("accept_inconclusive", "accept_inconclusive"))
-            if doc["regression"] == "waived":
-                named.append(("the waiver no-regression-guard", "no-regression-guard"))
-            else:
-                for reg in doc["regression"]:
-                    named += [(f"regression set {reg['name']}'s name", reg["name"]),
-                              (f"regression set {reg['name']}'s sha256", reg["data_sha256"]),
-                              (f"regression set {reg['name']}'s size", reg["n_sealed"]),
-                              (f"regression set {reg['name']}'s margin", reg["margin"]),
-                              (f"regression set {reg['name']}'s scorer", reg["scorer"])]
-            for what, value in named:
-                if not self._named(sentence, value):
-                    raise _problem("AN-18", "sentence", f"the sentence does not name {what}",
-                                   "show the person every data file's sha256, every sealed set's size, the margins, "
-                                   "each regression set's name and scorer, and the options used, and send that "
-                                   "sentence")
-            record = {"campaign_id": campaign_id, "claim": claim,
-                      "target": {"data_sha256": doc["data_sha256"], "n_unique": doc["n_unique"],
-                                 "s_sealed_id": doc["target_sealed_id"], "c_sealed_id": doc["closing_sealed_id"],
-                                 "n_sealed_each": doc["n_sealed_each"], "train_rows": doc["train_rows"],
-                                 "round_mde": doc["round_mde"]},
-                      "regression": doc["regression"], "caps": doc["caps"], "gpu_hours": doc["gpu_hours"],
-                      "round_gpu_hours": doc["round_gpu_hours"], "closing_gpu_hours": doc["closing_gpu_hours"],
-                      "start_files": doc["start_files"], "accept_inconclusive": doc["accept_inconclusive"],
-                      "no_regression_guard": doc["no_regression_guard"], "approval": doc["approval"],
-                      "sentence": sentence, "peer_uid": peer_uid}
+            record = {**self._confirmation_values(doc), "sentence": sentence, "peer_uid": peer_uid}
             signed = [env for env in self.campaigns.records(campaign_id) if env.get("kind") == "campaign_confirmation"]
             same = [env for env in signed if {k: v for k, v in env["record"].items() if k != "utc"} == record]
             if same:                                      # the same confirmation again (or after a crash): adopt it
                 env = same[0]
             elif signed or doc["confirmation"] is not None:
-                raise _problem("AN-26", "campaign", "the campaign was confirmed already",
+                raise _problem("AN-27", "campaign", "the campaign was confirmed already",
                                "a confirmed campaign is fixed; open a new campaign on new data to change it")
             else:
+                for what, value in self._confirmation_tokens(doc):
+                    if not self._named(sentence, value):
+                        raise _problem("AN-18", "sentence", f"the sentence does not name {what}",
+                                       "show the person every data file's sha256, every sealed set's size, the "
+                                       "claim's scorer and direction, the margins, the caps, the GPU budget, the start "
+                                       "files' sha256, each regression set's name and scorer, and the options used "
+                                       "(`campaign_confirmation_plan`), and send that sentence")
                 env = signing.sign(self.key, "campaign_confirmation", {**record, "utc": _utc_now()})
-                self.campaigns.append_record(campaign_id, env)
+                self.campaigns.append_record(campaign_id, env)          # the commit point
             digest = signing.envelope_sha256(env)
             if doc["confirmation"] is None:
                 self.campaigns.update(campaign_id, {**doc, "confirmation": digest})
             elif doc["confirmation"] != digest:
-                raise _problem("AN-26", "campaign", "the campaign was confirmed already",
+                raise _problem("AN-27", "campaign", "the campaign was confirmed already",
                                "a confirmed campaign is fixed; open a new campaign on new data to change it")
             return env
 
@@ -988,19 +1045,20 @@ class KeeperState:
     def campaign_status(self, campaign_id: str) -> dict:
         """What the agent may see of a campaign (design section 5.5): its state, chain head, each round's shown state
         (`SHOWN_ROUND_STATES`: planned, submitted, settled or abandoned; never FAIL versus INCONCLUSIVE) and one
-        `accepted` bit, the caps, the alpha wealth of S, of C and the smallest of the regression sets' (null
-        without one, so a weak set is not singled out) and the GPU hours used (driver-reported and the keeper's own,
-        two decimals); never a score, effect, interval or
-        status reason."""
+        `accepted` bit, the caps, the alpha wealth of S and of C, `r_can_fund` (whether every regression set's ledger
+        can still fund a round test and the closing test after it, `campaign_rules.r_can_fund`; null when the guard
+        was waived: one bit, so no set's wealth or which set ran low is shown) and the GPU hours used (the
+        driver-reported ones plus the keeper's own, two decimals); never a score, effect, interval or status
+        reason."""
         with self._mutex:
             doc = self._sync_rounds(campaign_id)
             rounds = [{"n": r.get("n", i), "state": self._shown_state(r), "accepted": r.get("accepted") is True}
                       for i, r in enumerate(self.campaigns.rounds(campaign_id), 1)]
             regs = doc["regression"] if isinstance(doc["regression"], list) else []
-            r_wealth = [self._wealth(self._attempts(r["sealed_id"])) for r in regs]
             wealth = {"s": self._wealth(self._attempts(doc["target_sealed_id"])),
                       "c": self._wealth(self._attempts(doc["closing_sealed_id"])),
-                      "r": min(r_wealth) if r_wealth else None}
+                      "r_can_fund": all(r_can_fund(self._wealth(self._attempts(r["sealed_id"]))) for r in regs)
+                      if regs else None}
             shown = doc["status"] if doc["status"] != "open" or doc["confirmation"] is not None else \
                 "awaiting_confirmation"
             return {"state": shown,
@@ -1116,17 +1174,17 @@ class KeeperState:
     @staticmethod
     def _check_campaign_open(doc: dict) -> None:
         if doc["confirmation"] is None or doc["status"] != "open":
-            raise _problem("AN-26", "campaign", "the campaign is not confirmed and open",
+            raise _problem("AN-27", "campaign", "the campaign is not confirmed and open",
                            "confirm the campaign first (the person's step); a closed campaign takes no round")
 
     def _admit_next(self, doc: dict, rounds: list[dict]) -> int:
         """The next round's number when the earlier rounds are finished and `campaign_rules.admit_round` admits it
         (sealed attempts: granted ones only, an abandoned round does not count; the consecutive-fail cap; S and R
-        wealth; the GPU reserve); refused (AN-26) otherwise."""
+        wealth; the GPU reserve); refused (AN-27) otherwise."""
         busy = [r["n"] for r in rounds if r["state"] in ("planned", "submitted") or
                 (r["state"] == "passed" and r.get("accepted") is None)]
         if busy:
-            raise _problem("AN-26", "round", f"round {busy[0]} is not finished",
+            raise _problem("AN-27", "round", f"round {busy[0]} is not finished",
                            "finish that round (evaluate and gate) or abandon it before it is submitted")
         settled = [r for r in rounds if r["state"] != "abandoned"]
         fails = 0
@@ -1182,25 +1240,25 @@ class KeeperState:
                 raise _problem("AN-18", "peer", "the approval did not come from the owner uid",
                                "approve the round as the user the keeper serves")
             if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
-                raise _problem("AN-26", "round", "the round is not a positive whole number",
+                raise _problem("AN-27", "round", "the round is not a positive whole number",
                                "send the number of the round to approve")
             if not (isinstance(sentence, str) and sentence.strip() and len(sentence) <= MAX_SENTENCE_CHARS):
                 raise _problem("AN-18", "sentence", f"the sentence is not a text of 1 to {MAX_SENTENCE_CHARS} "
                                "characters", "send the plain sentence that was shown to the user")
             rounds = self.campaigns.rounds(campaign_id)
             if any(r["n"] == n for r in rounds):
-                raise _problem("AN-26", "round", f"round {n} was opened already; an approval serves one round once",
+                raise _problem("AN-27", "round", f"round {n} was opened already; an approval serves one round once",
                                "approve the next round (`campaign_round_plan` names it)")
             stored = self._round_approval(campaign_id, n)
             if stored is not None:
                 rec = signing.verify(stored, self.key.public_key(), kind="round_open")
                 if rec.get("sentence") == sentence:                 # the same approval again (or after a stop)
                     return stored
-                raise _problem("AN-26", "approval", f"round {n} was approved already",
+                raise _problem("AN-27", "approval", f"round {n} was approved already",
                                "open the round with the approval on record; each round is approved once")
             self._check_campaign_open(doc)
             if n != len(rounds) + 1:
-                raise _problem("AN-26", "round", f"round {n} is not the campaign's next round",
+                raise _problem("AN-27", "round", f"round {n} is not the campaign's next round",
                                "approve the next round (`campaign_round_plan` names it)")
             self._admit_next(doc, rounds)
             plan = self._round_plan(doc, n)
@@ -1227,7 +1285,8 @@ class KeeperState:
         and the campaign report lists them as `driver-reported`. Returns `{round, gpu_seconds, source,
         gpu_hours_used, gpu_hours_left}`."""
         if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
-            raise _problem("AN-26", "round", "the round is not a positive whole number", "send a round number it opened")
+            raise _problem("AN-27", "round", "the round is not a positive whole number",
+                           "send a round number it opened")
         if not (isinstance(gpu_seconds, int) and not isinstance(gpu_seconds, bool) and
                 0 <= gpu_seconds <= MAX_COMPUTE):
             raise _problem("AN-10", "gpu_seconds", "gpu_seconds is not a whole number >= 0",
@@ -1235,11 +1294,11 @@ class KeeperState:
         with self._mutex:
             doc = self._sync_rounds(campaign_id)
             if doc["status"] != "open":
-                raise _problem("AN-26", "campaign", "the campaign is closing or closed, so it takes no more GPU time",
+                raise _problem("AN-27", "campaign", "the campaign is closing or closed, so it takes no more GPU time",
                                "report GPU time before the campaign is closed")
             found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
             if not found:
-                raise _problem("AN-26", "round", "the campaign has no such round", "send a round number it opened")
+                raise _problem("AN-27", "round", "the campaign has no such round", "send a round number it opened")
             r = found[0]
             if self._project(r["project_id"]).get("enrolment") != {"campaign_id": campaign_id, "round": n}:
                 raise _damaged(f"{self._project_rel(r['project_id'])}/project.json")
@@ -1272,12 +1331,12 @@ class KeeperState:
             self._check_campaign_open(doc)
             if project.get("enrolment") is not None or project.get("attempts") or \
                     project.get("data_sha256") is not None:
-                raise _problem("AN-26", "project", "a round needs a new project: this one was enrolled before, "
+                raise _problem("AN-27", "project", "a round needs a new project: this one was enrolled before, "
                                "holds a sealed attempt or has taken in data", "open a new project for the round")
             n = self._admit_next(doc, rounds)
             approval = self._round_approval(campaign_id, n)
             if approval is None:
-                raise _problem("AN-26", "approval", f"the person has not approved round {n}",
+                raise _problem("AN-27", "approval", f"the person has not approved round {n}",
                                "ask the person to approve the round (`campaign_approve_round`), then open it")
             env = signing.sign(self.key, "round_open", {
                 "campaign_id": campaign_id, "round": n, "step": "open", "project_id": project_id,
@@ -1312,20 +1371,21 @@ class KeeperState:
 
     def campaign_round_abandon(self, campaign_id: str, n: int) -> dict:
         """Abandon round n before it is submitted (no sealed attempt was granted): it spends no alpha and does not
-        count as a sealed attempt. After the grant the round runs to its result (AN-26)."""
+        count as a sealed attempt. After the grant the round runs to its result (AN-27)."""
         if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
-            raise _problem("AN-26", "round", "the round is not a positive whole number", "send a round number it opened")
+            raise _problem("AN-27", "round", "the round is not a positive whole number",
+                           "send a round number it opened")
         with self._mutex:
             self._sync_rounds(campaign_id)
             found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
             if not found:
-                raise _problem("AN-26", "round", "the campaign has no such round", "send a round number it opened")
+                raise _problem("AN-27", "round", "the campaign has no such round", "send a round number it opened")
             r = found[0]
             if r["state"] == "planned":
                 r = {**r, "state": "abandoned", "accepted": False}
                 self.campaigns.put_round(campaign_id, n, r)
             if r["state"] != "abandoned":
-                raise _problem("AN-26", "round", f"round {n} was submitted (a sealed attempt was granted), so it can "
+                raise _problem("AN-27", "round", f"round {n} was submitted (a sealed attempt was granted), so it can "
                                "no longer be abandoned", "gate the attempt; its result settles the round")
             return {"round": n, "state": "abandoned"}
 
@@ -1753,6 +1813,26 @@ class KeeperState:
                 self._close_set(stored["sealed_id"])
                 self._append_record(stored["project_id"], stored["envelope"])
 
+    def _repair_campaign_opens(self) -> None:
+        """After a stop between storing a campaign or a round (the commit point) and appending its signed open
+        envelope (`campaign_open`, `round_open` with step `open`): append each envelope a stored document holds to the
+        campaign's records and, for a round, enrol its project and copy the envelope into the project's records; note
+        a confirmation that was appended but not noted (`_adopt_confirmation`). Repeated safely; a document that holds
+        no envelope (a damaged or foreign one) is left alone."""
+        for campaign_id in self.campaigns.ids():
+            doc = self.campaigns.get(campaign_id)
+            if isinstance(doc.get("open_envelope"), dict):
+                self.campaigns.append_record(campaign_id, doc["open_envelope"])
+            if "confirmation" in doc:
+                self._adopt_confirmation(campaign_id)
+            for r in self.campaigns.rounds(campaign_id):
+                env, pid, n = r.get("open_envelope"), r.get("project_id"), r.get("n")
+                if not (isinstance(env, dict) and isinstance(pid, str) and _SHA.fullmatch(pid) and isinstance(n, int)):
+                    continue
+                self.campaigns.append_record(campaign_id, env)
+                if self._read_json(f"{self._project_rel(pid)}/project.json", SCHEMA_PROJECT) is not None:
+                    self._enrol(pid, campaign_id, n, env)
+
     def _repair_round_results(self) -> None:
         """After a crash between storing a round result and appending it: append it to the project's and the
         campaign's records. A round result never closes a set (Review Focus 3)."""
@@ -2100,9 +2180,11 @@ class KeeperState:
         return att
 
     def _score(self, att: dict, full: dict, found: tuple[scorers.ScorerSpec, dict], fn: Any, base_rec: dict,
-               cand_rec: dict, ev: dict, copies: Path, *, batch: BatchGenerator | None = None) -> None:
+               cand_rec: dict, ev: dict, copies: Path, *, batch: BatchGenerator | None = None,
+               keep_copies: bool = False) -> None:
         """Score both arms on the records that name the keeper's copies; each arm's copy is removed (best effort)
-        once it is scored. With `batch`, each arm runs in the keeper's inference container, and each container run
+        once it is scored, unless `keep_copies` (a close's copies serve its C test and every R test; the close
+        removes them). With `batch`, each arm runs in the keeper's inference container, and each container run
         is noted in the attempt (`inference`, signed in its gate record)."""
         spec, params = found
         score = scorers.bind(spec, params)
@@ -2113,9 +2195,11 @@ class KeeperState:
         if self._read_arm(base_rel) is None:                  # scored once per set and key
             records = self._score_arm(att, "baseline", items, generate, base_rec, full, score, spec, batch)
             self._write_arm(base_rel, att["baseline_model_sha256"], records)
-        self._discard_copies(copies / "baseline")
+        if not keep_copies:
+            self._discard_copies(copies / "baseline")
         records = self._score_arm(att, "candidate", items, generate, cand_rec, full, score, spec, batch)
-        self._discard_copies(copies / "candidate")
+        if not keep_copies:
+            self._discard_copies(copies / "candidate")
         self._write_arm(f"{set_rel}/records/{att['j']:06d}.json", att["candidate_model_sha256"], records)
 
     def _score_arm(self, att: dict, arm: str, items: list[dict], generate: Any, rec: dict, full: dict, score: Any,
@@ -2333,6 +2417,35 @@ class KeeperState:
             raise _damaged(rel)
         return arm
 
+    def _model_0(self, campaign_id: str, doc: dict, supplied: Any) -> dict:
+        """model_0's `{record, sha256}` for a campaign test (design section 5.6): the record the keeper kept at the
+        first granted round's `evaluate` on the start files (`_keep_round_models`), never a record sent with the test,
+        so a field added to a sent record never reaches the generator. A sent `baseline` is still taken (the ops kept
+        their arguments) and must list the start files (AN-8). Only when no record is kept (state from before the
+        store) is a sent record used, and only the very record a granted round attempt on the start files ran as its
+        baseline (same sha256); it is then kept. Refused (AN-27) otherwise."""
+        sent = None
+        if supplied is not None:
+            sent = self._arm_args("baseline", supplied)
+            if self._declared_files(sent[0]) != doc["start_files"]:
+                raise _problem("AN-8", "baseline.record.files", "the baseline's files are not the campaign's start "
+                               "files; every regression and closing test compares with the start model (model_0)",
+                               "send the start model's record (the campaign's start files), or leave it out")
+        kept = self._campaign_model(campaign_id, "model_0")
+        if kept is not None:
+            return kept
+        if sent is not None and any(a.get("baseline_model_sha256") == sent[1] and
+                                    a.get("baseline_files") == doc["start_files"]
+                                    for a in self._attempts(doc["target_sealed_id"])):
+            arm_ = {"record": sent[0], "sha256": sent[1]}
+            self._write_json(self._campaign_model_rel(campaign_id, "model_0"), {
+                "schema": SCHEMA_CAMPAIGN_MODEL, "schema_version": STATE_SCHEMA_VERSION, "arm": arm_})
+            return arm_
+        raise _problem("AN-27", "regression", "the keeper holds no record of the campaign's start model (model_0), "
+                       "so it cannot run the campaign's tests", "send baseline: the record a round's sealed attempt "
+                       "on the start files used as its baseline, unchanged (`campaign_check_regression`); or close "
+                       "the campaign with abandon_pending or skip_closing_test (the person's step)")
+
     def _keep_round_models(self, campaign_id: str, n: int, base_files: list, base: tuple[dict, str],
                            cand: tuple[dict, str]) -> None:
         """At `evaluate` of round n, right after the grant (a refused request keeps nothing), with both arms' records
@@ -2365,10 +2478,11 @@ class KeeperState:
         model_0, cand = self._campaign_model(cid, "model_0"), self._campaign_model(cid, f"round-{n}")
         if model_0 is None or cand is None:
             what = "the campaign's start model (model_0)" if model_0 is None else f"round {n}'s candidate"
-            raise _problem("AN-26", "regression", f"the keeper holds no record of {what}, so it cannot run round "
-                           f"{n}'s regression check", "send the check with `campaign_check_regression` (model_0's "
-                           "record, whose files must be the start files, and the round's candidate), then report "
-                           "again; or close the campaign with abandon_pending (the person's step)")
+            raise _problem("AN-27", "regression", f"the keeper holds no record of {what}, so it cannot run round "
+                           f"{n}'s regression check", "send the check with `campaign_check_regression` (baseline: the "
+                           "record round 1's sealed attempt used as its baseline, unchanged; candidate: the round's "
+                           "candidate), then report again; or close the campaign with abandon_pending (the person's "
+                           "step)")
         self.campaign_check_regression(cid, n, model_0, cand)
 
     # ---- the regression guard: campaign-owned non-inferiority tests (design section 5.2, 5.6; K7) -----------------
@@ -2381,38 +2495,38 @@ class KeeperState:
         final `round_result` is signed (the latest wins) and the chain head moves for an accepted round. Returns
         `{held}` only, never a set's own result. Idempotent and resumable (a client that gave up waiting may
         send the same request again): a set tested before (also before a crash) is not tested
-        again, and a finished check returns its stored result. `baseline` is model_0's record (its files must be the
-        start files), `candidate` the round's candidate record (the one its sealed attempt tested)."""
+        again, and a finished check returns its stored result. `candidate` is the round's candidate record (the one
+        its sealed attempt tested, by its sha256). The baseline of every test is the model_0 record the keeper kept at
+        round 1's `evaluate` (`_model_0`); the `baseline` sent is only checked to list the start files."""
         if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
-            raise _problem("AN-26", "round", "the round is not a positive whole number",
+            raise _problem("AN-27", "round", "the round is not a positive whole number",
                            "send a round number it opened")
         with self._mutex:
             doc = self._sync_rounds(campaign_id)
             regs = doc["regression"] if isinstance(doc["regression"], list) else []
             if not regs:
-                raise _problem("AN-26", "regression", "the campaign has no regression sets (the person waived the "
+                raise _problem("AN-27", "regression", "the campaign has no regression sets (the person waived the "
                                "guard), so a round's result is final at its round test",
                                "write the round result (`report`)")
             found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
             if not found:
-                raise _problem("AN-26", "round", "the campaign has no such round", "send a round number it opened")
+                raise _problem("AN-27", "round", "the campaign has no such round", "send a round number it opened")
             rnd = found[0]
             if doc["status"] != "open":
-                raise _problem("AN-26", "campaign", "the campaign is closing or closed; its sets take no further test",
+                raise _problem("AN-27", "campaign", "the campaign is closing or closed; its sets take no further test",
                                "read the campaign report (`campaign_close` returns the stored one)")
             done = rnd.get("regression")
             if isinstance(done, dict) and isinstance(done.get("held"), bool):      # finished: its stored result
                 self._finish_regression(campaign_id, rnd)
                 return {"held": done["held"]}
             if doc["status"] != "open" or rnd["state"] != "passed" or rnd.get("accepted") is not None:
-                raise _problem("AN-26", "round", f"round {n} has no sealed attempt that settled as passed and waits "
+                raise _problem("AN-27", "round", f"round {n} has no sealed attempt that settled as passed and waits "
                                "for its regression check; regression sets are tested only after a round test passed",
                                "evaluate and gate the round's attempt first; a round whose test did not pass is final")
             s_att = [a for a in self._attempts(doc["target_sealed_id"]) if a["attempt_id"] == rnd["attempt_id"]]
             if not s_att:
                 raise _damaged(self.campaigns._round_rel(campaign_id, n))
             _, cand_sha = self._arm_args("candidate", candidate)
-            _, base_sha = self._arm_args("baseline", baseline)
             if cand_sha != s_att[0]["candidate_model_sha256"]:
                 raise _problem("AN-8", "candidate.sha256", f"the candidate is not the model round {n}'s sealed attempt "
                                "tested", "send the round's candidate record unchanged")
@@ -2420,6 +2534,8 @@ class KeeperState:
             if source is None:
                 raise _damaged(self._registration_rel(rnd["project_id"], s_att[0]["registration_hash"]))
             source = source["registration"]
+            model_0 = self._model_0(campaign_id, doc, baseline)
+            base_sha = model_0["sha256"]
             for reg_set in regs:                     # every set's registration is checked before the first spend
                 if not self._round_tests(campaign_id, reg_set, n):
                     self._check_registration(*self._regression_check_args(doc, reg_set),
@@ -2437,7 +2553,7 @@ class KeeperState:
                     held = False
                     continue
                 else:
-                    att = self._regression_test(campaign_id, reg_set, purpose="round", n=n, baseline=baseline,
+                    att = self._regression_test(campaign_id, reg_set, purpose="round", n=n, baseline=model_0,
                                                 candidate=candidate, candidate_files=rnd["candidate_files"],
                                                 source=source)
                 attempts.append(att["attempt_id"])
@@ -2492,7 +2608,8 @@ class KeeperState:
         return digest
 
     def _regression_test(self, campaign_id: str, reg_set: dict, *, purpose: str, n: int | None, baseline: dict,
-                         candidate: dict, candidate_files: list, source: dict) -> dict:
+                         candidate: dict, candidate_files: list, source: dict,
+                         arms: tuple[dict, dict, Path] | None = None) -> dict:
         """One campaign-owned test of a regression set (round n's check, or the closing test, K8): the campaign's
         non-inferiority registration, checked and stored under the campaign; at most `max_rounds` round tests and
         `max_rounds + 1` tests in all per set (the last one for the closing test); then `_campaign_test`. Returns
@@ -2513,31 +2630,19 @@ class KeeperState:
         cap = doc["caps"]["max_rounds"]
         if len(mine) >= cap + 1 or sum(a.get("purpose") == purpose for a in mine) >= \
                 (cap if purpose == "round" else 1):
-            raise _problem("AN-26", "regression", f"a regression set takes at most {cap + 1} tests in this campaign "
+            raise _problem("AN-27", "regression", f"a regression set takes at most {cap + 1} tests in this campaign "
                            f"(one per round, max_rounds {cap}, and one closing test), and its tests of this kind "
                            "are used up", "nothing more can be tested on the regression sets; close the campaign")
         reg = self._regression_registration(doc, reg_set, source, base_sha)
         self._check_registration(*self._regression_check_args(doc, reg_set), reg, regression=(doc, reg_set))
         return self._campaign_test(campaign_id, sealed_id, reg, purpose=purpose, n=n, baseline=baseline,
-                                   candidate=candidate, candidate_files=candidate_files, what="a regression set")
+                                   candidate=candidate, candidate_files=candidate_files, what="a regression set",
+                                   arms=arms)
 
-    def _campaign_test(self, campaign_id: str, sealed_id: str, reg: dict, *, purpose: str, n: int | None,
-                       baseline: dict, candidate: dict, candidate_files: list, what: str) -> dict:
-        """One campaign-owned sealed test under the campaign's own checked registration `reg` (a regression set's or
-        the closing set's): both arms copied and checked by file hash (baseline: the start files, model_0;
-        candidate: `candidate_files`) before the grant; the bid of the set's own ledger granted to the attempt whose
-        `owner` is the campaign; both arms scored (model_0 once per set and key); then gated and settled. An
-        exception while scoring settles the attempt as not passed (its class is never shown). Returns the settled
-        attempt."""
-        doc = self.campaigns.get(campaign_id)
-        if sealed_id == doc["closing_sealed_id"] and (purpose != "closing" or self._attempts(sealed_id)):
-            raise _problem("AN-26", "closing", "the closing set C is tested once, by the campaign's close",
-                           "read the campaign report")                # defence in depth: C's one test
-        base_rec, base_sha = self._arm_args("baseline", baseline)
-        cand_rec, cand_sha = self._arm_args("candidate", candidate)
-        if cand_sha == base_sha:
-            raise _problem("AN-8", "candidate", "the candidate and the baseline are the same model",
-                           "send the trained candidate's record")
+    def _test_plan(self, reg: dict, base_rec: dict, cand_rec: dict) -> tuple[Any, Any, Any, dict]:
+        """The checks of a campaign test that need no file (before the grant, and before a close commits `closing`):
+        the keeper serves the registered pack's generator, both records name it, the registered evaluator is a scorer
+        the keeper runs, and a batch generator takes both records. Returns `(fn, gen, found, ev)`."""
         served = registered_generator(reg)
         fn = scenario_generators().get(served[1]) if served else None
         gen = scenario_batch_generators().get(served[1]) if served else None
@@ -2555,21 +2660,62 @@ class KeeperState:
                            "keeper runs", "add the regression set with a scorer the keeper serves")
         if gen is not None:
             self._check_batch(base_rec, cand_rec)
-        copies = self.dir / MODELS_DIR / secrets.token_hex(16)
+        return fn, gen, found, ev
+
+    def _copy_arms(self, doc: dict, base_rec: dict, cand_rec: dict, candidate_files: list,
+                   copies: Path) -> tuple[dict, dict]:
+        """Copy both arms of a campaign test into `copies` and check them by the copies' hashes (AN-8): the baseline
+        is the campaign's start files (model_0), the candidate `candidate_files`. Returns `(runs, files)`. A file
+        system error is a refusal that names its class only."""
         try:
             (self.dir / MODELS_DIR).mkdir(mode=0o700, exist_ok=True)
             copies.mkdir(mode=0o700)
-            runs, files = {}, {}
-            for arm, model_rec in (("baseline", base_rec), ("candidate", cand_rec)):   # before the grant
-                runs[arm], files[arm] = self._model_files(arm, model_rec, copies / arm)
-            if files["baseline"] != doc["start_files"]:
-                raise _problem("AN-8", "baseline.record.files", f"the baseline's {len(files['baseline'])} files are "
-                               f"not the {len(doc['start_files'])} files of the campaign's start model; every "
-                               "regression test compares with the start model (model_0)",
-                               "send the start model's record (the campaign's start files)")
-            if files["candidate"] != candidate_files:
-                raise _problem("AN-8", "candidate.record.files", f"the candidate's {len(files['candidate'])} files "
-                               "are not the files of the model under test", "send the tested candidate's record")
+        except OSError as exc:
+            raise _problem("AN-12", "models", f"the keeper cannot make its model copy directory "
+                           f"({type(exc).__name__})", "check the keeper's state directory (space, permissions)") \
+                from None
+        runs, files = {}, {}
+        for arm, model_rec in (("baseline", base_rec), ("candidate", cand_rec)):
+            runs[arm], files[arm] = self._model_files(arm, model_rec, copies / arm)
+        if files["baseline"] != doc["start_files"]:
+            raise _problem("AN-8", "baseline.record.files", f"the baseline's {len(files['baseline'])} files are "
+                           f"not the {len(doc['start_files'])} files of the campaign's start model; every "
+                           "regression test compares with the start model (model_0)",
+                           "send the start model's record (the campaign's start files)")
+        if files["candidate"] != candidate_files:
+            raise _problem("AN-8", "candidate.record.files", f"the candidate's {len(files['candidate'])} files "
+                           "are not the files of the model under test", "send the tested candidate's record")
+        return runs, files
+
+    def _campaign_test(self, campaign_id: str, sealed_id: str, reg: dict, *, purpose: str, n: int | None,
+                       baseline: dict, candidate: dict, candidate_files: list, what: str,
+                       arms: tuple[dict, dict, Path] | None = None) -> dict:
+        """One campaign-owned sealed test under the campaign's own checked registration `reg` (a regression set's or
+        the closing set's): the checks of `_test_plan`, both arms copied and checked by file hash (`_copy_arms`:
+        baseline the start files, model_0; candidate `candidate_files`) before the grant, or the copies a close
+        already made and checked (`arms`: `(runs, files, copies)`, owned by the caller); the bid of the set's own
+        ledger granted to the attempt whose `owner` is the campaign; both arms scored (model_0 once per set and key);
+        then gated and settled. An exception while scoring settles the attempt as not passed (its class is never
+        shown). Returns the settled attempt."""
+        doc = self.campaigns.get(campaign_id)
+        if sealed_id == doc["closing_sealed_id"] and (purpose != "closing" or self._attempts(sealed_id)):
+            raise _problem("AN-27", "closing", "the closing set C is tested once, by the campaign's close",
+                           "read the campaign report")                # defence in depth: C's one test
+        base_rec, base_sha = self._arm_args("baseline", baseline)
+        cand_rec, cand_sha = self._arm_args("candidate", candidate)
+        if cand_sha == base_sha:
+            raise _problem("AN-8", "candidate", "the candidate and the baseline are the same model",
+                           "send the trained candidate's record")
+        fn, gen, found, ev = self._test_plan(reg, base_rec, cand_rec)
+        own = arms is None
+        copies = self.dir / MODELS_DIR / secrets.token_hex(16) if own else arms[2]
+        try:
+            if own:
+                runs, files = self._copy_arms(doc, base_rec, cand_rec, candidate_files, copies)   # before the grant
+            else:
+                runs, files = arms[0], arms[1]
+                if files["candidate"] != candidate_files or files["baseline"] != doc["start_files"]:
+                    raise ValueError("the prepared copies are not this test's arms")    # a caller's bug
             atts = self._attempts(sealed_id)
             wealth = self._wealth(atts)
             if not ai.can_bid(wealth):
@@ -2582,12 +2728,14 @@ class KeeperState:
                               files=files, campaign={"owner": {"kind": "campaign", "id": campaign_id},
                                                      "purpose": purpose, "round": n})
             try:
-                self._score(att, reg, found, fn, runs["baseline"], runs["candidate"], ev, copies, batch=gen)
+                self._score(att, reg, found, fn, runs["baseline"], runs["candidate"], ev, copies, batch=gen,
+                            keep_copies=not own)
             except Exception:                   # after the grant: settles as not passed (records missing)
                 pass
             return self._settle(att)
         finally:
-            self._discard_copies(copies)
+            if own:
+                self._discard_copies(copies)
 
     def _finish_regression(self, campaign_id: str, rnd: dict) -> None:
         """After the round's acceptance was committed: sign its final round result (unless the round notes the one
@@ -2693,41 +2841,55 @@ class KeeperState:
                              registered_generator(source), evaluator, KEEPER_SIGNED_BY, clause=clause)
 
     def campaign_close(self, campaign_id: str, final: dict | None = None, baseline: dict | None = None, *,
-                       abandon_pending: bool = False, peer_uid: int | None = None) -> dict:
+                       abandon_pending: bool = False, skip_closing_test: bool = False,
+                       peer_uid: int | None = None) -> dict:
         """Close the campaign and sign its report (`campaign_report`); free at any time (no cap, approval or
         admission applies; only the closing tests spend, on their own sets). A closed campaign returns its stored
         report, whatever is sent.
 
         Before anything else: an open round attempt on S settles (as on any op on the set: gated when its records
         were stored, else not passed); a round whose round test passed and whose regression check has not run
-        refuses the close (AN-26: run `campaign_check_regression` first, its R alpha was reserved at round open),
+        refuses the close (AN-27: run `campaign_check_regression` first, its R alpha was reserved at round open),
         unless the person (owner uid only, AN-18, as `campaign_confirm`) sends `abandon_pending` true: then each such
         round is final as not accepted (reason class `regression_not_checked`, a signed `round_result` with
         `accepted` false, the chain head unchanged), so a check that can never complete (its candidate's files gone,
         its generator removed) never makes the close impossible.
-        With no accepted round the headline is `no_gain_found` and nothing is tested. Otherwise `final` (the final
-        model's `{record, sha256}`, its files the chain head) and `baseline` (model_0's, its files the start files)
-        are required and checked by their declared files (AN-8, nothing spent); every closing registration is
-        checked; then the campaign turns `closing` (no round opens, no set is tested by a round from here), planned
-        rounds are abandoned, C is tested once (final vs model_0, superiority at the closing margin, C's own
-        ledger) and each regression set once (non-inferiority vs model_0 at its margin; not tested when its ledger
-        cannot bid). The report is signed, every set closed, the report stored (the commit point), the campaign
-        `closed` and the report appended to its records. Idempotent: the same request again (a client that gave up
-        waiting) returns the stored report. Returns `{report}`."""
-        if not isinstance(abandon_pending, bool):
-            raise _problem("AN-26", "abandon_pending", "abandon_pending is not true or false",
-                           "send true or false, or leave it out")
-        if abandon_pending and peer_uid != self.owner_uid:
-            raise _problem("AN-18", "peer", "only the person (the owner uid) can close past a pending regression check",
-                           "ask the person to close the campaign with abandon_pending")
+        With no accepted round the headline is `no_gain_found` and nothing is tested. Otherwise the closing tests run
+        on the records the keeper kept at `evaluate` (`_model_0` and `_final_model`: model_0 and the last accepted
+        round's candidate); `final` and `baseline`, when sent, must list the chain head's and the start files (AN-8)
+        and are used only for a campaign whose records were not kept. Before the campaign turns `closing` every
+        check a closing test makes before its grant runs: each closing registration, the generator and evaluator
+        (`_test_plan`), and both models copied into the keeper and checked by the copies' hashes (`_copy_arms`); a
+        refusal there leaves the campaign `open`. Then the campaign turns `closing` (no round opens, no set is tested
+        by a round from here), planned rounds are abandoned, C is tested once (final vs model_0, superiority at the
+        closing margin, C's own ledger) and each regression set once (non-inferiority vs model_0 at its margin; not
+        tested when its ledger cannot bid), all on those copies.
+
+        When the closing test can never run (the chain head's files deleted, the pack removed), the person (owner
+        uid only, AN-18) sends `skip_closing_test` true: nothing more is tested, the headline is
+        `closing_test_not_run` (never PASS) and the report's `closing_test` states the reason class
+        (`CLOSING_SKIP_REASONS`, found without copying the models). Tests a stopped close already made stay in the
+        exported ledgers.
+
+        The report is signed, every set closed, the report stored (the commit point), the campaign `closed` and the
+        report appended to its records. Idempotent: the same request again (a client that gave up waiting) returns
+        the stored report. Returns `{report}`."""
+        for key, flag in (("abandon_pending", abandon_pending), ("skip_closing_test", skip_closing_test)):
+            if not isinstance(flag, bool):
+                raise _problem("AN-27", key, f"{key} is not true or false", "send true or false, or leave it out")
+            if flag and peer_uid != self.owner_uid:
+                raise _problem("AN-18", "peer", f"only the person (the owner uid) can close with {key}",
+                               f"ask the person to close the campaign with {key}")
         with self._mutex:
             doc = self.campaigns.get(campaign_id)
             stored = self._stored_campaign_report(campaign_id)
             if stored is not None:
                 self._finish_close(campaign_id, stored["envelope"])
                 return {"report": stored["envelope"]}
-            final_arg = self._arm_args("final", final) if final is not None else None
-            base_arg = self._arm_args("baseline", baseline) if baseline is not None else None
+            if final is not None:
+                self._arm_args("final", final)
+            if baseline is not None:
+                self._arm_args("baseline", baseline)
             self._check_set(doc["target_sealed_id"])
             self._settle_open(doc["target_sealed_id"])          # an open round attempt settles (F6)
             doc = self._sync_rounds(campaign_id)
@@ -2739,7 +2901,7 @@ class KeeperState:
             rounds = self.campaigns.rounds(campaign_id)
             pending = [r["n"] for r in rounds if r["state"] == "passed" and r.get("accepted") is None]
             if pending and not abandon_pending:
-                raise _problem("AN-26", "round", f"round {pending[0]} passed its round test and waits for its "
+                raise _problem("AN-27", "round", f"round {pending[0]} passed its round test and waits for its "
                                "regression check", "run the round's regression check (`campaign_check_regression`), "
                                "then close the campaign; if it can never complete, the person may close with "
                                "abandon_pending")
@@ -2747,28 +2909,42 @@ class KeeperState:
             head = head[-1] if head else None
             regs = doc["regression"] if isinstance(doc["regression"], list) else []
             plan: dict = {}
-            if head is not None:
-                plan = self._closing_plan(campaign_id, doc, head, final_arg, base_arg, regs)
-            for r in rounds:                                     # the person's abandon_pending: final, not accepted
-                if r["n"] in pending:
-                    r = {**r, "accepted": False, "regression": {"held": False, "attempts": [None] * len(regs),
-                                                                "not_checked": True}}
-                    self.campaigns.put_round(campaign_id, r["n"], r)          # the commit point of the round
-                    self._finish_regression(campaign_id, r)                   # its round result, accepted false
-            doc = self.campaigns.get(campaign_id)
-            rounds = self.campaigns.rounds(campaign_id)
-            if doc["status"] == "open":                          # the commit point: no round opens from here
-                doc = {**doc, "status": "closing"}
-                self.campaigns.update(campaign_id, doc)
-            for r in rounds:
-                if r["state"] == "planned":                      # nothing was granted: abandoned, free
-                    self.campaigns.put_round(campaign_id, r["n"], {**r, "state": "abandoned", "accepted": False,
-                                                                   "abandoned_at_close": True})
-            c_att, r_atts = None, []
-            if head is not None:
-                c_att, r_atts = self._closing_tests(campaign_id, doc, plan, final, baseline, regs)
-            report = self._build_campaign_report(campaign_id, self.campaigns.get(campaign_id), head, plan, c_att,
-                                                 r_atts)
+            skipped = None
+            arms = None
+            copies = None
+            try:
+                if head is not None and skip_closing_test:
+                    skipped = self._skip_reason(campaign_id, doc, head, final, baseline, regs)
+                elif head is not None:
+                    plan = self._closing_plan(campaign_id, doc, head, final, baseline, regs)
+                    if plan["to_test"]:                      # copied and hashed before the campaign turns closing
+                        copies = self.dir / MODELS_DIR / secrets.token_hex(16)
+                        runs, files = self._copy_arms(doc, plan["baseline"]["record"], plan["final"]["record"],
+                                                      doc["chain_head"], copies)
+                        arms = (runs, files, copies)
+                for r in rounds:                                 # the person's abandon_pending: final, not accepted
+                    if r["n"] in pending:
+                        r = {**r, "accepted": False, "regression": {"held": False, "attempts": [None] * len(regs),
+                                                                    "not_checked": True}}
+                        self.campaigns.put_round(campaign_id, r["n"], r)          # the commit point of the round
+                        self._finish_regression(campaign_id, r)                   # its round result, accepted false
+                doc = self.campaigns.get(campaign_id)
+                rounds = self.campaigns.rounds(campaign_id)
+                if doc["status"] == "open":                      # the commit point: no round opens from here
+                    doc = {**doc, "status": "closing"}
+                    self.campaigns.update(campaign_id, doc)
+                for r in rounds:
+                    if r["state"] == "planned":                  # nothing was granted: abandoned, free
+                        self.campaigns.put_round(campaign_id, r["n"], {**r, "state": "abandoned", "accepted": False,
+                                                                       "abandoned_at_close": True})
+                c_att, r_atts = None, []
+                if head is not None and skipped is None:
+                    c_att, r_atts = self._closing_tests(campaign_id, doc, plan, regs, arms)
+                report = self._build_campaign_report(campaign_id, self.campaigns.get(campaign_id), head, plan, c_att,
+                                                     r_atts, skipped=skipped)
+            finally:
+                if copies is not None:
+                    self._discard_copies(copies)
             env = signing.sign(self.key, "campaign_report", report)
             for sealed_id in self._campaign_sets(doc):           # never a stored report on an open set
                 self._close_set(sealed_id)
@@ -2778,54 +2954,106 @@ class KeeperState:
             self._finish_close(campaign_id, env)
             return {"report": env}
 
-    def _closing_plan(self, campaign_id: str, doc: dict, head: dict, final_arg: tuple | None,
-                      base_arg: tuple | None, regs: list[dict]) -> dict:
-        """Before anything is spent: the final model is the chain head and the baseline is model_0 by their
-        declared files (AN-8), and every closing registration still to be tested passes its check. Returns
-        `{final_sha, base_sha, source}`."""
-        for name, arg in (("final", final_arg), ("baseline", base_arg)):
-            if arg is None:
-                raise _problem("AN-8", name, f"a round was accepted, so the closing test needs the {name} model",
-                               "send final (the chain head's record) and baseline (model_0's record)")
-        if self._declared_files(final_arg[0]) != doc["chain_head"]:
-            raise _problem("AN-8", "final.record.files", "the final model's files are not the campaign's chain head "
-                           f"(the candidate of round {head['n']}, the last accepted round)",
-                           "send the chain head's record (`campaign_status` names its files)")
-        if self._declared_files(base_arg[0]) != doc["start_files"]:
-            raise _problem("AN-8", "baseline.record.files", "the baseline's files are not the campaign's start "
-                           "files; the closing tests compare the final model with the start model (model_0)",
-                           "send the start model's record (the campaign's start files)")
+    def _final_model(self, campaign_id: str, doc: dict, head: dict, final: Any) -> dict:
+        """The final model's `{record, sha256}` for the closing tests: the candidate record the keeper kept at the
+        last accepted round's `evaluate` (`round-<n>`). A sent `final` must list the chain head's files (AN-8); it is
+        used only when no record is kept, and only when it is the very record that round's sealed attempt tested."""
+        sent = None
+        if final is not None:
+            sent = self._arm_args("final", final)
+            if self._declared_files(sent[0]) != doc["chain_head"]:
+                raise _problem("AN-8", "final.record.files", "the final model's files are not the campaign's chain "
+                               f"head (the candidate of round {head['n']}, the last accepted round)",
+                               "send the chain head's record (`campaign_status` names its files), or leave it out")
+        kept = self._campaign_model(campaign_id, f"round-{head['n']}")
+        if kept is not None:
+            return kept
+        tested = [a.get("candidate_model_sha256") for a in self._attempts(doc["target_sealed_id"])
+                  if a["attempt_id"] == head.get("attempt_id")]
+        if sent is not None and tested == [sent[1]]:
+            return {"record": sent[0], "sha256": sent[1]}
+        raise _problem("AN-8", "final", "a round was accepted, and the keeper holds no record of its candidate, so "
+                       "the closing test needs the final model", "send final: the record of the last accepted "
+                       "round's candidate, unchanged (its sealed attempt tested it)")
+
+    def _closing_plan(self, campaign_id: str, doc: dict, head: dict, final: Any, baseline: Any,
+                      regs: list[dict]) -> dict:
+        """Before anything is spent or the campaign turns `closing`: the final model and model_0 (`_final_model`,
+        `_model_0`), the head round's registration (the deployment and generator every closing test uses), and for
+        every closing test still to run its registration checked and its generator and evaluator served
+        (`_test_plan`). Returns `{final, baseline, final_sha, base_sha, source, to_test}` (`to_test`: "c" and the
+        regression set names still to test)."""
+        final_arm = self._final_model(campaign_id, doc, head, final)
+        model_0 = self._model_0(campaign_id, doc, baseline)
+        if final_arm["sha256"] == model_0["sha256"]:
+            raise _problem("AN-8", "final", "the final model and model_0 are the same model",
+                           "close without a closing test needs no final model; check the campaign's records")
         s_att = [a for a in self._attempts(doc["target_sealed_id"]) if a["attempt_id"] == head["attempt_id"]]
         source = self._stored_registration(head["project_id"], s_att[0]["registration_hash"]) if s_att else None
         if source is None:
             raise _damaged(self.campaigns._round_rel(campaign_id, head["n"]))
         source = source["registration"]
-        base_sha = base_arg[1]
+        base_sha = model_0["sha256"]
+        to_test = []
         if not self._closing_attempts(campaign_id, doc["closing_sealed_id"]):
             reg = self._closing_registration(doc, source, base_sha)
             rec = self._intake_record(doc["data_sha256"])
             self._check_registration({"project_id": None, "sealed_id": doc["closing_sealed_id"], "attempts": [],
                                       "latest_registration": None}, rec, reg, closing=doc)
+            self._test_plan(reg, model_0["record"], final_arm["record"])
+            to_test.append("c")
         for reg_set in regs:
             if not self._closing_attempts(campaign_id, reg_set["sealed_id"]) and \
                     ai.can_bid(self._wealth(self._attempts(reg_set["sealed_id"]))):
-                self._check_registration(*self._regression_check_args(doc, reg_set),
-                                         self._regression_registration(doc, reg_set, source, base_sha),
-                                         regression=(doc, reg_set))
-        return {"final_sha": final_arg[1], "base_sha": base_sha, "source": source}
+                reg = self._regression_registration(doc, reg_set, source, base_sha)
+                self._check_registration(*self._regression_check_args(doc, reg_set), reg, regression=(doc, reg_set))
+                self._test_plan(reg, model_0["record"], final_arm["record"])
+                to_test.append(reg_set["name"])
+        return {"final": final_arm, "baseline": model_0, "final_sha": final_arm["sha256"], "base_sha": base_sha,
+                "source": source, "to_test": to_test}
 
-    def _closing_tests(self, campaign_id: str, doc: dict, plan: dict, final: dict, baseline: dict,
-                       regs: list[dict]) -> tuple[dict, list[dict | None]]:
-        """The closing test on C and on each regression set; one already made (a close that stopped) is reused, a
-        regression set whose ledger cannot bid is not tested (None)."""
+    def _skip_reason(self, campaign_id: str, doc: dict, head: dict, final: Any, baseline: Any,
+                     regs: list[dict]) -> str:
+        """The reason class of a close without its closing test (`CLOSING_SKIP_REASONS`): the first check of
+        `_closing_plan` that refuses, or a model file the keeper cannot see (`os.stat` only: nothing is copied or
+        hashed), else `person_choice`. Never a path, a message or a sealed value."""
+        try:
+            plan = self._closing_plan(campaign_id, doc, head, final, baseline, regs)
+        except Refused as exc:
+            first = exc.problems[0] if exc.problems else Problem("", "", "", "")
+            if first.rule == "AN-12":
+                return "keeper_state_damaged"
+            if first.field.endswith("generator"):
+                return "generator_not_served"
+            if first.field.startswith("registration."):
+                return "registration_refused"
+            if first.field.endswith("record.files"):
+                return "model_files_mismatch"
+            return "model_records_not_available"
+        for arm_ in (plan["final"], plan["baseline"]):
+            for entry in arm_["record"].get("files") or []:
+                path = entry.get("path") if isinstance(entry, dict) else None
+                try:
+                    if not (isinstance(path, str) and os.path.isfile(path)):
+                        return "model_files_unavailable"
+                    os.stat(path)
+                except OSError:
+                    return "model_files_unavailable"
+        return "person_choice"
+
+    def _closing_tests(self, campaign_id: str, doc: dict, plan: dict, regs: list[dict],
+                       arms: tuple[dict, dict, Path] | None) -> tuple[dict, list[dict | None]]:
+        """The closing test on C and on each regression set, on the copies `campaign_close` checked (`arms`); one
+        already made (a close that stopped) is reused, a regression set whose ledger cannot bid is not tested
+        (None)."""
         c_att = self._closing_attempts(campaign_id, doc["closing_sealed_id"])
         if c_att:
             c_att = c_att[0]
         else:
             reg = self._closing_registration(doc, plan["source"], plan["base_sha"])
             c_att = self._campaign_test(campaign_id, doc["closing_sealed_id"], reg, purpose="closing", n=None,
-                                        baseline=baseline, candidate=final, candidate_files=doc["chain_head"],
-                                        what="the closing set")
+                                        baseline=plan["baseline"], candidate=plan["final"],
+                                        candidate_files=doc["chain_head"], what="the closing set", arms=arms)
         r_atts: list[dict | None] = []
         for reg_set in regs:
             mine = self._closing_attempts(campaign_id, reg_set["sealed_id"])
@@ -2835,8 +3063,9 @@ class KeeperState:
                 r_atts.append(None)                       # the guard cannot be completed: never PASS
             else:
                 r_atts.append(self._regression_test(campaign_id, reg_set, purpose="closing", n=None,
-                                                    baseline=baseline, candidate=final,
-                                                    candidate_files=doc["chain_head"], source=plan["source"]))
+                                                    baseline=plan["baseline"], candidate=plan["final"],
+                                                    candidate_files=doc["chain_head"], source=plan["source"],
+                                                    arms=arms))
         return c_att, r_atts
 
     def _export_ledger(self, sealed_id: str) -> list[dict]:
@@ -2860,9 +3089,10 @@ class KeeperState:
                 "alpha_earned": settle["earned"], "wealth_after": settle["wealth_after"]}
 
     def _build_campaign_report(self, campaign_id: str, doc: dict, head: dict | None, plan: dict,
-                               c_att: dict | None, r_atts: list[dict | None]) -> dict:
+                               c_att: dict | None, r_atts: list[dict | None], *, skipped: str | None = None) -> dict:
         """The campaign report (design section 5.2, 5.4, 5.5, 5.6, AG2, AG5): the headline (PASS only when the
-        closing test on C and every regression set's closing test passed), every round with its state and reason
+        closing test on C and every regression set's closing test passed; `closing_test_not_run` when the person
+        closed without it, `skipped` its reason class, stated in `closing_test`), every round with its state and reason
         class and its alpha, the closing tests (effect, interval and power of C's: the report is the only place
         they appear), every set's ledger exported, GPU time from the keeper's signed records, the known limits.
         Never a sealed item's text."""
@@ -2919,7 +3149,7 @@ class KeeperState:
                                  "planning_alpha": PLANNING_ALPHA, "alpha": c_att["grant"]["record"]["alpha"],
                                  "power": power["power"], "conclusive_expected": power["conclusive_expected"]}}
         r_block = []
-        if head is not None:
+        if head is not None and skipped is None:
             for reg_set, att in zip(regs, r_atts):
                 row = {"name": reg_set["name"], "sealed_id": reg_set["sealed_id"], "margin": reg_set["margin"],
                        "tested": att is not None, "held": None if att is None else att["settle"]["record"]["passed"],
@@ -2933,6 +3163,8 @@ class KeeperState:
                 r_block.append(row)
         if head is None:
             headline = "no_gain_found"
+        elif skipped is not None:
+            headline = "closing_test_not_run"
         elif not c_att["settle"]["record"]["passed"]:
             headline = "closing_test_not_passed"
         elif any(row["held"] is None for row in r_block):
@@ -2967,6 +3199,7 @@ class KeeperState:
              "alphas": [a["envelopes"]["grant"]["record"]["alpha"] for a in lg["attempts"]]}
             for lg in ledgers["regression"]]
         summary = ([texts.REGRESSION_WAIVED] if waived else []) + [texts.HEADLINE_TEXTS[headline]]
+        closing_test = None if skipped is None else {"run": False, "skipped_by": "person", "reason": skipped}
         return {"schema": SCHEMA_CAMPAIGN_REPORT, "schema_version": CAMPAIGN_REPORT_SCHEMA_VERSION,
                 "campaign_id": campaign_id, "headline": headline, "summary": summary,
                 "regression_guard": "waived" if waived else "checked",
@@ -2974,14 +3207,15 @@ class KeeperState:
                 "accept_inconclusive": doc["accept_inconclusive"],
                 "model_0": {"files": doc["start_files"], "model_ref_sha256": plan.get("base_sha")},
                 "final": None if head is None else {"files": doc["chain_head"],
-                                                    "model_ref_sha256": plan["final_sha"]},
+                                                    "model_ref_sha256": plan.get("final_sha")},
                 "rounds": rounds,
-                "closing": {"c": c_block, "regression": r_block},
+                "closing": {"c": c_block, "regression": r_block}, "closing_test": closing_test,
                 "ledgers": ledgers, "registrations": registrations,
                 "gpu": {"keeper": keeper, "keeper_gpu_hours": keeper["gpu_seconds"] / 3600.0,
                         "driver_reported": self._driver_reported(campaign_id), "budget_gpu_hours": doc["gpu_hours"]},
                 "sealed_guarantee": guarantee,
-                "known_limits": texts.campaign_known_limits(guarantee, s_attempts=s_count, regression=limits_r),
+                "known_limits": texts.campaign_known_limits(guarantee, s_attempts=s_count, regression=limits_r,
+                                                            closing_skipped=skipped),
                 "alpha_rule": {"rule": ai.RULE, "initial_wealth": ai.INITIAL_WEALTH, "payout": ai.PAYOUT,
                                "min_bid": ai.MIN_BID, "planning_alpha": PLANNING_ALPHA, "guarantee": ai.GUARANTEE},
                 "keeper": {"fingerprint": signing.fingerprint(self.key),

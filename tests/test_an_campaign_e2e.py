@@ -243,7 +243,7 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
         for part in ("6,380", "1,834", "accept_inconclusive"):
             self.assertIn(part, err)
         self.assertEqual((self.listing("intakes"), self.listing("sets"), self.listing("campaigns")), ([], [], []))
-        self.assertEqual(sorted(p.name for p in small_root.iterdir()), ["campaign.json", "keeper.pub"])
+        self.assertFalse(small_root.exists())       # a refused create leaves no directory bound to no campaign
         self.refusals.clear()           # the sizing refusal names the plannable effect by design (no sealed set yet)
 
         # create (6,380 rows and a 3,190-row regression set), confirm
@@ -269,7 +269,7 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
         self.assertEqual(self.status(root)["rounds"], [{"n": 1, "state": "settled", "accepted": False}])
         with self.assertRaises(Refused) as cm:                   # no regression check after a round that failed
             trust.check_regression(1, arm(model0), arm(self.read(p1, "train", "model")))
-        self.assertEqual((cm.exception.problems[0].rule, cm.exception.problems[0].field), ("AN-26", "round"))
+        self.assertEqual((cm.exception.problems[0].rule, cm.exception.problems[0].field), ("AN-27", "round"))
         self.refusals.append([pr.line() for pr in cm.exception.problems])
 
         models = self.kp.state / "campaigns" / cid.removeprefix("sha256:") / "models"
@@ -323,7 +323,9 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
         # close: round 2's model against model_0 on C and R
         final = self.file("final.json", canonical_json(cand2))
         baseline = self.file("baseline.json", canonical_json(model0))
-        self.cli("campaign", "close", str(root), want=3)                       # an accepted round needs --final
+        wrong = self.file("wrong-final.json", canonical_json(model0))
+        self.cli("campaign", "close", str(root), "--final", str(wrong), want=3)  # a sent final must be the head
+        self.assertEqual(self.status(root)["state"], "open")                    # a refused close stays open
         doc = self.cli("campaign", "close", str(root), "--final", str(final), "--baseline", str(baseline))
         rep = doc["data"]["report"]
         self.assertEqual((rep["headline"], rep["regression_guard"]), ("PASS", "checked"))
