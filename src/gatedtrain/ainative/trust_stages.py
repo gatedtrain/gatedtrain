@@ -368,22 +368,27 @@ def registered_base(full: dict) -> str | None:
 
 
 def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served: tuple[str, str] | None = None,
-                  evaluator: dict | None = None, signed_by: str = "prototype-unsigned") -> dict:
+                  evaluator: dict | None = None, signed_by: str = "prototype-unsigned", *,
+                  clause: dict | None = None) -> dict:
     """`evaluator` is the `scorers.evaluator_entry` of the scorer; absent, exact match without parameters.
-    `signed_by` is `KEEPER_SIGNED_BY` in keeper mode."""
+    `signed_by` is `KEEPER_SIGNED_BY` in keeper mode. `clause` replaces the superiority clause; only the keeper's
+    campaign code passes it (the non-inferiority test of a regression set, design section 5.2 change 5, 5.6), and
+    the keeper refuses a project's registration whose clause is not superiority (AN-7)."""
     if evaluator is None:
         evaluator = scorers.evaluator_entry(scorers.library()[DEFAULT_SCORER], {})
+    if clause is None:
+        clause = {"type": "superiority", "metric": v["scorer"], "direction": v["direction"], "margin": v["margin"],
+                  "alpha": v["alpha"], "power": DEFAULT_POWER, "planning_effect": v["margin"] + DEFAULT_MDE,
+                  "sigma_plan": "fixed", "unit": "item", "samples_per_item": len(dep["eval_seeds"]),
+                  "eval_seeds": list(dep["eval_seeds"]),
+                  "interval": "cluster_bootstrap", "blocking": True}
     return {
         "registration_version": 1,
         "registration_id": f"ainative-{item_set_hash.removeprefix('sha256:')[:16]}",
         "signed_by": signed_by,
         "workflow": "ainative",
         "gate": "quality_gate",
-        "clause": {"type": "superiority", "metric": v["scorer"], "direction": v["direction"], "margin": v["margin"],
-                   "alpha": v["alpha"], "power": DEFAULT_POWER, "planning_effect": v["margin"] + DEFAULT_MDE,
-                   "sigma_plan": "fixed", "unit": "item", "samples_per_item": len(dep["eval_seeds"]),
-                   "eval_seeds": list(dep["eval_seeds"]),
-                   "interval": "cluster_bootstrap", "blocking": True},
+        "clause": dict(clause),
         "margin_justification": f"Margin {v['margin']:g} (fraction of the {v['scorer']} score) as confirmed by the "
                                 "user before any training.",
         "sigma_pilot": {"sigma": PILOT_SIGMA, "source": PILOT_SOURCE},

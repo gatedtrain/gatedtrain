@@ -153,6 +153,11 @@ class CampaignStore:
             self.get(campaign_id)
             return self.state._read_records(f"{self._rel(campaign_id)}/records.jsonl")
 
+    def ids(self) -> list[str]:
+        """The ids of the stored campaigns, sorted."""
+        with self.state._mutex:
+            return sorted(set(self._by_set.values()))
+
     def by_target_set(self, sealed_id: str) -> str | None:
         with self.state._mutex:
             return self._by_set.get(sealed_id)
