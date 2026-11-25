@@ -2,7 +2,7 @@
 revision 27, 05 section 18 campaigns).
 
 The documents are read as text: the README section lists the person's steps and the limits, the changelog has an
-0.7.0 entry for the behaviour changes, the guide quotes the keeper's current guarantee, and CI and the
+0.8.0 entry for the behaviour changes, the guide quotes the keeper's current guarantee, and CI and the
 development guide name the same design revision.
 """
 
@@ -45,8 +45,8 @@ class CampaignDocsTest(unittest.TestCase):
 
     def test_changelog_has_a_0_7_0_entry_for_the_campaign_work(self):
         raw = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        self.assertLess(raw.index("## Changes in 0.7.0"), raw.index("## Changes in 0.6.0"))
-        entry = " ".join(_section(raw, "## Changes in 0.7.0").split())
+        self.assertLess(raw.index("## Changes in 0.8.0"), raw.index("## Changes in 0.6.0"))
+        entry = " ".join(_section(raw, "## Changes in 0.8.0").split())
         for text in ("gatedtrain campaign", "registration.clause.type", "non_inferiority", "equivalence",
                      "campaign_check_regression", "after the close", "report", "FAIL", "INCONCLUSIVE",
                      "under the campaign root", "LONG_OPS", "design revision 27", "0.0815", "OFFLINE_ROUND_LIMIT"):

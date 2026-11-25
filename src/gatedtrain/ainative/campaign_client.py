@@ -55,7 +55,7 @@ BINDING_SCHEMA = "gatedtrain.ainative.campaign_binding"
 SETUP_SCHEMA = "gatedtrain.ainative.campaign_setup"
 SCHEMA_VERSION = 1
 _BINDING_KEYS = frozenset({"schema", "schema_version", "socket", "fingerprint", "campaign_id"})
-CAMPAIGN_KEEPER_VERSION = "0.7.0"          # the first keeper release that serves campaign ops
+CAMPAIGN_KEEPER_VERSION = "0.8.0"          # the first keeper release that serves campaign ops
 
 
 def _private_root(root: Path) -> None:

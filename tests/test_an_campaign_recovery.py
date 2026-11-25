@@ -1,4 +1,4 @@
-"""Campaign fixes from the whole-branch review of 0.7.0 (rulings R1-R8 of the final fix wave).
+"""Campaign fixes from the whole-branch review of 0.8.0 (rulings R1-R8 of the final fix wave).
 
 - R1: a close runs every check a closing test makes before its grant (registrations, generator, evaluator, both models
   copied and hashed) before the campaign turns `closing`, so a refused close leaves it `open`; the person (owner uid)
@@ -79,7 +79,7 @@ class CloseRecoveryTest(Close, unittest.TestCase):
         self.campaign(prefixes=("q",))
         cand = self.accepted_round()
         doc = self.st.campaigns.get(CID)
-        self.st.campaigns.update(CID, {**doc, "status": "closing"})          # committed before the checks (0.7.0rc)
+        self.st.campaigns.update(CID, {**doc, "status": "closing"})          # committed before the checks (an earlier candidate)
         for f in cand["files"]:
             os.unlink(f["path"])
         with self.assertRaises(Refused):

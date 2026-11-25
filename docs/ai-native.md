@@ -427,7 +427,8 @@ and the closing set at most once. `verify` still accepts the revision 25 text of
   long timeout (added to `LONG_OPS`); the ops that may run several sealed tests (`campaign_check_regression`,
   `campaign_close`, `report`) wait one deadline per test, so the client of every project's `report` now waits up to
   four long deadlines.
-- **Older keepers.** The campaign ops need a 0.7.0 keeper; an older one answers `unknown op`, and the CLI says so.
+- **Older keepers.** The campaign ops need a 0.8.0 keeper; an older one answers `unknown op`, and the CLI says so.
+  Scenario packs and the agent that use campaigns pin `gatedtrain>=0.8,<0.9`.
 
 Rules: AN-6, AN-7, AN-8, AN-12, AN-14 to AN-16, AN-18, AN-27 (campaign rules; AN-26 stays the greedy-decoding rule).
 
