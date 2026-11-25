@@ -61,10 +61,23 @@ class TestAnalysisVersion(unittest.TestCase):
     registration, unchanged."""
 
     def test_does_not_follow_the_package_version(self):
-        self.assertEqual(__version__, "0.6.0")
+        self.assertEqual(__version__, "0.7.0")
         self.assertEqual(ANALYSIS_VERSION, "0.3.0")
         self.assertEqual(ANALYSIS_CODE_VERSION, f"{PACKAGE} {ANALYSIS_VERSION}")
         self.assertNotEqual(ANALYSIS_CODE_VERSION, f"{PACKAGE} {__version__}")
+
+    def test_version_matches_pyproject(self):
+        import re
+
+        text = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+        match = re.search(r'^version = "([^"]+)"', text, re.M)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.group(1), __version__)
+        self.assertEqual(__version__, "0.7.0")
+
+    def test_analysis_code_version_is_the_one_of_the_public_0_6_0_release(self):
+        """The campaign work changed no statistic: the literal is the value at public v0.6.0 (commit 6ca8c3c)."""
+        self.assertEqual(ANALYSIS_CODE_VERSION, "gatedtrain 0.3.0")
 
     def test_stub_evaluator_identity_follows_the_analysis_version(self):
         """A Tier A registration pins the stand-in evaluator's identity hash; a package release must not change it."""
