@@ -196,8 +196,8 @@ the kernel gives the keeper's account; a campaign's round set is scored only for
 its closing and regression sets only by its own operations, within the caps the person confirmed, and the closing set
 only once, at its close; the original data file, the metric confirmation, a campaign's confirmation and its round
 approvals are only as strong as the user's own account; a root user, also one reached through sudo, or the keeper's
-own account can break all of it." Reports of a 0.5.0 keeper state the same text without the campaign part; `verify`
-accepts both. A
+own account can break all of it." Reports of 0.5.0 and 0.6.0 keepers state the same text without the campaign part;
+`verify` accepts both. A
 keeper running as the owner's own user (as in the tests) says so instead: "the keeper runs as the owner's own OS
 user, so anything running as the user can read its state and signing key: the records are signed, but nothing is
 sealed (a test or development setup)".
@@ -333,8 +333,8 @@ Rules: AN-9, AN-22 to AN-24 (see the [test reference](../tests/README.md)).
 
 ## Campaigns
 
-A campaign runs several rounds of improving one model against sealed sets that the keeper holds (design revision 27, 05
-section 18). The [README](../README.md#campaigns-preview) lists the person's steps and the defaults; this section says what
+A campaign runs several rounds of improving one model against sealed sets that the keeper holds (design revision 27,
+published with this release, 05 section 18). The [README](../README.md#campaigns-preview) lists the person's steps and the defaults; this section says what
 the keeper enforces, what it exports and where the limits are. It needs a keeper (step 2).
 
 ### Sets, rounds and the close
@@ -346,18 +346,35 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   The project's sealed test is on S, with the current best model as baseline. It must live under the campaign root and
   cannot be one that was enrolled before, holds a sealed attempt or took in data. A round that passes S is checked on
   every R set against the **start** model (`campaign_check_regression`; the enrolled project's `report` runs it and
-  returns the final round result). A round is accepted when S passed and every R set held. The signed round result
-  states only the accepted bit and the alpha numbers; the agent sees nothing else, and `gate` and `status` of an enrolled
-  project no longer show FAIL against INCONCLUSIVE.
-- **Caps** are signed when the person confirms: `max_rounds` (at most 8), `max_consecutive_fails`, the margins, the
-  sampler and the seeds (pinned across the rounds), and the GPU budget with a per-round and a closing estimate. R takes
-  at most `max_rounds` round tests and one closing test per set, S at most `max_rounds`, C exactly one.
+  returns the final round result). A round is accepted when S passed and every R set held; an R set whose alpha
+  ledger can no longer bid is not tested and counts as not held. The signed round result states only the accepted bit
+  and the alpha numbers, and `gate` and `status` of an enrolled project no longer show FAIL against INCONCLUSIVE.
+  `campaign_status` shows each round's state and accepted bit, the alpha wealth of S and C, one bit `r_can_fund`
+  (whether every R set can still fund a round test and the closing test; never an R wealth) and the GPU hours used.
+  These numbers are not scores, but they tell a round that failed on S from one that passed S and failed on R.
+- **Confirmation.** The keeper signs, and the person's sentence must name, the target's and every regression file's
+  sha256 and sealed sizes, the claim's scorer and direction, both margins, `max_rounds` (at most 8),
+  `max_consecutive_fails`, the GPU budget (with a per-round and a closing estimate) and every start file's sha256.
+  `campaign confirm` builds the sentence from `campaign_confirmation_plan`, the values the keeper will sign, never from
+  the driver's `setup.json`. The sampler, the evaluation seeds and the samples per item are not part of the
+  confirmation: the campaign's first granted round pins them and every later round must use the same. R takes at most
+  `max_rounds` round tests and one closing test per set, S at most `max_rounds`, C at most one.
 - **The close** (`campaign close`) tests the final model against the start model once on C (superiority at the closing
-  margin) and once on every R set (non-inferiority), signs the report and closes S, C and R. With no accepted round the
-  headline is `no_gain_found` and nothing is tested. A round that passed S but whose regression check is still pending
-  refuses the close, unless the person passes `--abandon-pending`. After the close `campaign_check_regression` is
-  refused. The headline is one of `PASS`, `no_gain_found`, `closing_test_not_passed`, `regression_guard_not_completed`
-  and `regression_not_held`; a waived guard is stated first in every summary.
+  margin) and once on every R set (non-inferiority), signs the report and closes S, C and R. Every campaign test runs
+  on the model records the keeper kept at `evaluate` (model_0 from the first granted round on the start files, the
+  final model from the last accepted round); a record sent with `--baseline`, `--final` or `campaign_check_regression`
+  must list the right files but is not run. Before the campaign turns `closing` the keeper checks every closing
+  registration, the generator and the evaluator, and copies and hashes both models; a refused close leaves the
+  campaign open, and the closing tests run on those copies. With no accepted round the headline is `no_gain_found` and
+  nothing is tested. A round that passed S but whose regression check is still pending refuses the close, unless the
+  person passes `--abandon-pending`. When the closing test can never run, the person may pass `--skip-closing-test`:
+  nothing more is tested, and the report's `closing_test` names the reason class. After the close
+  `campaign_check_regression` is refused. The headline is one of `PASS`, `no_gain_found`, `closing_test_not_passed`,
+  `regression_guard_not_completed`, `regression_not_held` and `closing_test_not_run` (never a PASS); a waived guard is
+  stated first in every summary.
+- **Repairs at start.** A keeper that stopped between storing a campaign or a round and appending its signed open
+  envelope appends it (and enrols the round's project) when it starts; a confirmation signed before a stop is noted
+  then too.
 - **Ordinary projects cannot register a non-inferiority or an equivalence clause** (`AN-7`, `registration.clause.type`):
   only a campaign's regression sets, which the keeper builds itself, use them.
 
@@ -370,21 +387,32 @@ driver-reported ones, labelled) and the known-limit texts. `campaign verify` che
 fingerprint, that every record is signed and names this campaign, the confirmation equals the open, one approval and one
 open exist per round, the chain of models is unbroken by file hash, every ledger replays and every grant equals the
 bid, the counts are within the caps, each held round has exactly one R test per set against the start model, the
-headline is recomputed, and every round project verifies. Exit 0 needs a keeper under another OS user without rootful
-Docker access; a same-user or rootful keeper, no anchor, or a round project that was not found gives exit 1.
+headline is recomputed, and every round project verifies. It exits 0 when every check passes against an anchor: a
+keeper under another OS user without rootful Docker access, or a fingerprint held out of band (`--fingerprint`, which
+cannot see a deleted record and says so). It exits 1 with no anchor, against a same-user or rootful keeper, when a
+report states another guarantee than the separate-user one (a warning names it), or when a round project was not
+found; 3 on a bad signature or a mismatch.
 
 The keeper's guarantee (see [Guarantee](#guarantee)) carries a campaign clause: a campaign's round set is scored only for
 the round projects it enrolled, its closing and regression sets only by its own operations within the confirmed caps,
-and the closing set only once. `verify` still accepts the revision 25 text of 0.5.0 and 0.6.0 reports.
+and the closing set at most once. `verify` still accepts the revision 25 text of 0.5.0 and 0.6.0 reports.
 
 ### Limits
 
-- **Statistical resolution.** With 600 sealed rows per set (the smallest campaign) the smallest gain that can be seen
-  is about 0.08 (0.0815). A candidate whose R answers equal the start model's exactly has a zero-width interval; the
-  gate returns INCONCLUSIVE, the set counts as not held and the test costs R's alpha wealth.
+- **Statistical resolution.** With 600 sealed rows per set (a target file of about 2,400 rows, which the keeper takes
+  only with `accept_inconclusive` or a larger `round_mde`) the smallest gain that can be seen is about 0.08 (0.0815);
+  with `accept_inconclusive` the keeper takes fewer rows still, and the visible gain grows further. A candidate whose
+  R answers equal the start model's exactly has a zero-width interval; the gate returns INCONCLUSIVE, the set counts
+  as not held and the test costs R's alpha wealth (a known limit; the statistics are unchanged).
+- **Round statistics.** Only the sampler, the evaluation seeds and the samples per item are pinned across rounds; the
+  other statistical fields of a round registration (alpha, interval, planning effect, bootstrap) are checked per
+  registration and may differ between rounds.
 - **Cooperative parts.** The person's confirmation and approvals are only as strong as the user's account.
   `campaign_account_gpu` takes driver-reported GPU seconds; the per-round GPU cap (1.5 times the estimate) and the
-  backend budget setting are the driver's job and not wired yet.
+  backend budget setting are the driver's job and not wired yet. The GPU hours that `campaign_status` and
+  `campaign_round_plan` show include the keeper's own inference time, which grows when it tests the regression sets,
+  so they reveal that a round passed S (as the alpha numbers do). The GPU budget is fixed at the confirmation; a
+  larger budget needs a new campaign.
 - **Offline verify** cannot see a deleted record that nothing else names, and binds a round result to its round by number,
   alpha numbers and time (`OFFLINE_ROUND_LIMIT`); the keeper's own GPU seconds cannot be recomputed offline.
 - **Crashes.** A crash in the middle of a round leaves an open attempt; the next `round-open` is refused until
@@ -392,14 +420,16 @@ and the closing set only once. `verify` still accepts the revision 25 text of 0.
   `crashed`.
 - **Decoding mode.** A campaign pins the sampler and the seeds, but reports and the confirmation sentence do not yet say
   whether the registered decoding is sampled or greedy (a 0.6.0 known limit).
-- **Stages.** Run the regression check before the `report` stage: a stage that is done is not rerun by `rerun`, so a
-  stale round result would not be refreshed. Round projects made in one second with the same goal, data and pipeline
-  share an id, so put the round number in the goal.
+- **Round project ids.** Round projects made in one second with the same goal, data and pipeline share an id, so put
+  the round number in the goal. (The enrolled project's `report` runs the round's regression check itself, so the
+  round result it writes is final.)
 - **Long operations.** `campaign_open`, `campaign_add_regression`, `campaign_check_regression` and `campaign_close` use the
   long timeout (added to `LONG_OPS`); the ops that may run several sealed tests (`campaign_check_regression`,
-  `campaign_close`, `report`) wait one deadline per test.
+  `campaign_close`, `report`) wait one deadline per test, so the client of every project's `report` now waits up to
+  four long deadlines.
+- **Older keepers.** The campaign ops need a 0.7.0 keeper; an older one answers `unknown op`, and the CLI says so.
 
-Rules: AN-7, AN-8, AN-14, AN-18, AN-26.
+Rules: AN-6, AN-7, AN-8, AN-12, AN-14 to AN-16, AN-18, AN-27 (campaign rules; AN-26 stays the greedy-decoding rule).
 
 ## Scenario packs
 

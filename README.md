@@ -82,7 +82,9 @@ look at that data. One campaign seals three kinds of set from your labelled data
 candidate, **C**, which is tested once, at the close, on the final model, and **R**, one or more regression sets that
 the final model must not fall below by more than a stated margin. Each round is an ordinary project that the campaign
 enrols; a round is accepted only if it passes S against the current best model and the R check holds against the start
-model. The agent sees only whether a round was accepted, never a score.
+model. The agent never sees a score, an effect or an interval. It does see whether each round was accepted, the alpha
+numbers of the round's signed result, the alpha wealth of S and C, whether the regression sets can still fund a round,
+and the GPU hours used; from these it can tell whether a round failed on S or passed S and failed on R.
 
 The person takes these steps (every `campaign` command takes the campaign directory, `root`):
 
@@ -94,20 +96,33 @@ gatedtrain campaign confirm ROOT                             # you read the sent
 gatedtrain campaign approve ROOT                             # per-round approval: shows this round's GPU estimate
 gatedtrain campaign round-open ROOT --project ROUND_PROJECT  # the round project lives under ROOT
 gatedtrain campaign status ROOT                              # state, rounds, caps and GPU hours, never a score
-gatedtrain campaign close ROOT --final FINAL.json --baseline START.json   # the one test on C, then the signed report
+gatedtrain campaign close ROOT                               # the one test on C, then the signed report
 gatedtrain campaign report ROOT                              # print the closed campaign's signed report
 gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint FP
 ```
 
 - **Caps and defaults.** `--max-rounds 3` (at most 8) and `--max-consecutive-fails 2`: the campaign stops being open
   to new rounds after that many rounds in a row that were not accepted. `--round-margin 0` (the gain a round must show
-  on S), `--closing-margin 0.05` (the gain the final model must show on C), `--regression-margin 0.05` (the largest
-  drop that still counts as held), `--round-mde 0.05` (the gain the sets are sized for). The GPU budget defaults to
-  (rounds x 0.8 + 0.5) x 1.25 hours; `--no-regression-guard` waives the regression check and every report says so
-  first. A target file needs about 6,380 distinct rows for a 0.05 gain and 3,190 more for a regression set;
-  with less, `--accept-inconclusive` plans the sets for the largest gain the rows support and says so.
+  on S, more than this), `--closing-margin 0` (the gain the final model must show on C, more than this: by default
+  any gain), `--regression-margin 0.05` (the largest drop that still counts as held), `--round-mde 0.05` (the gain the
+  sets are sized for). The GPU budget defaults to (rounds x 0.8 + 0.5) x 1.25 hours, fixed when you confirm;
+  `--no-regression-guard` waives the regression check and every report says so first. A target file needs about
+  6,380 distinct rows to see a 0.05 gain, and each regression set is a separate file of at least 3,190 distinct rows
+  at the default margin; with less, `--accept-inconclusive` plans the sets for the largest gain the rows support and
+  says so.
+- **What you confirm.** `campaign confirm` shows one sentence built from what the keeper will sign (never from a file
+  in the campaign directory): the data hashes and sealed sizes, the scorer and its direction, the margins, the caps,
+  the GPU budget, the start model's file hashes and each regression set. The keeper refuses a sentence that leaves
+  one out.
 - **Per-round approval.** Every round needs your own `campaign approve`, which shows the round's cost and the hours
-  left. The keeper accepts it only from your OS user, and one approval serves one round.
+  left, and one approval serves one round. The keeper takes it only from your OS user, which an agent running as you
+  shares: approval is cooperative, and no MCP tool wraps it.
+- **Closing.** `campaign close` runs the closing tests on the model records the keeper kept when the rounds were
+  evaluated (`--final` and `--baseline` are optional and only checked). It checks and copies both models before the
+  campaign turns `closing`, so a refused close leaves the campaign open. If the closing test can never run (the final
+  model's files are gone, the pack was removed), you can close with `--skip-closing-test`: the headline is then
+  `closing_test_not_run`, never a PASS. `--abandon-pending` closes past a round whose regression check cannot
+  complete.
 - **What it guarantees.** The sealed sets are held and scored by the keeper under its own OS user. A round set is
   scored only for the projects the campaign enrolled, C only once, R only by the campaign's own operations and within
   the caps you confirmed. The agent cannot change the caps, the scorer or the margins after your confirmation. The
@@ -115,21 +130,28 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
   checks the chain of models, the caps and the counts. With a keeper under another OS user and no rootful Docker
   access, the guarantee is the one in [AI-native projects](https://github.com/gatedtrain/gatedtrain/blob/main/docs/ai-native.md#guarantee).
 - **Limits, stated honestly.**
-  - At 600 sealed rows per set (the smallest campaign, about 2,400 rows) the smallest gain that can be seen is about
-    0.08 (0.0815), not 0.05.
+  - Resolution falls with the data. With 600 sealed rows per set (a target file of about 2,400 rows, which the keeper
+    takes only with `--accept-inconclusive` or a larger `--round-mde`) the smallest gain that can be seen is about
+    0.08 (0.0815), not 0.05; the keeper takes still fewer rows with `--accept-inconclusive`, and the gain they can show
+    grows further. Tests on such sets most likely end INCONCLUSIVE.
   - A candidate whose answers on R equal the start model's exactly gets a zero-width interval, which is INCONCLUSIVE,
     and counts as not held; its test also costs R's alpha wealth.
   - Approvals and confirmations are cooperative: they are only as strong as your OS account. GPU hours are
     driver-reported (the keeper adds the hours it saw itself); the per-round project cap (1.5 times the estimate) and
-    the backend budget setting are the driver's job and are not wired yet.
+    the backend budget setting are the driver's job and are not wired yet. The hours the agent sees include the
+    keeper's own, which grow when it tests the regression sets, so they also show that a round passed S.
   - `verify` run offline cannot detect a deleted round result and binds a round result to its round by number and alpha
     numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both. Attempts exist only in the signed report.
   - A crash that leaves an open attempt blocks the next `round-open` until the round's `report` runs.
-  - The sampler and the seeds are pinned across the rounds. The decoding mode (sampled or greedy) is not yet stated in
+  - The first granted round pins the sampler, the evaluation seeds and the samples per item for every later round;
+    the other statistical fields of a round's registration (alpha, interval, planning effect, bootstrap) are checked
+    per registration only and may differ between rounds. The decoding mode (sampled or greedy) is not yet stated in
     reports or in your confirmation sentence.
-  - A campaign is not a proof that the model improved for any purpose beyond C and R: the false-pass rate of an
-    agent that hill-climbs on noise is bounded by the alpha rule and was simulated (0 of 200 campaigns with no true
-    gain), not proved for every agent.
+  - A campaign is not a proof that the model improved for any purpose beyond C and R. The false-pass rate of an agent
+    that hill-climbs on noise was simulated, not proved for every agent: the tests assert that it stays within 0.05
+    plus three standard errors (0 of 200 campaigns with no true gain ended in PASS), that the closing test alone holds
+    that bound when every round is accepted (5 of 400 campaigns), and that a broken procedure exceeds it (a negative
+    control).
 
 See [AI-native projects](https://github.com/gatedtrain/gatedtrain/blob/main/docs/ai-native.md#campaigns) for the
 details.

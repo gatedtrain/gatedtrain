@@ -6,7 +6,8 @@ each rule to its tests.
 
 ## Changes in 0.7.0
 
-Campaigns for the AI-native path (design revision 27; see [Campaigns](docs/ai-native.md#campaigns)). The analysis code
+Campaigns for the AI-native path (design revision 27, published with this release; see
+[Campaigns](docs/ai-native.md#campaigns)). The analysis code
 version stays `gatedtrain 0.3.0`: `gates.py` and the statistics did not change.
 
 New:
@@ -14,18 +15,33 @@ New:
 - `gatedtrain campaign create | add-regression | confirm | approve | round-open | abandon | status | close | report |
   verify`: several rounds of improving one model against sealed sets that the keeper holds (S for the rounds, C once at
   the close, R regression sets), with per-round approval, signed caps, a signed closing report and a verifier.
-- Keeper ops `campaign_open`, `campaign_add_regression`, `campaign_confirm`, `campaign_round_plan`,
-  `campaign_approve_round`, `campaign_round_open`, `campaign_check_regression`, `campaign_account_gpu`,
-  `campaign_close`, `campaign_status`, `campaign_records`, and the signed `campaign_report`.
+- Keeper ops `campaign_open`, `campaign_add_regression`, `campaign_confirmation_plan`, `campaign_confirm`,
+  `campaign_round_plan`, `campaign_approve_round`, `campaign_round_open`, `campaign_round_abandon`,
+  `campaign_check_regression`, `campaign_account_gpu`, `campaign_close`, `campaign_status`, `campaign_records`, and the
+  signed `campaign_report`.
+- The confirmation sentence names, and the keeper requires, the data hashes and sealed sizes, the claim's scorer and
+  direction, both margins, the caps, the GPU budget and every start file's sha256; the CLI builds it from
+  `campaign_confirmation_plan`, never from the driver's `setup.json`.
+- The first granted round pins the sampler, the evaluation seeds and the samples per item for every later round.
+- Every campaign test runs on the model records the keeper kept at `evaluate`; `--final` and `--baseline` of
+  `campaign close` are optional and only checked against the chain head's and the start files.
+- `campaign close` checks and copies both models before the campaign turns `closing`, so a refused close leaves it
+  open; `--skip-closing-test` (the person's) closes without the closing test, with the headline `closing_test_not_run`,
+  never PASS.
+- `campaign_status` shows `r_can_fund` (one bit for all regression sets) instead of an R wealth.
+- A keeper that stopped between storing a campaign or round and appending its open envelope, or before noting a signed
+  confirmation, repairs this when it starts.
 - `campaign_open`, `campaign_add_regression`, `campaign_check_regression` and `campaign_close` are in `LONG_OPS`; the ops
-  that may run several sealed tests wait one long deadline per test.
+  that may run several sealed tests (`SEQUENTIAL_TEST_OPS`: those two and `report`) wait one long deadline per test.
 
 Changes for existing users:
 
 - **Ordinary projects can no longer register a `non_inferiority` or `equivalence` clause** (`AN-7`,
   `registration.clause.type`). Only a campaign's regression sets use them. Reports never showed the clause type.
 - `campaign_check_regression` is refused after the close, even where a stored result exists.
-- The enrolled project's `report` runs the regression check and returns the final round result.
+- The enrolled project's `report` runs the regression check and returns the final round result. `report` is in
+  `SEQUENTIAL_TEST_OPS`, so the client of every project's `report`, campaign or not, now waits up to four long
+  deadlines (`LONG_OP_TIMEOUT_S * (1 + MAX_REGRESSION_SETS)`) before it gives up.
 - `gate` and `status` of an enrolled project no longer show FAIL against INCONCLUSIVE.
 - The keeper's guarantee text has a campaign clause. `verify` still accepts the previous text, so 0.5.0 and 0.6.0
   reports verify as before.
@@ -33,19 +49,26 @@ Changes for existing users:
 
 Known limits (read before running a campaign):
 
-- The smallest campaign (600 sealed rows per set) can see a gain of about 0.08 (0.0815), not 0.05.
+- Resolution falls with the data: 600 sealed rows per set (a target file of about 2,400 rows, taken only with
+  `--accept-inconclusive` or a larger `--round-mde`) can see a gain of about 0.08 (0.0815), not 0.05; with
+  `--accept-inconclusive` the keeper takes fewer rows still, and the visible gain grows further.
 - A candidate whose R answers equal the start model's exactly has a zero-width interval and gets INCONCLUSIVE; the set
   counts as not held and the test costs R's alpha wealth.
 - Confirmations and approvals are cooperative: they are only as strong as the user's account.
 - Offline `verify` cannot detect a deleted record that nothing else names and binds a round result to its round by number
   and alpha numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both.
 - A crash that leaves an open attempt blocks `round-open` until `report` runs.
-- The sampler and the seeds are pinned across the rounds.
+- Only the sampler, the seeds and the samples per item are pinned across rounds; the other statistical fields of a
+  round registration (alpha, interval, planning effect, bootstrap) may differ between rounds.
+- What the agent sees is not a score but is not nothing: the accepted bit, the alpha numbers, the S and C wealth,
+  `r_can_fund` and the GPU hours (which include the keeper's own time on the regression sets) tell a round that
+  failed on S from one that failed on R.
 - GPU hours are driver-reported; the per-round project GPU cap (1.5 times the estimate) and the backend budget setting
-  are the driver's job and not yet wired.
+  are the driver's job and not yet wired. The GPU budget is fixed at the confirmation.
 - Reports and the confirmation do not yet state the decoding mode (the 0.6.0 known limit stays).
 
-Rules: AN-7, AN-8, AN-14, AN-18, AN-26.
+Rules: AN-6, AN-7, AN-8, AN-12, AN-14, AN-15, AN-16, AN-18, AN-27 (the campaign rules; AN-26 stays the
+greedy-decoding rule of 0.6.0).
 
 ## Changes in 0.6.0
 
