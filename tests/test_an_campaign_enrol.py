@@ -44,15 +44,21 @@ def approval(key, campaign: str, n: int) -> dict:
                                             "peer_uid": os.getuid(), "utc": "2026-11-24T00:00:00Z"})
 
 
-def approve(state_dir: Path, campaign: str, n: int) -> None:
-    """Test-only: append the approval to a running keeper's campaign records (K9 replaces this with its op)."""
-    env = approval(signing.load_private_key(state_dir / "keeper.key"), campaign, n)
-    path = state_dir / "campaigns" / campaign.removeprefix("sha256:") / "records.jsonl"
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
-    try:
-        os.write(fd, canonical_json(env) + b"\n")
-    finally:
-        os.close(fd)
+def approval_sentence(plan: dict) -> str:
+    """The sentence the person's CLI step shows: every value the keeper requires, from `campaign_round_plan`."""
+    return (f"I approve round {plan['round']} of campaign {plan['campaign_id']}: about {plan['round_gpu_hours']:g} "
+            f"GPU hours for the round, {plan['gpu_hours_left']:g} GPU hours left of the budget.")
+
+
+def approve(client, campaign: str, n: int) -> dict:
+    """The person's approval of round `n` through the keeper op (`campaign_approve_round`, as the owner uid)."""
+    plan = client.call("campaign_round_plan", campaign, {})
+    return client.call("campaign_approve_round", campaign, {"round": n, "sentence": approval_sentence(plan)})
+
+
+def approve_in_process(st: KeeperState, campaign: str, n: int) -> dict:
+    """`approve` on a `KeeperState` in this process."""
+    return st.campaign_approve_round(campaign, n, approval_sentence(st.campaign_round_plan(campaign)), os.getuid())
 
 
 def files_of(record: dict) -> list[list[str]]:
@@ -150,7 +156,7 @@ class EnrolStateTest(unittest.TestCase):
     def test_abandon_before_submit_spends_nothing(self) -> None:
         pid = project_id("round-1")
         self.st.open_project(pid)
-        self.st.campaigns.append_record(CID, approval(self.st.key, CID, 1))
+        approve_in_process(self.st, CID, 1)
         self.st.campaign_round_open(CID, pid)
         out = self.st.campaign_round_abandon(CID, 1)
         self.assertEqual(out, {"round": 1, "state": "abandoned"})
@@ -164,7 +170,7 @@ class EnrolStateTest(unittest.TestCase):
         p = self.refused(self.st.evaluate, pid, "sha256:" + "1" * 64, arm(BASE), arm(model({}, "c")))
         self.assertEqual((p.rule, p.field), ("AN-8", "round"))
         # the abandoned round's project cannot be enrolled again; round 2 needs a new project and approval
-        self.st.campaigns.append_record(CID, approval(self.st.key, CID, 2))
+        approve_in_process(self.st, CID, 2)
         self.assertEqual(self.refused(self.st.campaign_round_open, CID, pid).field, "project")
         p2 = project_id("round-2")
         self.st.open_project(p2)
@@ -232,7 +238,7 @@ class Rounds(Attempts):
         """Open round n for a new project, take in the target data and register against `base`."""
         pid = project_id(name)
         self.call("open_project", pid)
-        approve(self.kp.state, CID, n)
+        approve(self.kp.client, CID, n)
         self.call("campaign_round_open", CID, {"project_id": pid})
         r = self.call("intake", pid, intake_args(TOY))
         self.train[pid], self.sealed[pid] = r["train_rows"], r["sealed_id"]

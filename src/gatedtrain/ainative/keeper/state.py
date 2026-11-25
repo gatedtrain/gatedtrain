@@ -166,6 +166,13 @@ SCHEMA_STORED_CAMPAIGN_REPORT = "gatedtrain.ainative.keeper_campaign_report"
 CAMPAIGN_REPORT_SCHEMA_VERSION = 1
 # A round's reason class in the report (AG5): never a statistic.
 ROUND_REASONS = ("accepted", "not_accepted", "abandoned", "crashed", "regression_not_checked")
+# The campaign's GPU budget (design section 5.10): budget = (rounds x per-round estimate + closing arms) x 1.25. The
+# keeper knows no pack, so a campaign opened without its own estimates splits the budget at the plan's text-pack
+# anchors (0.8 GPU-h per round, 0.5 GPU-h for the closing arms): 3 rounds and 3.625 h give back 0.8 and 0.5.
+GPU_BUDGET_FACTOR = 1.25
+ROUND_GPU_ANCHOR = 0.8
+CLOSING_GPU_ANCHOR = 0.5
+DRIVER_REPORTED = "driver-reported"           # the label of the driver's GPU numbers (AN-10: the driver's, not checked)
 
 _SHA = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -192,6 +199,33 @@ def _num(x: Any) -> bool:
 def _damaged(rel: str) -> Refused:
     return _problem("AN-12", rel, "a keeper state file is damaged",
                     "restore the keeper's state directory from a backup")
+
+
+def _gpu_estimates(gpu_hours: float, max_rounds: int, round_hours: Any = None,
+                   closing_hours: Any = None) -> tuple[float, float]:
+    """(one round's GPU hours, the closing arms' GPU hours) of a campaign: the values given, else the budget's share
+    at the plan's anchors (`ROUND_GPU_ANCHOR`, `CLOSING_GPU_ANCHOR`) after the 1.25 margin. A given value must be a
+    finite number above 0, and one round plus the closing arms must fit the budget (AN-26)."""
+    share = gpu_hours / GPU_BUDGET_FACTOR / (max_rounds * ROUND_GPU_ANCHOR + CLOSING_GPU_ANCHOR)
+    out = []
+    for field, value, anchor in (("round_gpu_hours", round_hours, ROUND_GPU_ANCHOR),
+                                 ("closing_gpu_hours", closing_hours, CLOSING_GPU_ANCHOR)):
+        if value is None:
+            out.append(share * anchor)
+        elif _num(value) and math.isfinite(value) and value > 0:
+            out.append(float(value))
+        else:
+            raise _problem("AN-26", field, f"{field} is not a positive number",
+                           f"send the GPU hours estimate in hours, or leave {field} out (a share of gpu_hours)")
+    if out[0] + out[1] > gpu_hours:
+        raise _problem("AN-26", "gpu_hours", "the GPU budget does not cover one round plus the closing test",
+                       "raise gpu_hours, or lower round_gpu_hours or closing_gpu_hours")
+    return out[0], out[1]
+
+
+def _shown_hours(hours: float) -> float:
+    """GPU hours as the person is shown them (two decimals); an approval sentence names these values."""
+    return round(hours, 2)
 
 
 class KeeperState:
@@ -718,9 +752,13 @@ class KeeperState:
 
     def campaign_open(self, campaign_id: str, raw: bytes, data_sha256: str, *, claim: dict, caps: dict,
                       gpu_hours: float, start_files: list, round_mde: float = 0.05,
-                      accept_inconclusive: bool = False, no_regression_guard: bool = False) -> dict:
+                      accept_inconclusive: bool = False, no_regression_guard: bool = False,
+                      round_gpu_hours: float | None = None, closing_gpu_hours: float | None = None) -> dict:
         """Open a campaign on a target data file: seal S (round gates) and C (closing test), release the rest as
-        training rows and store the campaign with its claim, caps, GPU budget and start files (chain head). Every
+        training rows and store the campaign with its claim, caps, GPU budget and start files (chain head). The GPU
+        estimates of one round and of the closing arms (`round_gpu_hours`, `closing_gpu_hours`, for the reserve
+        that keeps rounds from starving the closing test) are stored as given, else as the budget's share at the
+        plan's anchors (`_gpu_estimates`). Every
         argument is checked and the data are sized before anything is stored (AN-6, AN-16, AN-26). The same open
         again returns the stored result; one campaign runs per target set, whatever its id. `no_regression_guard`
         (the person's waiver, design section 5.6) records `regression: "waived"`: no regression set can be added.
@@ -743,6 +781,8 @@ class KeeperState:
                 raise _problem("AN-26", "gpu_hours", "gpu_hours is not a positive number",
                                "send the campaign's GPU budget in hours")
             settings.update(round_mde=float(round_mde), gpu_hours=float(gpu_hours))
+            settings["round_gpu_hours"], settings["closing_gpu_hours"] = _gpu_estimates(
+                settings["gpu_hours"], settings["caps"]["max_rounds"], round_gpu_hours, closing_gpu_hours)
             existing = self.campaigns._load(campaign_id)
             if existing is not None:
                 if {k: existing.get(k) for k in settings} != settings:
@@ -873,7 +913,7 @@ class KeeperState:
     def campaign_confirm(self, campaign_id: str, sentence: str, peer_uid: int) -> dict:
         """Record and sign the owner's confirmation of the campaign (`campaign_confirmation`): the claim and margins,
         every data file's hash and sizes, every regression set's name, scorer and margin (or the waiver), the caps,
-        the GPU budget and the start files. The sentence shown to the person must name each of these values (as
+        the GPU budget with its round and closing estimates and the start files. The sentence shown to the person must name each of these values (as
         whole tokens), and `accept_inconclusive` or `no-regression-guard` when the campaign uses them. A campaign
         with no regression set and no waiver is refused. Returns the envelope; the same confirmation again returns
         the one on record."""
@@ -916,6 +956,7 @@ class KeeperState:
                                  "n_sealed_each": doc["n_sealed_each"], "train_rows": doc["train_rows"],
                                  "round_mde": doc["round_mde"]},
                       "regression": doc["regression"], "caps": doc["caps"], "gpu_hours": doc["gpu_hours"],
+                      "round_gpu_hours": doc["round_gpu_hours"], "closing_gpu_hours": doc["closing_gpu_hours"],
                       "start_files": doc["start_files"], "accept_inconclusive": doc["accept_inconclusive"],
                       "no_regression_guard": doc["no_regression_guard"], "approval": doc["approval"],
                       "sentence": sentence, "peer_uid": peer_uid}
@@ -941,7 +982,8 @@ class KeeperState:
         """What the agent may see of a campaign (design section 5.5): its state, chain head, each round's shown state
         (`SHOWN_ROUND_STATES`: planned, submitted, settled or abandoned; never FAIL versus INCONCLUSIVE) and one
         `accepted` bit, the caps, the alpha wealth of S, of C and the smallest of the regression sets' (null
-        without one, so a weak set is not singled out) and the GPU hours used; never a score, effect, interval or
+        without one, so a weak set is not singled out) and the GPU hours used (driver-reported and the keeper's own,
+        two decimals); never a score, effect, interval or
         status reason."""
         with self._mutex:
             doc = self._sync_rounds(campaign_id)
@@ -956,7 +998,7 @@ class KeeperState:
                 "awaiting_confirmation"
             return {"state": shown,
                     "chain_head": doc["chain_head"], "rounds": rounds, "caps": doc["caps"], "wealth": wealth,
-                    "gpu_hours_used": float(doc.get("gpu_hours_used", 0.0))}
+                    "gpu_hours_used": _shown_hours(sum(self._gpu_seconds(doc)) / 3600.0)}
 
     @staticmethod
     def _shown_state(r: dict) -> str:
@@ -1045,17 +1087,172 @@ class KeeperState:
                 return env
         return None
 
+    def _gpu_seconds(self, doc: dict) -> tuple[int, int]:
+        """(driver-reported, keeper) GPU seconds the campaign used so far: the driver's running total of every round,
+        abandoned rounds too (`campaign_account_gpu`), and the keeper's own inference GPU seconds from the signed gate
+        records of every gated attempt on S, C and the regression sets (`_keeper_compute`, as the report sums
+        them)."""
+        driver = sum(int(r.get("driver_gpu_seconds") or 0) for r in self.campaigns.rounds(doc["campaign_id"]))
+        gated = [a for x in self._campaign_sets(doc) for a in self._attempts(x) if a.get("gate_record") is not None]
+        return driver, _keeper_compute(gated)["gpu_seconds"]
+
     def _round_gpu_hours(self, doc: dict) -> tuple[float, float, float]:
-        """(GPU hours left, one round's hours, the closing arms' hours) for `admit_round`'s GPU reserve. K9 wires the
-        signed accounting; until then the reserve admits every round."""
-        return float("inf"), 0.0, 0.0
+        """(GPU hours left, one round's hours, the closing arms' hours) for `admit_round`'s GPU reserve (design
+        section 5.10): the confirmed budget minus the driver-reported and the keeper's GPU hours so far."""
+        driver, keeper = self._gpu_seconds(doc)
+        if "round_gpu_hours" in doc:
+            round_hours, closing_hours = doc["round_gpu_hours"], doc["closing_gpu_hours"]
+        else:                                                   # a campaign stored before the estimates existed
+            round_hours, closing_hours = _gpu_estimates(doc["gpu_hours"], doc["caps"]["max_rounds"])
+        return doc["gpu_hours"] - (driver + keeper) / 3600.0, round_hours, closing_hours
+
+    @staticmethod
+    def _check_campaign_open(doc: dict) -> None:
+        if doc["confirmation"] is None or doc["status"] != "open":
+            raise _problem("AN-26", "campaign", "the campaign is not confirmed and open",
+                           "confirm the campaign first (the person's step); a closed campaign takes no round")
+
+    def _admit_next(self, doc: dict, rounds: list[dict]) -> int:
+        """The next round's number when the earlier rounds are finished and `campaign_rules.admit_round` admits it
+        (sealed attempts: granted ones only, an abandoned round does not count; the consecutive-fail cap; S and R
+        wealth; the GPU reserve); refused (AN-26) otherwise."""
+        busy = [r["n"] for r in rounds if r["state"] in ("planned", "submitted") or
+                (r["state"] == "passed" and r.get("accepted") is None)]
+        if busy:
+            raise _problem("AN-26", "round", f"round {busy[0]} is not finished",
+                           "finish that round (evaluate and gate) or abandon it before it is submitted")
+        settled = [r for r in rounds if r["state"] != "abandoned"]
+        fails = 0
+        for r in reversed(settled):
+            if r.get("accepted") is True:
+                break
+            fails += 1
+        regs = doc["regression"] if isinstance(doc["regression"], list) else []
+        left, round_hours, closing_hours = self._round_gpu_hours(doc)
+        problems = admit_round(
+            rounds_submitted=len(settled), consecutive_fails=fails,
+            caps=Caps(max_rounds=doc["caps"]["max_rounds"],
+                      max_consecutive_fails=doc["caps"]["max_consecutive_fails"]),
+            s_wealth=self._wealth(self._attempts(doc["target_sealed_id"])),
+            r_wealths=[self._wealth(self._attempts(r["sealed_id"])) for r in regs],
+            gpu_hours_left=left, round_gpu_hours=round_hours, closing_gpu_hours=closing_hours,
+            any_passed=any(r.get("accepted") is True for r in rounds))
+        if problems:
+            raise Refused(problems)
+        return len(rounds) + 1
+
+    def _round_plan(self, doc: dict, n: int) -> dict:
+        driver, keeper = self._gpu_seconds(doc)
+        left, round_hours, closing_hours = self._round_gpu_hours(doc)
+        return {"campaign_id": doc["campaign_id"], "round": n, "gpu_hours": doc["gpu_hours"],
+                "gpu_hours_used": _shown_hours((driver + keeper) / 3600.0),
+                "driver_gpu_hours": _shown_hours(driver / 3600.0), "keeper_gpu_hours": _shown_hours(keeper / 3600.0),
+                "gpu_hours_left": _shown_hours(left), "round_gpu_hours": _shown_hours(round_hours),
+                "closing_gpu_hours": _shown_hours(closing_hours)}
+
+    def campaign_round_plan(self, campaign_id: str) -> dict:
+        """What the person is shown before approving the next round (design section 5.10): its number, the GPU
+        budget, the hours used (driver-reported and the keeper's own), the hours left and the round's and the
+        closing arms' estimates, in hours with two decimals. GPU numbers only, nothing from a sealed set. Returns
+        `{campaign_id, round, gpu_hours, gpu_hours_used, driver_gpu_hours, keeper_gpu_hours, gpu_hours_left,
+        round_gpu_hours, closing_gpu_hours}`."""
+        with self._mutex:
+            doc = self._sync_rounds(campaign_id)
+            return self._round_plan(doc, len(self.campaigns.rounds(campaign_id)) + 1)
+
+    def campaign_approve_round(self, campaign_id: str, n: int, sentence: str, peer_uid: int | None) -> dict:
+        """The person's approval of round n (design section 5.10, owner decision 6), from the owner uid only (the
+        CLI step, like `campaign_confirm`; no MCP tool wraps it). Only the next round of a confirmed, open campaign
+        whose earlier rounds are finished and that `admit_round` admits can be approved. The sentence shown to the
+        person must name the campaign, the round number, the round's GPU hours estimate and the GPU hours left (as
+        `campaign_round_plan` shows them, whole tokens). Signs a `round_open` envelope with step `approval` into the
+        campaign's records. One approval per round: the same approval again returns the one on record, another one
+        is refused, and an opened round's approval is used up (`campaign_round_open` names it). Returns the
+        envelope."""
+        with self._mutex:
+            doc = self._sync_rounds(campaign_id)
+            if peer_uid != self.owner_uid:
+                raise _problem("AN-18", "peer", "the approval did not come from the owner uid",
+                               "approve the round as the user the keeper serves")
+            if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
+                raise _problem("AN-26", "round", "the round is not a positive whole number",
+                               "send the number of the round to approve")
+            if not (isinstance(sentence, str) and sentence.strip() and len(sentence) <= MAX_SENTENCE_CHARS):
+                raise _problem("AN-18", "sentence", f"the sentence is not a text of 1 to {MAX_SENTENCE_CHARS} "
+                               "characters", "send the plain sentence that was shown to the user")
+            rounds = self.campaigns.rounds(campaign_id)
+            if any(r["n"] == n for r in rounds):
+                raise _problem("AN-26", "round", f"round {n} was opened already; an approval serves one round once",
+                               "approve the next round (`campaign_round_plan` names it)")
+            stored = self._round_approval(campaign_id, n)
+            if stored is not None:
+                rec = signing.verify(stored, self.key.public_key(), kind="round_open")
+                if rec.get("sentence") == sentence:                 # the same approval again (or after a stop)
+                    return stored
+                raise _problem("AN-26", "approval", f"round {n} was approved already",
+                               "open the round with the approval on record; each round is approved once")
+            self._check_campaign_open(doc)
+            if n != len(rounds) + 1:
+                raise _problem("AN-26", "round", f"round {n} is not the campaign's next round",
+                               "approve the next round (`campaign_round_plan` names it)")
+            self._admit_next(doc, rounds)
+            plan = self._round_plan(doc, n)
+            for what, value in (("the campaign", campaign_id), ("the round number", n),
+                                ("the round's GPU hours estimate", plan["round_gpu_hours"]),
+                                ("the GPU hours left", plan["gpu_hours_left"])):
+                if not self._named(sentence, value):
+                    raise _problem("AN-18", "sentence", f"the sentence does not name {what}",
+                                   "show the person the campaign, the round number, the round's GPU hours estimate "
+                                   "and the GPU hours left (`campaign_round_plan`), and send that sentence")
+            env = signing.sign(self.key, "round_open", {
+                "campaign_id": campaign_id, "round": n, "step": "approval", "sentence": sentence,
+                "peer_uid": peer_uid, "round_gpu_hours": plan["round_gpu_hours"],
+                "closing_gpu_hours": plan["closing_gpu_hours"], "gpu_hours_left": plan["gpu_hours_left"],
+                "utc": _utc_now()})
+            self.campaigns.append_record(campaign_id, env)
+            return env
+
+    def campaign_account_gpu(self, campaign_id: str, n: int, gpu_seconds: int) -> dict:
+        """The driver's GPU seconds of round n so far (AN-10: the driver's numbers, cooperative, not checked by the
+        keeper), a running total from its backend's job records: the same total again changes nothing, a larger one
+        replaces it, a smaller one is refused. Any round the campaign opened counts, an abandoned one too; nothing
+        is taken once the campaign is closing. The totals count against the GPU budget (`admit_round`'s reserve)
+        and the campaign report lists them as `driver-reported`. Returns `{round, gpu_seconds, source,
+        gpu_hours_used, gpu_hours_left}`."""
+        if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
+            raise _problem("AN-26", "round", "the round is not a positive whole number", "send a round number it opened")
+        if not (isinstance(gpu_seconds, int) and not isinstance(gpu_seconds, bool) and
+                0 <= gpu_seconds <= MAX_COMPUTE):
+            raise _problem("AN-10", "gpu_seconds", "gpu_seconds is not a whole number >= 0",
+                           "send the round's GPU seconds so far from the backend's job records")
+        with self._mutex:
+            doc = self._sync_rounds(campaign_id)
+            if doc["status"] != "open":
+                raise _problem("AN-26", "campaign", "the campaign is closing or closed, so it takes no more GPU time",
+                               "report GPU time before the campaign is closed")
+            found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
+            if not found:
+                raise _problem("AN-26", "round", "the campaign has no such round", "send a round number it opened")
+            r = found[0]
+            if self._project(r["project_id"]).get("enrolment") != {"campaign_id": campaign_id, "round": n}:
+                raise _damaged(f"{self._project_rel(r['project_id'])}/project.json")
+            before = int(r.get("driver_gpu_seconds") or 0)
+            if gpu_seconds < before:
+                raise _problem("AN-10", "gpu_seconds", "gpu_seconds is below the round's total reported before",
+                               "send the round's running total, not the time since the last report")
+            if gpu_seconds > before:
+                self.campaigns.put_round(campaign_id, n, {**r, "driver_gpu_seconds": gpu_seconds})
+            plan = self._round_plan(doc, n)
+            return {"round": n, "gpu_seconds": gpu_seconds, "source": DRIVER_REPORTED,
+                    "gpu_hours_used": plan["gpu_hours_used"], "gpu_hours_left": plan["gpu_hours_left"]}
 
     def campaign_round_open(self, campaign_id: str, project_id: str) -> dict:
         """Open the next round of a confirmed, open campaign for a project that has taken in nothing else and held
         no attempt: the earlier rounds are finished, `campaign_rules.admit_round` admits it (sealed attempts, the
-        consecutive-fail cap, S and R wealth, GPU reserve) and the person approved this round. Signs the `round_open`
-        envelope, stores the round (`planned`, start files = the chain head) and enrols the project. The same open
-        again returns the stored round. Returns `{round, start_files, round_open}`."""
+        consecutive-fail cap, S and R wealth, GPU reserve) and the person approved this round
+        (`campaign_approve_round`). Signs the `round_open` envelope (it names the approval it uses up), stores the
+        round (`planned`, start files = the chain head) and enrols the project. The same open again returns the
+        stored round. Returns `{round, start_files, round_open}`."""
         with self._mutex:
             doc = self._sync_rounds(campaign_id)
             project = self._project(project_id)
@@ -1065,37 +1262,12 @@ class KeeperState:
                     self.campaigns.append_record(campaign_id, r["open_envelope"])   # lost by a stop, if so
                     self._enrol(project_id, campaign_id, r["n"], r["open_envelope"])
                     return {"round": r["n"], "start_files": r["start_files"], "round_open": r["open_envelope"]}
-            if doc["confirmation"] is None or doc["status"] != "open":
-                raise _problem("AN-26", "campaign", "the campaign is not confirmed and open",
-                               "confirm the campaign first (the person's step); a closed campaign takes no round")
+            self._check_campaign_open(doc)
             if project.get("enrolment") is not None or project.get("attempts") or \
                     project.get("data_sha256") is not None:
                 raise _problem("AN-26", "project", "a round needs a new project: this one was enrolled before, "
                                "holds a sealed attempt or has taken in data", "open a new project for the round")
-            busy = [r["n"] for r in rounds if r["state"] in ("planned", "submitted") or
-                    (r["state"] == "passed" and r.get("accepted") is None)]
-            if busy:
-                raise _problem("AN-26", "round", f"round {busy[0]} is not finished",
-                               "finish that round (evaluate and gate) or abandon it before it is submitted")
-            n = len(rounds) + 1
-            settled = [r for r in rounds if r["state"] != "abandoned"]
-            fails = 0
-            for r in reversed(settled):
-                if r.get("accepted") is True:
-                    break
-                fails += 1
-            regs = doc["regression"] if isinstance(doc["regression"], list) else []
-            left, round_hours, closing_hours = self._round_gpu_hours(doc)
-            problems = admit_round(
-                rounds_submitted=len(settled), consecutive_fails=fails,
-                caps=Caps(max_rounds=doc["caps"]["max_rounds"],
-                          max_consecutive_fails=doc["caps"]["max_consecutive_fails"]),
-                s_wealth=self._wealth(self._attempts(doc["target_sealed_id"])),
-                r_wealths=[self._wealth(self._attempts(r["sealed_id"])) for r in regs],
-                gpu_hours_left=left, round_gpu_hours=round_hours, closing_gpu_hours=closing_hours,
-                any_passed=any(r.get("accepted") is True for r in rounds))
-            if problems:
-                raise Refused(problems)
+            n = self._admit_next(doc, rounds)
             approval = self._round_approval(campaign_id, n)
             if approval is None:
                 raise _problem("AN-26", "approval", f"the person has not approved round {n}",
@@ -2731,7 +2903,7 @@ class KeeperState:
                 "closing": {"c": c_block, "regression": r_block},
                 "ledgers": ledgers, "registrations": registrations,
                 "gpu": {"keeper": keeper, "keeper_gpu_hours": keeper["gpu_seconds"] / 3600.0,
-                        "driver_reported": None, "budget_gpu_hours": doc["gpu_hours"]},
+                        "driver_reported": self._driver_reported(campaign_id), "budget_gpu_hours": doc["gpu_hours"]},
                 "sealed_guarantee": guarantee,
                 "known_limits": texts.campaign_known_limits(guarantee, s_attempts=s_count, regression=limits_r),
                 "alpha_rule": {"rule": ai.RULE, "initial_wealth": ai.INITIAL_WEALTH, "payout": ai.PAYOUT,
@@ -2739,6 +2911,17 @@ class KeeperState:
                 "keeper": {"fingerprint": signing.fingerprint(self.key),
                            "environment_sha256": self.environment_sha256},
                 "utc": _utc_now()}
+
+    def _driver_reported(self, campaign_id: str) -> dict | None:
+        """The driver's GPU seconds per round (`campaign_account_gpu`) as the campaign report lists them, under the
+        label `driver-reported` (AN-10: cooperative, not checked by the keeper); None when no round reported any."""
+        rows = [{"round": r["n"], "gpu_seconds": int(r["driver_gpu_seconds"])}
+                for r in self.campaigns.rounds(campaign_id) if r.get("driver_gpu_seconds") is not None]
+        if not rows:
+            return None
+        total = sum(r["gpu_seconds"] for r in rows)
+        return {"label": DRIVER_REPORTED, "source": texts.COMPUTE_BACKEND_SOURCE, "rounds": rows,
+                "gpu_seconds": total, "gpu_hours": total / 3600.0}
 
     def _build_report(self, project_id: str, rec: dict, atts: list[dict], mine: list[dict],
                       backend: dict | None = None) -> dict:

@@ -317,7 +317,7 @@ class RoundProjectTest(KeeperProject, unittest.TestCase):
             f"{ROUND_MARGIN:g} and closing margin 0; accept_inconclusive; no-regression-guard.")})
         pid = keeper_project_id("foreign-round-1")
         c.call("open_project", pid, {})
-        approve(self.kp.state, CID2, 1)
+        approve(self.kp.client, CID2, 1)
         c.call("campaign_round_open", CID2, {"project_id": pid})
         got = c.call("intake", pid, intake_args(raw))
         base = {**BASE, "files": self.start_files}
@@ -335,7 +335,7 @@ class RoundProjectTest(KeeperProject, unittest.TestCase):
         self.open_campaign()
         proj = self.make("round1")
         pid = driver_project_id(proj)
-        approve(self.kp.state, CID, 1)
+        approve(self.kp.client, CID, 1)
         self.kp.client.call("campaign_round_open", CID, {"project_id": pid})
         self.run_all(proj, confirm=False)
         power = self.stage_doc(proj, "stages/intake_seal/power.json")
@@ -392,7 +392,7 @@ class RoundProjectTest(KeeperProject, unittest.TestCase):
         time.sleep(1.1)                                       # utc has one-second resolution
         self.open_campaign()
         proj = self.make("round1")
-        approve(self.kp.state, CID, 1)
+        approve(self.kp.client, CID, 1)
         self.kp.client.call("campaign_round_open", CID, {"project_id": driver_project_id(proj)})
         self.run_all(proj, confirm=False)
         report = self.stage_doc(proj, "stages/report/report.json")

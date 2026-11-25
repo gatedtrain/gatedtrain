@@ -23,7 +23,7 @@ from pathlib import Path
 
 from _keeper import skip_unless_linux
 
-from test_an_campaign_enrol import ROUND_MARGIN, Rounds, approval, approve, files_of
+from test_an_campaign_enrol import ROUND_MARGIN, Rounds, approve, approve_in_process, files_of
 from test_an_campaign_ops import CID, sentence_for
 from test_an_keeper_attempts import BASE, DEP, arm
 from test_an_keeper_intake import confirm_args, intake_args, project_id
@@ -147,7 +147,7 @@ class Campaign:
     def round(self, n: int, base: dict) -> str:
         pid = project_id(f"round-{n}")
         self.st.open_project(pid)
-        self.st.campaigns.append_record(CID, approval(self.st.key, CID, n))
+        approve_in_process(self.st, CID, n)
         self.st.campaign_round_open(CID, pid)
         a = intake_args(TOY)
         self.st.intake(pid, base64.b64decode(a["data_b64"]), a["data_sha256"])

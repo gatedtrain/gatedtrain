@@ -161,7 +161,9 @@ def _campaign_open(state: KeeperState, campaign: str, args: dict, peer: int) -> 
                                gpu_hours=args["gpu_hours"], start_files=args["start_files"],
                                round_mde=args.get("round_mde", 0.05),
                                accept_inconclusive=args.get("accept_inconclusive", False),
-                               no_regression_guard=args.get("no_regression_guard", False))
+                               no_regression_guard=args.get("no_regression_guard", False),
+                               round_gpu_hours=args.get("round_gpu_hours"),
+                               closing_gpu_hours=args.get("closing_gpu_hours"))
 
 
 def _campaign_add_regression(state: KeeperState, campaign: str, args: dict, peer: int) -> dict:
@@ -195,12 +197,20 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     # campaigns: the request's `project` field carries the campaign id
     "campaign_open": _state_op(_campaign_open, ("data_b64", "data_sha256", "claim", "caps", "gpu_hours",
                                                 "start_files"), ("round_mde", "accept_inconclusive",
-                                                                "no_regression_guard")),
+                                                                "no_regression_guard", "round_gpu_hours",
+                                                                "closing_gpu_hours")),
     "campaign_add_regression": _state_op(_campaign_add_regression, ("name", "data_b64", "data_sha256"),
                                          ("margin", "scorer", "scorer_params")),
     "campaign_confirm": _state_op(lambda st, pr, a, peer: st.campaign_confirm(pr, a["sentence"], peer),
                                   ("sentence",)),
     "campaign_status": _state_op(lambda st, pr, a, peer: st.campaign_status(pr)),
+    "campaign_round_plan": _state_op(lambda st, pr, a, peer: st.campaign_round_plan(pr)),
+    # the person's step (owner uid only, checked by the state): the CLI calls it, no MCP tool wraps it
+    "campaign_approve_round": _state_op(lambda st, pr, a, peer: st.campaign_approve_round(
+        pr, a["round"], a["sentence"], peer), ("round", "sentence")),
+    "campaign_account_gpu": _state_op(lambda st, pr, a, peer: st.campaign_account_gpu(pr, a["round"],
+                                                                                    a["gpu_seconds"]),
+                                      ("round", "gpu_seconds")),
     "campaign_round_open": _state_op(lambda st, pr, a, peer: st.campaign_round_open(pr, a["project_id"]),
                                      ("project_id",)),
     "campaign_round_abandon": _state_op(lambda st, pr, a, peer: st.campaign_round_abandon(pr, a["round"]),
