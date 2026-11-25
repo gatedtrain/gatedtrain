@@ -16,8 +16,9 @@ environment record once.
 (`registration_hash`, `baseline`, `candidate`), `gate` (`attempt_id`) and `report` (optional `compute`, AN-10), each
 taking exactly the args it names; and the campaign ops `campaign_open` (`data_b64`, `data_sha256`, `claim`, `caps`,
 `gpu_hours`, `start_files`, optional `round_mde`, `accept_inconclusive` and `no_regression_guard`),
-`campaign_add_regression` (`name`, `data_b64`, `data_sha256`, optional `margin`, `scorer` and `scorer_params`), `campaign_confirm` (`sentence`, owner uid only) and `campaign_status`,
-whose request carries the campaign id in its `project` field. A refusal after a spend (`RefusedAfterSpend`) carries the spend's signed envelopes
+`campaign_add_regression` (`name`, `data_b64`, `data_sha256`, optional `margin`, `scorer` and `scorer_params`), `campaign_confirm` (`sentence`, owner uid only), `campaign_status`,
+`campaign_round_open` (`project_id`: the round's new project, enrolled by the op) and `campaign_round_abandon`
+(`round`), whose request carries the campaign id in its `project` field. A refusal after a spend (`RefusedAfterSpend`) carries the spend's signed envelopes
 in `result`.
 
 `hello` also states the rootful-access detection (AN-21, `rootful.owner_root_docker` on `Keeper.host_view`, run per
@@ -197,6 +198,10 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     "campaign_confirm": _state_op(lambda st, pr, a, peer: st.campaign_confirm(pr, a["sentence"], peer),
                                   ("sentence",)),
     "campaign_status": _state_op(lambda st, pr, a, peer: st.campaign_status(pr)),
+    "campaign_round_open": _state_op(lambda st, pr, a, peer: st.campaign_round_open(pr, a["project_id"]),
+                                     ("project_id",)),
+    "campaign_round_abandon": _state_op(lambda st, pr, a, peer: st.campaign_round_abandon(pr, a["round"]),
+                                        ("round",)),
 }
 
 

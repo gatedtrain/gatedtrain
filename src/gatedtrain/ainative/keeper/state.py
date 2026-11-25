@@ -14,6 +14,9 @@ Layout under the state directory (every file mode 0600, every directory 0700, ne
   `closing_sealed_id` (S is `sealed_id`, both sets' inputs count as sealed) and the first project is the campaign id;
   a campaign's regression file is an intake record of its own whose first project is the campaign id.
 - `campaigns/<hex>/`: the campaign document, its rounds and records (`campaigns.CampaignStore`, design section 5.2).
+  A campaign's data (target or regression) are taken in only by a project enrolled for one of its rounds, and only
+  such a project is evaluated on its set S: one sealed attempt per round project, its baseline's files equal to the
+  chain head (round 1: the start files), its registration under the campaign's confirmation (AN-8, AN-16, AN-18).
 - `sets/<sealed hex>/items.json`: the sealed items (canonical JSON; the file's sha256 is the sealed set id);
   `sets/<sealed hex>/closed`: present once a report closed the set;
   `sets/<sealed hex>/root_docker_seen.json`: written once, at the first check on the set that found rootful access
@@ -22,10 +25,13 @@ Layout under the state directory (every file mode 0600, every directory 0700, ne
   envelopes, and once settled its gate record, gate summary and ledger `settle` envelopes. The attempt files are the
   set's alpha-investing ledger; the grant is committed (this file written) before anything is scored;
   `sets/<sealed hex>/baseline/<key hex>.json`: the baseline's per-item records, scored once per set and key
-  (baseline sha256, sampler, eval_seeds, evaluator entry); `sets/<sealed hex>/records/<j>.json`: the candidate's
+  (baseline sha256, sampler, eval_seeds, evaluator entry; for a campaign round the baseline's sorted file-hash set
+  in place of its sha256, so a new reference to the same files hits the cache, and the attempt also records
+  `baseline_files` and `candidate_files`); `sets/<sealed hex>/records/<j>.json`: the candidate's
   per-item records of attempt j. Per-item records and gate records never leave the keeper.
 - `projects/<project hex>/project.json`: the project (opened time, its data and sealed set, the latest registration,
-  its sealed attempts); `projects/<project hex>/registrations/<hash hex>.json`: each registration with its envelope;
+  its sealed attempts; `enrolment` `{campaign_id, round}` once `campaign_round_open` enrolled it);
+  `projects/<project hex>/registrations/<hash hex>.json`: each registration with its envelope;
   `projects/<project hex>/records.jsonl`: every envelope the keeper signed for the project and showed its driver, in
   order (not the gate records); `projects/<project hex>/report.json`: the project's signed report.
 - `models/<attempt hex>/<arm>/`: the keeper's copy of an arm's model files (AN-13), made before the grant under a fresh
@@ -95,7 +101,7 @@ from ... import gates
 from ...errors import Problem, Refused
 from ...registration import check_contents, resolved_evaluator_hash
 from .. import alpha_investing as ai, scorers, sealed_eval, signing
-from ..campaign_rules import HARD_CEILING
+from ..campaign_rules import HARD_CEILING, Caps, admit_round
 from ..batch import BatchGenerator, BatchRunner
 from ..alpha_investing import PLANNING_ALPHA
 from ..project import _utc_now, _write_atomic
@@ -124,6 +130,8 @@ MAX_SENTENCE_CHARS = 4000
 CONFIRMED_KEYS = ("scorer", "scorer_params", "direction", "margin")
 CAMPAIGN_CLAIM_KEYS = ("scorer", "scorer_params", "direction", "round_margin", "closing_margin")
 MAX_REGRESSION_SETS = 3
+ROUND_STATES = {gates.PASS: "passed", gates.FAIL: "failed", gates.INCONCLUSIVE: "inconclusive",
+                gates.MISSING: "crashed"}
 
 _SHA = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -423,9 +431,11 @@ class KeeperState:
                 rec = self._intake_record(data_sha256)
                 if rec is None:
                     raise _damaged(f"{self._project_rel(project_id)}/project.json")
+                self._intake_guard(doc, rec)
                 self._check_set(rec["sealed_id"])
                 return self._result(rec, doc["reused"])
             rec = self._intake_record(data_sha256)
+            self._intake_guard(doc, rec)
             if rec is not None:
                 if self._closed(rec["sealed_id"]):
                     raise _problem("AN-16", "data", "the sealed set of these data was closed by a report",
@@ -438,6 +448,33 @@ class KeeperState:
             self._save_project(doc)
             self._check_set(rec["sealed_id"])
             return self._result(rec, reused)
+
+    def _campaign_of(self, rec: dict | None) -> str | None:
+        """The campaign whose target or regression data the intake record holds, else None. A target record names
+        its closing set; a regression record's first project is a campaign id (design section 5.2 change 1)."""
+        if rec is None:
+            return None
+        first = rec.get("first_project_id")
+        if rec.get("closing_sealed_id") is not None:
+            return first
+        if isinstance(first, str) and _SHA.fullmatch(first) and self.campaigns._load(first) is not None:
+            return first
+        return None
+
+    def _intake_guard(self, doc: dict, rec: dict | None) -> None:
+        """Review Focus 1: a campaign's data are taken in only by a project enrolled for one of its rounds, and such a
+        project takes in its campaign's target data (set S) and nothing else (AN-16, before anything is stored)."""
+        campaign = self._campaign_of(rec)
+        enrolment = doc.get("enrolment")
+        if enrolment is not None:
+            if campaign != enrolment["campaign_id"] or rec.get("closing_sealed_id") is None:
+                raise _problem("AN-16", "data", f"this project was enrolled for round {enrolment['round']} of "
+                               f"campaign {enrolment['campaign_id']}; it takes in that campaign's target data only",
+                               "send the campaign's target data file")
+        elif campaign is not None:
+            raise _problem("AN-16", "data", f"these data belong to campaign {campaign}; only a project enrolled for "
+                           "one of its rounds takes them in", "open a round for this project "
+                           "(campaign_round_open), or " + NEW_DATA_FIX)
 
     def sealed_summary(self, project_id: str) -> dict:
         with self._mutex:
@@ -860,7 +897,7 @@ class KeeperState:
         without one, so a weak set is not singled out) and the GPU hours used; never a score, effect, interval or
         status reason."""
         with self._mutex:
-            doc = self.campaigns.get(campaign_id)
+            doc = self._sync_rounds(campaign_id)
             rounds = [{"n": r.get("n", i), "state": r.get("state"), "accepted": r.get("accepted") is True}
                       for i, r in enumerate(self.campaigns.rounds(campaign_id), 1)]
             regs = doc["regression"] if isinstance(doc["regression"], list) else []
@@ -871,6 +908,163 @@ class KeeperState:
             return {"state": "awaiting_confirmation" if doc["confirmation"] is None else doc["status"],
                     "chain_head": doc["chain_head"], "rounds": rounds, "caps": doc["caps"], "wealth": wealth,
                     "gpu_hours_used": float(doc.get("gpu_hours_used", 0.0))}
+
+    # ---- campaign rounds: enrolment and the chain head (design section 5.2 changes 1, 3, 4; 5.3; 5.4) -------------
+
+    def _sync_rounds(self, campaign_id: str) -> dict:
+        """Bring each unfinished round up to the S ledger and the chain head up to the last accepted round; returns
+        the campaign document. Derived from the attempt files (the commit points), so a stop between a grant or a
+        settle and the round's update is repaired by the next call. A round whose project holds an S attempt is
+        `submitted` while the attempt is open, else `passed`, `failed`, `inconclusive` or `crashed` (MISSING).
+        `accepted` is True for a pass when the regression guard was waived, False for a non-pass, and stays None
+        for a pass that the regression sets still have to hold (K7). Only an accepted round moves the head."""
+        doc = self.campaigns.get(campaign_id)
+        atts = None
+        head = doc["start_files"]
+        for r in self.campaigns.rounds(campaign_id):
+            if r["state"] in ("planned", "submitted"):
+                atts = self._attempts(doc["target_sealed_id"]) if atts is None else atts
+                mine = [a for a in atts if a["project_id"] == r["project_id"]]
+                if mine:
+                    att = mine[0]
+                    new = {**r, "attempt_id": att["attempt_id"], "baseline_files": att.get("baseline_files"),
+                           "candidate_files": att.get("candidate_files"), "state": "submitted"}
+                    if att.get("summary") is not None:
+                        status = att["summary"]["record"]["status"]
+                        new["state"] = ROUND_STATES.get(status, "crashed")
+                        new["accepted"] = (doc["regression"] == "waived" or None) if status == gates.PASS else False
+                    if new != r:
+                        self.campaigns.put_round(campaign_id, r["n"], new)
+                    r = new
+            if r.get("accepted") is True:
+                head = r["candidate_files"]
+        if doc["chain_head"] != head:
+            doc = {**doc, "chain_head": head}
+            self.campaigns.update(campaign_id, doc)
+        return doc
+
+    def _round_approval(self, campaign_id: str, n: int) -> dict | None:
+        """The person's signed approval of round n (`round_open`, step `approval`, from the owner uid), or None.
+        K9's `campaign_approve_round` writes it; one approval serves its round number only."""
+        public = self.key.public_key()
+        for env in self.campaigns.records(campaign_id):
+            if env.get("kind") != "round_open":
+                continue
+            try:
+                rec = signing.verify(env, public, kind="round_open")
+            except Refused:
+                continue
+            if rec.get("step") == "approval" and rec.get("campaign_id") == campaign_id and rec.get("round") == n \
+                    and rec.get("peer_uid") == self.owner_uid:
+                return env
+        return None
+
+    def _round_gpu_hours(self, doc: dict) -> tuple[float, float, float]:
+        """(GPU hours left, one round's hours, the closing arms' hours) for `admit_round`'s GPU reserve. K9 wires the
+        signed accounting; until then the reserve admits every round."""
+        return float("inf"), 0.0, 0.0
+
+    def campaign_round_open(self, campaign_id: str, project_id: str) -> dict:
+        """Open the next round of a confirmed, open campaign for a project that has taken in nothing else and held
+        no attempt: the earlier rounds are finished, `campaign_rules.admit_round` admits it (sealed attempts, the
+        consecutive-fail cap, S and R wealth, GPU reserve) and the person approved this round. Signs the `round_open`
+        envelope, stores the round (`planned`, start files = the chain head) and enrols the project. The same open
+        again returns the stored round. Returns `{round, start_files, round_open}`."""
+        with self._mutex:
+            doc = self._sync_rounds(campaign_id)
+            project = self._project(project_id)
+            rounds = self.campaigns.rounds(campaign_id)
+            for r in rounds:
+                if r["project_id"] == project_id and r["state"] == "planned":       # the same open again
+                    self.campaigns.append_record(campaign_id, r["open_envelope"])   # lost by a stop, if so
+                    self._enrol(project_id, campaign_id, r["n"])
+                    return {"round": r["n"], "start_files": r["start_files"], "round_open": r["open_envelope"]}
+            if doc["confirmation"] is None or doc["status"] != "open":
+                raise _problem("AN-26", "campaign", "the campaign is not confirmed and open",
+                               "confirm the campaign first (the person's step); a closed campaign takes no round")
+            if project.get("enrolment") is not None or project.get("attempts") or \
+                    project.get("data_sha256") is not None:
+                raise _problem("AN-26", "project", "a round needs a new project: this one was enrolled before, "
+                               "holds a sealed attempt or has taken in data", "open a new project for the round")
+            busy = [r["n"] for r in rounds if r["state"] in ("planned", "submitted") or
+                    (r["state"] == "passed" and r.get("accepted") is None)]
+            if busy:
+                raise _problem("AN-26", "round", f"round {busy[0]} is not finished",
+                               "finish that round (evaluate and gate) or abandon it before it is submitted")
+            n = len(rounds) + 1
+            settled = [r for r in rounds if r["state"] != "abandoned"]
+            fails = 0
+            for r in reversed(settled):
+                if r.get("accepted") is True:
+                    break
+                fails += 1
+            regs = doc["regression"] if isinstance(doc["regression"], list) else []
+            left, round_hours, closing_hours = self._round_gpu_hours(doc)
+            problems = admit_round(
+                rounds_submitted=len(settled), consecutive_fails=fails,
+                caps=Caps(max_rounds=doc["caps"]["max_rounds"],
+                          max_consecutive_fails=doc["caps"]["max_consecutive_fails"]),
+                s_wealth=self._wealth(self._attempts(doc["target_sealed_id"])),
+                r_wealths=[self._wealth(self._attempts(r["sealed_id"])) for r in regs],
+                gpu_hours_left=left, round_gpu_hours=round_hours, closing_gpu_hours=closing_hours,
+                any_passed=any(r.get("accepted") is True for r in rounds))
+            if problems:
+                raise Refused(problems)
+            approval = self._round_approval(campaign_id, n)
+            if approval is None:
+                raise _problem("AN-26", "approval", f"the person has not approved round {n}",
+                               "ask the person to approve the round (`campaign_approve_round`), then open it")
+            env = signing.sign(self.key, "round_open", {
+                "campaign_id": campaign_id, "round": n, "step": "open", "project_id": project_id,
+                "start_files": doc["chain_head"], "approval_sha256": signing.envelope_sha256(approval),
+                "utc": _utc_now()})
+            self.campaigns.put_round(campaign_id, n, {
+                "n": n, "project_id": project_id, "start_files": doc["chain_head"], "state": "planned",
+                "accepted": None, "attempt_id": None, "baseline_files": None, "candidate_files": None,
+                "open_envelope": env})                                             # the commit point
+            self.campaigns.append_record(campaign_id, env)
+            self._enrol(project_id, campaign_id, n)
+            return {"round": n, "start_files": doc["chain_head"], "round_open": env}
+
+    def _enrol(self, project_id: str, campaign_id: str, n: int) -> None:
+        doc = self._project(project_id)
+        enrolment = {"campaign_id": campaign_id, "round": n}
+        if doc.get("enrolment") != enrolment:
+            self._save_project({**doc, "enrolment": enrolment})
+
+    def campaign_round_abandon(self, campaign_id: str, n: int) -> dict:
+        """Abandon round n before it is submitted (no sealed attempt was granted): it spends no alpha and does not
+        count as a sealed attempt. After the grant the round runs to its result (AN-26)."""
+        with self._mutex:
+            self._sync_rounds(campaign_id)
+            found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
+            if not found:
+                raise _problem("AN-26", "round", "the campaign has no such round", "send a round number it opened")
+            r = found[0]
+            if r["state"] == "planned":
+                r = {**r, "state": "abandoned", "accepted": False}
+                self.campaigns.put_round(campaign_id, n, r)
+            if r["state"] != "abandoned":
+                raise _problem("AN-26", "round", f"round {n} was submitted (a sealed attempt was granted), so it can "
+                               "no longer be abandoned", "gate the attempt; its result settles the round")
+            return {"round": n, "state": "abandoned"}
+
+    def _enrolled_round(self, doc: dict, rec: dict) -> dict | None:
+        """At `evaluate`, before anything is spent: None for a project outside any campaign; the project's round for
+        an enrolled one; refused (AN-8) for a project that is not enrolled but whose set belongs to a campaign."""
+        campaign = self._campaign_of(rec)
+        enrolment = doc.get("enrolment")
+        if campaign is None and enrolment is None:
+            return None
+        if enrolment is None or enrolment["campaign_id"] != campaign or rec.get("closing_sealed_id") is None:
+            raise _problem("AN-8", "project", f"the sealed set belongs to campaign {campaign}; only a project "
+                           "enrolled for one of its rounds is evaluated on it",
+                           "open a round for a new project (campaign_round_open), or " + NEW_DATA_FIX)
+        self._sync_rounds(enrolment["campaign_id"])
+        found = [r for r in self.campaigns.rounds(enrolment["campaign_id"]) if r["n"] == enrolment["round"]]
+        if not found or found[0]["project_id"] != doc["project_id"]:
+            raise _damaged(f"{self._project_rel(doc['project_id'])}/project.json")
+        return found[0]
 
     # ---- rootful-access detection (AN-21)------------------------------------------------------------------------
 
@@ -1040,9 +1234,18 @@ class KeeperState:
                            "library resolves for the registered metric",
                            "register the evaluator entry of the confirmed scorer")
         spec, params = found
-        if not any(c.get("scorer") == spec.name and c.get("scorer_params") == params
-                   and c.get("direction") == clause.get("direction") and c.get("margin") == clause.get("margin")
-                   for c in self._confirmations(doc["project_id"])):
+        if doc.get("enrolment") is not None:              # a round project: the campaign's confirmation, only
+            campaign = self.campaigns.get(doc["enrolment"]["campaign_id"])
+            claim = campaign["claim"]
+            if campaign["confirmation"] is None or (claim["scorer"], claim["scorer_params"], claim["direction"],
+                                                    claim["round_margin"]) != \
+                    (spec.name, params, clause.get("direction"), clause.get("margin")):
+                raise _problem("AN-18", "registration", "the registration's scorer, parameters, direction and "
+                               "margin are not the campaign's confirmed scorer, parameters, direction and round "
+                               "margin", "register the campaign's claim (`campaign_status` names the campaign)")
+        elif not any(c.get("scorer") == spec.name and c.get("scorer_params") == params
+                     and c.get("direction") == clause.get("direction") and c.get("margin") == clause.get("margin")
+                     for c in self._confirmations(doc["project_id"])):
             raise _problem("AN-18", "registration", "no metric confirmation of this project matches the "
                            "registration's scorer, parameters, direction and margin",
                            "confirm the metric for this project (`gatedtrain keeper confirm`), then register again")
@@ -1299,12 +1502,12 @@ class KeeperState:
             return f"{name}: the owner uid cannot search a directory above the file", envcheck.TRAVERSE_FIX
         return None
 
-    def _model_files(self, arm: str, record: dict, dest: Path) -> dict:
+    def _model_files(self, arm: str, record: dict, dest: Path) -> tuple[dict, list[list[str]]]:
         """AN-13: model files must be absolute paths outside the keeper's state directory that the owner can read, under
         directories the owner can search (the keeper is never a way to read a file the owner cannot). The checks on the
         paths here are an early filter; `envcheck.copy_model_files` repeats them on each opened descriptor
         (`_opened_ok`, authoritative), copies the files into `dest` and checks the copy. Returns the record the
-        generator receives (the copies' paths)."""
+        generator receives (the copies' paths) and the copies' sorted `[name, sha256]` pairs (the file-hash set)."""
         problems = []
         entries = record.get("files", [])
         state = os.path.realpath(self.dir)
@@ -1336,11 +1539,11 @@ class KeeperState:
         if problems:
             raise Refused(problems)
         try:
-            envcheck.copy_model_files(record, dest, opened_ok=self._opened_ok)
+            copied = envcheck.copy_model_files(record, dest, opened_ok=self._opened_ok)
         except Refused as exc:
             raise Refused([Problem(p.rule, f"{arm}.record.{p.field}", p.message, p.fix) for p in exc.problems]) \
                 from None
-        return envcheck.copied_record(record, dest)
+        return envcheck.copied_record(record, dest), sorted([f["name"], f["sha256"]] for f in copied)
 
     def _arm_args(self, arm: str, value: Any) -> tuple[dict, str]:
         if not (isinstance(value, dict) and set(value) == {"record", "sha256"} and isinstance(value["record"], dict)):
@@ -1378,9 +1581,10 @@ class KeeperState:
     def evaluate(self, project_id: str, registration_hash: str, baseline: dict, candidate: dict) -> dict:
         """Grant, sign and commit a sealed attempt, then score both arms (AN-8, AN-15); see the module docstring."""
         with self._mutex:
-            doc, _ = self._taken_in(project_id)
+            doc, rec = self._taken_in(project_id)
             sealed_id = doc["sealed_id"]
             self._check_set(sealed_id)
+            rnd = self._enrolled_round(doc, rec)          # Review Focus 1: before anything else on the set
             self._settle_open(sealed_id)
             if self._closed(sealed_id):
                 raise _problem("AN-16", "sealed set", "a report closed this sealed set; no further attempt is allowed "
@@ -1393,6 +1597,8 @@ class KeeperState:
             if mine and mine[-1]["registration_hash"] == registration_hash and \
                     mine[-1]["candidate_model_sha256"] == cand_sha:
                 return self._claim_response(mine[-1])        # the same request again: the stored claim
+            if rnd is not None:
+                self._check_round(doc, rnd, mine, cand_rec)
             if any(a["summary"] is not None and a["summary"]["record"]["status"] == gates.PASS for a in mine):
                 raise _problem("AN-9", "project", "this project has a PASS attempt; a PASS ends the project's "
                                "attempts", PASSED_FIX)
@@ -1428,8 +1634,14 @@ class KeeperState:
             try:
                 (self.dir / MODELS_DIR).mkdir(mode=0o700, exist_ok=True)
                 copies.mkdir(mode=0o700)
-                runs = {arm: self._model_files(arm, rec, copies / arm)    # before the grant: a refusal spends nothing
-                        for arm, rec in (("baseline", base_rec), ("candidate", cand_rec))}
+                runs, files = {}, {}
+                for arm, rec in (("baseline", base_rec), ("candidate", cand_rec)):   # before the grant: no spend
+                    runs[arm], files[arm] = self._model_files(arm, rec, copies / arm)
+                if rnd is not None and files["baseline"] != rnd["start_files"]:      # Review Focus 2: the chain head
+                    raise _problem("AN-8", "baseline.record.files", f"the baseline's {len(files['baseline'])} files "
+                                   f"are not the {len(rnd['start_files'])} files of round {rnd['n']}'s start model "
+                                   "(the campaign's chain head)", "materialise the base from the chain head the "
+                                   "keeper reports (`campaign_status`), not from another directory")
                 wealth = self._wealth(atts)
                 if not ai.can_bid(wealth):
                     raise _problem("AN-15", "alpha", f"the next bid {ai.bid(wealth):.6g} is below the smallest "
@@ -1438,7 +1650,9 @@ class KeeperState:
                 if gen is not None:
                     self.inference.ready(gen)      # image, daemon, script, time bound, GPU wait: last before the grant
                 att = self._grant(project_id, sealed_id, registration_hash, base_sha, cand_sha, wealth,
-                                  len(atts) + 1, full, ev)
+                                  len(atts) + 1, full, ev, files=files if rnd is not None else None)
+                if rnd is not None:
+                    self._sync_rounds(doc["enrolment"]["campaign_id"])         # the round is submitted
                 try:
                     self._score(att, full, found, fn, runs["baseline"], runs["candidate"], ev, copies, batch=gen)
                 except Exception as exc:                    # after the grant: the attempt settles, not passed
@@ -1454,6 +1668,23 @@ class KeeperState:
             finally:
                 self._discard_copies(copies)
 
+    def _check_round(self, doc: dict, rnd: dict, mine: list[dict], cand_rec: dict) -> None:
+        """An enrolled round project, before anything is spent: one sealed attempt per project, its round still
+        planned in an open campaign, and a candidate that lists its files (it may become the chain head)."""
+        if mine:
+            raise _problem("AN-8", "project", "a round project gets one sealed attempt and this one has had it",
+                           "open the next round for a new project")
+        campaign = self.campaigns.get(doc["enrolment"]["campaign_id"])
+        if campaign["status"] != "open" or rnd["state"] != "planned":
+            raise _problem("AN-8", "round", f"round {rnd['n']} is {rnd['state']} and the campaign is "
+                           f"{campaign['status']}; only a planned round of an open campaign is evaluated",
+                           "open the next round for a new project")
+        files = cand_rec.get("files")
+        if not (isinstance(files, list) and files):
+            raise _problem("AN-8", "candidate.record.files", "a round's candidate must list its model files (they "
+                           "become the chain head when the round is accepted)",
+                           "list each model file with its sha256 under `files`")
+
     def _check_batch(self, base_rec: dict, cand_rec: dict) -> None:
         """AN-8 (revision 25), before the grant: a batch generator runs only in the keeper's inference container, on
         the copy of the model files each arm lists."""
@@ -1468,13 +1699,20 @@ class KeeperState:
                                "model files (the keeper mounts its copy of them)",
                                "list each model file with its sha256 under `files`")
 
-    def _baseline_key(self, base_sha: str, full: dict, ev: dict) -> str:
-        return sha256_bytes(canonical_json({"baseline_model_sha256": base_sha, "sampler": full.get("sampler"),
+    def _baseline_key(self, base_id: str, full: dict, ev: dict, *, by_files: bool = False) -> str:
+        """The baseline cache key on the set: the sampler, eval seeds and evaluator plus the baseline's identity,
+        which is the model-reference sha (every project outside a campaign: the key is unchanged) or, `by_files`,
+        the sha256 of its sorted `[name, sha256]` file set (enrolled rounds, design section 5.2 change 3), so a new
+        reference to the same files (another `label` or `job_id`) hits the cache."""
+        ident = {"baseline_files_sha256": base_id} if by_files else {"baseline_model_sha256": base_id}
+        return sha256_bytes(canonical_json({**ident, "sampler": full.get("sampler"),
                                             "eval_seeds": (full.get("clause") or {}).get("eval_seeds"),
                                             "evaluator": ev}))
 
     def _grant(self, project_id: str, sealed_id: str, registration_hash: str, base_sha: str, cand_sha: str,
-               wealth: float, j: int, full: dict, ev: dict) -> dict:
+               wealth: float, j: int, full: dict, ev: dict, *, files: dict | None = None) -> dict:
+        """Commit and sign the spend. `files` (enrolled rounds only): both arms' file-hash sets, recorded in the
+        attempt as `baseline_files` and `candidate_files`; the baseline cache is then keyed by the file set."""
         alpha = ai.bid(wealth)
         attempt_id = f"{_hex(sealed_id)[:16]}.{j}"
         utc = _utc_now()
@@ -1484,9 +1722,14 @@ class KeeperState:
                                                  "alpha": alpha, "utc": utc})
         grant = signing.sign(self.key, "ledger_entry", {"entry": "grant", **ident, "alpha": alpha,
                                                         "wealth_before": wealth, "utc": utc})
+        if files is None:
+            key, extra = self._baseline_key(base_sha, full, ev), {}
+        else:
+            key = self._baseline_key(sha256_bytes(canonical_json(files["baseline"])), full, ev, by_files=True)
+            extra = {"baseline_files": files["baseline"], "candidate_files": files["candidate"]}
         att = {"schema": SCHEMA_ATTEMPT, "schema_version": STATE_SCHEMA_VERSION, **ident,
                "registration_hash": registration_hash, "baseline_model_sha256": base_sha,
-               "candidate_model_sha256": cand_sha, "baseline_key": self._baseline_key(base_sha, full, ev),
+               "candidate_model_sha256": cand_sha, "baseline_key": key, **extra,
                "claim": claim, "grant": grant, "gate_record": None, "summary": None, "settle": None}
         self._write_json(self._attempt_rel(sealed_id, j), att)            # the commit point of the spend
         self._record_attempt(project_id, attempt_id)
@@ -1591,6 +1834,9 @@ class KeeperState:
         self._write_json(self._attempt_rel(att["sealed_id"], att["j"]), att)     # the commit point of the settle
         self._append_record(pid, summary)
         self._append_record(pid, settle)
+        enrolment = self._project(pid).get("enrolment")
+        if enrolment is not None:                                  # the round's result and the chain head
+            self._sync_rounds(enrolment["campaign_id"])
         return att
 
     def gate(self, project_id: str, attempt_id: str) -> dict:
