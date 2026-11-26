@@ -149,7 +149,8 @@ New:
   warnings. The mode is the weakest of the keeper's statement for the campaign (`hello` and `campaign_status` name the
   campaign) and this client's check of its listener (AN-29; `CampaignTrust.keeper_mode`). `campaign status` also shows
   `modes_seen`; `campaign close` and `campaign report` state the report's mode (`report_keeper_mode`; weakened by the
-  check when the command asked the keeper, with a line that says so), and the report text's headline line carries the
+  check when the command asked the keeper, with a line that says so; `campaign report` of a kept report, which asks
+  no keeper, ends its mode line with "(as the report states)"), and the report text's headline line carries the
   same-user qualifier. `campaign create --require-keeper-mode separate-user` (as `project create`) refuses a keeper
   whose effective mode does not meet it before anything is made, and the keeper holds the requirement itself
   (AN-28). `project status` of an enrolled round project qualifies its one-bit line in same-user mode like a gate

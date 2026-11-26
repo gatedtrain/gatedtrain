@@ -499,14 +499,16 @@ def _mode_surface(project, stated: str | None = None) -> tuple[str | None, list[
     return mode, ([warning] if warning else []) + _same_user_warnings(mode)
 
 
-def _with_mode(data: dict, human: str, mode: str | None, *, first: bool = False) -> str:
-    """Put the mode in the JSON data and its line (AN-27) in the human text, after it or `first`."""
+def _with_mode(data: dict, human: str, mode: str | None, *, first: bool = False, note: str = "") -> str:
+    """Put the mode in the JSON data and its line (AN-27) in the human text, after it or `first`; `note` follows the
+    line (`STATED_BY_REPORT`)."""
     if mode is None:
         return human
     from .ainative.keeper import texts
 
     data["keeper_mode"] = mode
-    return f"{texts.MODE_LINE[mode]}\n{human}" if first else f"{human}{texts.MODE_LINE[mode]}\n"
+    line = texts.MODE_LINE[mode] + (f" {note}" if note else "")
+    return f"{line}\n{human}" if first else f"{human}{line}\n"
 
 
 def _stated_mode_lines(stated: str | None, mode: str) -> str:
@@ -514,6 +516,11 @@ def _stated_mode_lines(stated: str | None, mode: str) -> str:
     from .ainative.keeper import texts
 
     return f"{texts.MODE_LINE[mode]}\n" + _checked_weaker_line(stated, mode)
+
+
+# The words after the mode line of a signed report shown without asking the keeper now (`campaign report` of a stored
+# report): the mode is the report's statement, not an observation of this command (AN-27).
+STATED_BY_REPORT = "(as the report states)"
 
 
 def _checked_weaker_line(stated: str | None, mode: str) -> str:
@@ -1153,7 +1160,7 @@ def _campaign_mode(trust, stated: str | None) -> str:
 
 
 def _campaign_finish(args, mode: str | None, data: dict, human: str = "", *, warnings: list[str] | None = None,
-                     **kw) -> int:
+                     note: str = "", **kw) -> int:
     """D4: a campaign command's result with the observed keeper mode (AN-27), as the project commands state it: the
     mode in `data.keeper_mode`, its line first in the text, and for a same-user mode the line among the JSON warnings
     too (`_same_user_warnings`; the text carries it once). `mode` None (no keeper was asked): unchanged."""
@@ -1162,7 +1169,7 @@ def _campaign_finish(args, mode: str | None, data: dict, human: str = "", *, war
     warnings = [*(warnings or []), *_same_user_warnings(mode)]
     if not _as_json(args):
         warnings = [w for w in warnings if w not in texts.MODE_LINE.values()]
-    return _kfinish(args, data, _with_mode(data, human, mode, first=True), warnings=warnings, **kw)
+    return _kfinish(args, data, _with_mode(data, human, mode, first=True, note=note), warnings=warnings, **kw)
 # create, add-regression, confirm and approve are person-only: the keeper checks the owner uid, and no MCP tool wraps
 # them.
 
@@ -1690,7 +1697,8 @@ def _report_lines(rec: dict, mode: str | None = None) -> list[str]:
 def _campaign_report_result(args, env: dict, trust=None) -> int:
     """The signed campaign report (D4): the mode it states (`keeper_mode`; a version 1 report's from its text), weakened
     by this client's check of the keeper when the command asked the keeper (`trust` checked: `close`, or `report` of
-    a report not kept yet); a weaker check is said in a line before the report."""
+    a report not kept yet); a weaker check is said in a line before the report. Without a check (a stored report)
+    the mode line says the mode is the report's (`STATED_BY_REPORT`)."""
     from .ainative import signing
     from .ainative.keeper import modes
 
@@ -1702,7 +1710,7 @@ def _campaign_report_result(args, env: dict, trust=None) -> int:
     mode = modes.weakest(*known) if known else None
     data = {"report": rec, "envelope_sha256": signing.envelope_sha256(env), "report_keeper_mode": stated}
     human = ("" if mode is None else _checked_weaker_line(stated, mode)) + "\n".join(_report_lines(rec, mode)) + "\n"
-    return _campaign_finish(args, mode, data, human)
+    return _campaign_finish(args, mode, data, human, note=STATED_BY_REPORT if checked is None else "")
 
 
 def cmd_campaign_close(args) -> int:

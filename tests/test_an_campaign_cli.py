@@ -435,8 +435,10 @@ class CampaignCliTest(unittest.TestCase):
         self.assertEqual(out.splitlines()[0], texts.MODE_LINE["same_user"])
         code, out, _ = run_text(["campaign", "report", str(root)])
         lines = out.splitlines()
-        self.assertEqual(lines[0], texts.MODE_LINE["same_user"])
+        self.assertEqual(lines[0], f"{texts.MODE_LINE['same_user']} {cli.STATED_BY_REPORT}")   # not asked now
         self.assertEqual(lines[1], "headline: no_gain_found" + texts.HEADLINE_SUFFIX_SAME_USER)
+        code, out, _ = run_text(["campaign", "close", str(root)])               # the keeper was asked
+        self.assertEqual(out.splitlines()[0], texts.MODE_LINE["same_user"])
 
     def test_create_with_a_requirement_the_keeper_cannot_meet_is_refused_before_anything_is_made(self) -> None:
         root, data = self.root(), self.data(6380)
