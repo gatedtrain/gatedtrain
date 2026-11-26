@@ -14,8 +14,9 @@ than 0.8.0 does not serve the campaign ops.
 New:
 
 - `gatedtrain campaign create | add-regression | confirm | approve | round-open | abandon | status | account-gpu |
-  close | report | verify`: several rounds of improving one model against sealed sets that the keeper holds (S for the rounds, C once at
-  the close, R regression sets), with per-round approval, signed caps, a signed closing report and a verifier.
+  close | report | verify`: several rounds of improving one model against sealed sets that the keeper holds (S for
+  the rounds, C once at the close, R regression sets), with per-round approval, signed caps, a signed closing report
+  and a verifier.
 - Keeper ops `campaign_open`, `campaign_add_regression`, `campaign_confirmation_plan`, `campaign_confirm`,
   `campaign_round_plan`, `campaign_approve_round`, `campaign_round_open`, `campaign_round_abandon`,
   `campaign_check_regression`, `campaign_account_gpu`, `campaign_close`, `campaign_status`, `campaign_records`, and the

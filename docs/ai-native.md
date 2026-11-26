@@ -420,16 +420,15 @@ estimates the expected score under the registered sampler as the keeper's infere
 score and is expected not to be bitwise reproducible (inferred: G2 measured batch nondeterminism under greedy
 decoding only), and the sampled baseline's draw is cached by file hash and reused across rounds; a greedy score's
 determinism was checked by one control seed in the same container (AN-26), not across processes. `campaign verify`
-checks, against the keeper (`--keeper`) or a
-fingerprint, that every record is signed and names this campaign, the confirmation equals the open, one approval and one
-open exist per round, the chain of models is unbroken by file hash, every ledger replays and every grant equals the
-bid, the counts are within the caps, each held round has exactly one R test per set against the start model, the
-headline is recomputed, the decoding is the deployment every C and R test registered (and the confirmed one) with its
-line and known limit recomputed, and every round project verifies. It exits 0 when every check passes against an anchor: a
-keeper under another OS user without rootful Docker access, or a fingerprint held out of band (`--fingerprint`, which
-cannot see a deleted record and says so). It exits 1 with no anchor, against a same-user or rootful keeper, when a
-report states another guarantee than the separate-user one (a warning names it), or when a round project was not
-found; 3 on a bad signature or a mismatch.
+checks, against the keeper (`--keeper`) or a fingerprint, that every record is signed and names this campaign, the
+confirmation equals the open, one approval and one open exist per round, the chain of models is unbroken by file hash,
+every ledger replays and every grant equals the bid, the counts are within the caps, each held round has exactly one R
+test per set against the start model, the headline is recomputed, the decoding is the deployment every C and R test
+registered (and the confirmed one) with its line and known limit recomputed, and every round project verifies. It exits
+0 when every check passes against an anchor: a keeper under another OS user without rootful Docker access, or a
+fingerprint held out of band (`--fingerprint`, which cannot see a deleted record and says so). It exits 1 with no
+anchor, against a same-user or rootful keeper, when a report states another guarantee than the separate-user one (a
+warning names it), or when a round project was not found; 3 on a bad signature or a mismatch.
 
 The keeper's guarantee (see [Guarantee](#guarantee)) carries a campaign clause: a campaign's round set is scored only for
 the round projects it enrolled, its closing and regression sets only by its own operations within the confirmed caps,

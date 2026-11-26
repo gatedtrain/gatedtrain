@@ -38,7 +38,7 @@ from test_an_campaign_close import Close
 from test_an_campaign_enrol import ROUND_MARGIN, files_of
 from test_an_campaign_ops import CID
 from test_an_campaign_round_result import STAGES, _FilesBase, _FilesTrain, inject_file_pack
-from test_an_keeper_attempts import arm
+from test_an_keeper_attempts import DEP, arm
 from test_an_keeper_trust import KeeperProject
 from gatedtrain import cli
 from gatedtrain.ainative import alpha_investing as ai
@@ -112,11 +112,12 @@ class InProcessVerifyTest(Close, unittest.TestCase):
 
     # ---- the campaign and its directory ------------------------------------------------------------------------
 
-    def run_campaign(self, *, late_round_test: bool = False, accept: bool = True) -> dict:
+    def run_campaign(self, *, late_round_test: bool = False, accept: bool = True,
+                     deployment: dict | None = None) -> dict:
         """Round 1 not passed, round 2 accepted (both regression sets hold), closed. `late_round_test`: the close
         runs one more round test on the first regression set after its closing test (a keeper bug). `accept`
-        False: closed after round 1, no round accepted (no closing test)."""
-        self.campaign()
+        False: closed after round 1, no round accepted (no closing test). `deployment`: given at the open (K-1)."""
+        self.campaign(deployment=deployment)
         self.loser = self.candidate(s_tokens=())
         self.assertIs(self.submit(1, self.model0, self.loser)[1], False)
         self.st.campaign_account_gpu(CID, 1, 120)                    # the driver's own GPU seconds of round 1
@@ -255,6 +256,25 @@ class InProcessVerifyTest(Close, unittest.TestCase):
         self.resign_records(lambda e: e["kind"] == "campaign_confirmation", deployment=dep)
         p = self.refused()
         self.assertEqual((p.rule, p.field), ("AN-14", "campaign_confirmation"))
+
+    def test_campaign_opened_with_a_deployment_verifies(self) -> None:            # K-1, K-2
+        self.run_campaign(deployment=DEP)
+        rep = json.loads((self.root / "report.json").read_bytes())["record"]
+        self.assertEqual((rep["decoding"]["pinned_by"], rep["decoding"]["deployment"]["eval_seeds"]),
+                         ("confirmation", DEP["eval_seeds"]))
+        out = self.offline()
+        self.assertEqual((out["headline"], out["rounds"]), ("PASS", 2))
+
+    def test_report_decoding_other_than_the_opens_refused(self) -> None:          # K-1, K-2
+        """The open and its confirmation (re-signed with the keeper's key: records mixed from elsewhere) pin another
+        deployment than the one every test registered and the report states: only the `opened` comparison of the
+        decoding check can see it."""
+        self.run_campaign(deployment=DEP)
+        other = {"sampler": {**DEP["sampler"], "temperature": 0.5}, "eval_seeds": list(DEP["eval_seeds"]),
+                 "samples_per_item": len(DEP["eval_seeds"])}
+        self.resign_records(lambda e: e["kind"] in ("campaign_open", "campaign_confirmation"), deployment=other)
+        p = self.refused()
+        self.assertEqual((p.rule, p.field), ("AN-14", "report.json.decoding"))
 
     def test_report_decoding_is_recomputed(self) -> None:                          # K-2
         self.run_campaign()

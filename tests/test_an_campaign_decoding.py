@@ -40,8 +40,8 @@ GREEDY = {"sampler": {"name": "vllm", "decoding": "greedy", "temperature": 0, "m
                       "enable_thinking": False}, "eval_seeds": [11]}
 # SAMPLED-CAMPAIGN-DESIGN section 2.2, verbatim
 SAMPLED_CLAUSE = ("every model answers with sampled decoding (temperature 0.7, top_p 1, at most 1,024 new tokens, 4 "
-                  "samples per item under seeds 11, 12, 13, 14); each score is the mean over the 4 samples, an estimate "
-                  "of the expected score under this sampler, not a greedy score")
+                  "samples per item under seeds 11, 12, 13, 14); each score is the mean over the 4 samples, an "
+                  "estimate of the expected score under this sampler, not a greedy score")
 GREEDY_CLAUSE = ("every model answers with greedy decoding (temperature 0, one sample per item); each score is the "
                  "greedy decoder's score")
 NOT_PINNED = "decoding mode not pinned until round 1"
@@ -394,8 +394,8 @@ class DecodingReportTest(Close, unittest.TestCase):
     def test_report_states_the_confirmed_sampled_deployment(self) -> None:
         self.campaign(deployment=DEP)
         rep = self.report(self.close(self.accepted_round()))
-        line = ("decoding: sampled, temperature 1, max_new_tokens 1, 2 samples per item (seeds 11, 12); scores estimate "
-                "the expected score under this sampler")
+        line = ("decoding: sampled, temperature 1, max_new_tokens 1, 2 samples per item (seeds 11, 12); scores "
+                "estimate the expected score under this sampler")
         self.assertEqual(self.decoding(rep), ({"deployment": pinned(DEP), "pinned_by": "confirmation", "text": line},
                                               texts.decoding_limit_text(pinned(DEP))))
         self.assertIn("the mean of 2 samples per item at temperature 1 ", self.decoding(rep)[1])
