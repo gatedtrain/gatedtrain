@@ -136,8 +136,8 @@ New:
   `receipt_modes`, `mode_note`, `require_keeper_mode`): the weakest of that claim, the report's mode, every round
   project's and every signed claim on S, C and R. A version 2 report whose `keeper_mode` contradicts its text, is
   stronger than a claim it exports or than its own `modes_seen`, names another policy than the open, or whose headline
-  line lacks (or carries without cause) the same-user qualifier is refused (AN-14); a version 1 report states its
-  mode by its text. The campaign's policy, and any round project's, is checked against the evidence (AN-28, exit 3,
+  line lacks (or carries without cause) the same-user qualifier is refused (AN-14), and so is a report at any other
+  version than 2. The campaign's policy, and any round project's, is checked against the evidence (AN-28, exit 3,
   also under `--accept-mode`). `campaign verify --accept-mode same-user` turns exactly a same-user result with every
   round project verified into exit 0, as `verify --accept-mode same-user` does; without it, exit 0 needs a
   separate-user effective mode (same-user from any source, a round project's own evidence included, or an unknown

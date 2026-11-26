@@ -180,12 +180,11 @@ CAMPAIGN_PURPOSES = ("round", "closing")
 # The signed campaign report (`campaign_report`, K8, design section 5.2, 5.4, 5.5) and its stored copy.
 SCHEMA_CAMPAIGN_REPORT = "gatedtrain.ainative.campaign_report"
 SCHEMA_STORED_CAMPAIGN_REPORT = "gatedtrain.ainative.keeper_campaign_report"
-# 2: the report states the keeper mode of the close (`keeper_mode`, `modes_seen`, `require_keeper_mode`; D2), and a
-# same-user headline carries the qualifier. A version 1 report (the 0.8.0 candidates before the merge with 0.7.1)
-# states its mode only by its guarantee text; `campaign verify` reads it from there, as `verify` reads a version 2
-# project report.
+# 2: the report states the keeper mode of the close (`keeper_mode`, `modes_seen`, `require_keeper_mode`), and a
+# same-user headline carries the qualifier. Version 1 (unreleased test reports from before keeper modes, which state
+# no mode and fail the decoding check anyway) is not read: `campaign verify` reads the versions listed here only.
 CAMPAIGN_REPORT_SCHEMA_VERSION = 2
-CAMPAIGN_REPORT_VERSIONS = (1, CAMPAIGN_REPORT_SCHEMA_VERSION)
+CAMPAIGN_REPORT_VERSIONS = (CAMPAIGN_REPORT_SCHEMA_VERSION,)
 # A round's reason class in the report (AG5): never a statistic.
 ROUND_REASONS = ("accepted", "not_accepted", "abandoned", "crashed", "regression_not_checked")
 # Why the person closed a campaign without its closing test (`campaign_close` with `skip_closing_test`, owner uid

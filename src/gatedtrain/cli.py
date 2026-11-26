@@ -1701,7 +1701,7 @@ def _report_lines(rec: dict, mode: str | None = None) -> list[str]:
 
 
 def _campaign_report_result(args, env: dict, trust=None) -> int:
-    """The signed campaign report (D4): the mode it states (`keeper_mode`; a version 1 report's from its text), weakened
+    """The signed campaign report: the mode it states (`keeper_mode`; else the mode of its guarantee text), weakened
     by this client's check of the keeper when the command asked the keeper (`trust` checked: `close`, or `report` of
     a report not kept yet); a weaker check is said in a line before the report. Without a check (a stored report)
     the mode line says the mode is the report's (`STATED_BY_REPORT`)."""

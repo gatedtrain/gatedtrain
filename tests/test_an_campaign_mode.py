@@ -27,6 +27,7 @@ from test_an_campaign_regression import HOLD
 from test_an_keeper_attempts import arm
 from test_an_keeper_intake import intake_args, project_id
 from gatedtrain.ainative.keeper import modes, rootful, server, texts
+from gatedtrain.ainative.keeper import state as state_mod
 from gatedtrain.canonical import canonical_json
 from gatedtrain.ainative.verify_campaign import (campaign_accepted_weaker, campaign_exit_ok, campaign_warnings,
                                                  verify_campaign)
@@ -356,18 +357,21 @@ class CampaignVerifyModeTest(SeparateUserCampaign, unittest.TestCase):
         code, doc = tv.cli_json("campaign", "verify", str(self.root), "--accept-mode", "separate-user")
         self.assertEqual(code, 2)                                      # no such value, as for `verify`
 
-    def test_a_version_1_report_states_its_mode_by_its_text(self) -> None:
+    def test_only_a_version_2_report_is_read(self) -> None:
+        """Version 1 (the unreleased reports from before keeper modes, which state no mode) is not read: such a report
+        also fails the decoding check, and no released keeper wrote one."""
         self.closed_root()
+        self.assertEqual(state_mod.CAMPAIGN_REPORT_VERSIONS, (2,))
 
         def v1(rec: dict) -> None:
             rec["schema_version"] = 1
             for k in ("keeper_mode", "modes_seen", "require_keeper_mode"):
                 del rec[k]
-        self.forge_report(v1)
-        out = self.offline()
-        self.assertEqual((out["effective_mode"], out["mode_sources"]["report"]), ("separate_user", ["separate_user"]))
-        self.forge_report(lambda rec: rec.update(schema_version=3))
-        self.assertEqual(self.refused_rule().rule, "AN-14")
+        for edit in (v1, lambda rec: rec.update(schema_version=3)):
+            self.forge_report(edit)
+            p = self.refused_rule()
+            self.assertEqual((p.rule, p.field), ("AN-14", "report.json"))
+            self.assertIn("version", p.message)
 
 
 @skip_unless_linux

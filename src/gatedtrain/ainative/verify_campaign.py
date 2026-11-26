@@ -366,13 +366,14 @@ def _check_decoding(rep: dict, opened: Any, regs: dict[str, dict]) -> None:
 # ---- the keeper mode (AN-14, AN-27 to AN-29; owner decisions D2, D3) ------------------------------------------------
 
 def _check_mode(rep: dict, op: dict, attempts: list[dict], headline: str) -> tuple[str | None, tuple, str, bool]:
-    """The report's mode, checked as `verify` checks a project report's (`verify_mode.report_mode`): a version 2
-    report's signed `keeper_mode` must be a mode, agree with its guarantee text, and be neither stronger than the
+    """The report's mode, checked as `verify` checks a project report's (`verify_mode.report_mode`): the report's
+    signed `keeper_mode` must be a mode, agree with its guarantee text, and be neither stronger than the
     `keeper_mode` of any signed claim in its ledgers (S, C and every R) nor than its own `modes_seen`, which must not
-    omit a weaker mode a claim states; a version 1 report states its mode by its text only. A version 2 report also
-    repeats the policy the campaign opened with (`require_keeper_mode`) and, in same-user mode, its headline line
-    ends with the qualifier (`HEADLINE_SUFFIX_SAME_USER`). Returns (the report's mode, the claims' modes as
-    `verify_mode.receipt_modes` gives them, the campaign's policy, whether the report signs its mode)."""
+    omit a weaker mode a claim states. The report also repeats the policy the campaign opened with
+    (`require_keeper_mode`) and, in same-user mode, its headline line ends with the qualifier
+    (`HEADLINE_SUFFIX_SAME_USER`). Only `CAMPAIGN_REPORT_VERSIONS` reach this check. Returns (the report's mode, the
+    claims' modes as `verify_mode.receipt_modes` gives them, the campaign's policy, whether the report signs its
+    mode)."""
     receipts = verify_mode.receipt_modes([{"kind": "claim", "record": a["claim"]} for a in attempts])
     signed = rep.get("schema_version") == CAMPAIGN_REPORT_SCHEMA_VERSION
     view = {"schema_version": REPORT_SCHEMA_VERSION if signed else None, "keeper_mode": rep.get("keeper_mode"),
