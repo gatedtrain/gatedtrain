@@ -117,7 +117,7 @@ class EnrolStateTest(unittest.TestCase):
         pid = project_id("round-1")
         self.st.open_project(pid)
         p = self.refused(self.st.campaign_round_open, CID, pid)
-        self.assertEqual((p.rule, p.field), ("AN-35", "approval"))
+        self.assertEqual((p.rule, p.field), ("AN-36", "approval"))
         self.assertEqual(self.st.campaigns.rounds(CID), [])
         self.st.campaigns.append_record(CID, approval(self.st.key, CID, 2))        # another round's approval
         self.assertEqual(self.refused(self.st.campaign_round_open, CID, pid).field, "approval")
@@ -151,7 +151,7 @@ class EnrolStateTest(unittest.TestCase):
         self.st.open_project(pid)
         self.st.campaigns.append_record(cid, approval(self.st.key, cid, 1))
         p = self.refused(self.st.campaign_round_open, cid, pid)
-        self.assertEqual((p.rule, p.field), ("AN-35", "campaign"))
+        self.assertEqual((p.rule, p.field), ("AN-36", "campaign"))
 
     def test_abandon_before_submit_spends_nothing(self) -> None:
         pid = project_id("round-1")
@@ -381,7 +381,7 @@ class EnrolRoundsTest(Rounds, unittest.TestCase):
         a1 = self.evaluate(pid, self.cand(pack.fit(self.train[pid], 1.0), "noise"), baseline=base)
         self.assertEqual(self.status()["rounds"][0]["state"], "submitted")
         exc = self.refused("campaign_round_abandon", CID, {"round": 1})
-        self.assertEqual((exc.problems[0].rule, exc.problems[0].field), ("AN-35", "round"))
+        self.assertEqual((exc.problems[0].rule, exc.problems[0].field), ("AN-36", "round"))
         self.gate(pid, a1)
         self.assertEqual(self.refused("campaign_round_abandon", CID, {"round": 1}).problems[0].field, "round")
         self.assertNotEqual(self.status()["rounds"][0]["state"], "abandoned")

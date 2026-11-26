@@ -78,7 +78,7 @@ class CampaignStore:
 
     def open(self, campaign_id: str, doc: dict) -> dict:
         """Store a new campaign; the same id again returns the stored one, another id on the same target set is
-        refused (AN-35)."""
+        refused (AN-36)."""
         if not isinstance(doc, dict):
             raise _refuse("campaign", "the campaign document is not a JSON object", "send a JSON object")
         with self.state._mutex:

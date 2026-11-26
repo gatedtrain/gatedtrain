@@ -49,7 +49,7 @@ band (`fingerprint`), or none (the directory's own key copy: consistency only). 
     driver-reported ones (cooperative, not checked). The report's decoding (K-2) is the open's deployment, if any, and
     the one every C and R test registered, and its report line and `decoding` known limit are recomputed from it.
 
-Failure is refused (AN-14; AN-15 for a ledger that does not replay; AN-35 for a campaign that is not closed yet).
+Failure is refused (AN-14; AN-15 for a ledger that does not replay; AN-36 for a campaign that is not closed yet).
 Returning without a refusal does not mean verified: a caller decides with `campaign_exit_ok(out)` (no anchor, a
 keeper that is no anchor, a report guarantee warning or a round project not found all leave it false) and shows
 `campaign_warnings(out)`, as the CLI does.
@@ -409,7 +409,7 @@ def _round_result_file(path: Path) -> dict | None:
 def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None) -> dict:
     """`{anchor, fingerprint, same_user, root_docker, campaign_id, checked, headline, regression_guard, rounds,
     projects_verified, projects_not_found, report_guarantees, gpu}` for a closed campaign whose records pass every
-    check of the module docstring; refused otherwise (AN-14, AN-15; AN-35 before the close)."""
+    check of the module docstring; refused otherwise (AN-14, AN-15; AN-36 before the close)."""
     root = Path(root).absolute()
     trust = CampaignTrust(root)                    # the binding and the key copy agree, or AN-14
     cid = trust.campaign_id

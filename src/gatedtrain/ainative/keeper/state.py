@@ -238,7 +238,7 @@ def _gpu_estimates(gpu_hours: float, max_rounds: int, round_hours: Any = None,
                    closing_hours: Any = None) -> tuple[float, float]:
     """(one round's GPU hours, the closing arms' GPU hours) of a campaign: the values given, else the budget's share
     at the plan's anchors (`ROUND_GPU_ANCHOR`, `CLOSING_GPU_ANCHOR`) after the 1.25 margin. A given value must be a
-    finite number above 0, and one round plus the closing arms must fit the budget (AN-35)."""
+    finite number above 0, and one round plus the closing arms must fit the budget (AN-36)."""
     share = gpu_hours / GPU_BUDGET_FACTOR / (max_rounds * ROUND_GPU_ANCHOR + CLOSING_GPU_ANCHOR)
     out = []
     for field, value, anchor in (("round_gpu_hours", round_hours, ROUND_GPU_ANCHOR),
@@ -832,7 +832,7 @@ class KeeperState:
         estimates of one round and of the closing arms (`round_gpu_hours`, `closing_gpu_hours`, for the reserve
         that keeps rounds from starving the closing test) are stored as given, else as the budget's share at the
         plan's anchors (`_gpu_estimates`). Every
-        argument is checked and the data are sized before anything is stored (AN-6, AN-16, AN-35). The same open
+        argument is checked and the data are sized before anything is stored (AN-6, AN-16, AN-36). The same open
         again returns the stored result; one campaign runs per target set, whatever its id. `no_regression_guard`
         (the person's waiver, design section 5.6) records `regression: "waived"`: no regression set can be added.
         Returns `{campaign_id, s_sealed_id, c_sealed_id, train_rows, sealed_summary, power, reused}`."""
@@ -1281,7 +1281,7 @@ class KeeperState:
     def _admit_next(self, doc: dict, rounds: list[dict]) -> int:
         """The next round's number when the earlier rounds are finished and `campaign_rules.admit_round` admits it
         (sealed attempts: granted ones only, an abandoned round does not count; the consecutive-fail cap; S and R
-        wealth; the GPU reserve); refused (AN-35) otherwise."""
+        wealth; the GPU reserve); refused (AN-36) otherwise."""
         busy = [r["n"] for r in rounds if r["state"] in ("planned", "submitted") or
                 (r["state"] == "passed" and r.get("accepted") is None)]
         if busy:
@@ -1477,7 +1477,7 @@ class KeeperState:
 
     def campaign_round_abandon(self, campaign_id: str, n: int) -> dict:
         """Abandon round n before it is submitted (no sealed attempt was granted): it spends no alpha and does not
-        count as a sealed attempt. After the grant the round runs to its result (AN-35)."""
+        count as a sealed attempt. After the grant the round runs to its result (AN-36)."""
         if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
             raise _problem(CAMPAIGN_RULE, "round", "the round is not a positive whole number",
                            "send a round number it opened")
@@ -1499,7 +1499,7 @@ class KeeperState:
         """The chain head a round project's baseline must list (K15), addressed by the enrolled project itself, so a
         pipeline stage that only knows its project gets it without a path from the agent: `{round, files}`, `files`
         the `[{name, sha256}]` the round was opened on (round 1: the start files; later: the last accepted round's
-        candidate files). Refused (AN-35) for a project that is not enrolled in a round and for a round that is no
+        candidate files). Refused (AN-36) for a project that is not enrolled in a round and for a round that is no
         longer planned in an open campaign (only a planned round still trains from its base). Read-only (the round
         sync repairs what a stop left, as `campaign_status` does); file names and hashes only, as `campaign_status`
         shows the chain head."""
@@ -2686,7 +2686,7 @@ class KeeperState:
         so a field added to a sent record never reaches the generator. A sent `baseline` is still taken (the ops kept
         their arguments) and must list the start files (AN-8). Only when no record is kept (state from before the
         store) is a sent record used, and only the very record a granted round attempt on the start files ran as its
-        baseline (same sha256); it is then kept. Refused (AN-35) otherwise."""
+        baseline (same sha256); it is then kept. Refused (AN-36) otherwise."""
         sent = None
         if supplied is not None:
             sent = self._arm_args("baseline", supplied)
@@ -3112,7 +3112,7 @@ class KeeperState:
 
         Before anything else: an open round attempt on S settles (as on any op on the set: gated when its records
         were stored, else not passed); a round whose round test passed and whose regression check has not run
-        refuses the close (AN-35: run `campaign_check_regression` first, its R alpha was reserved at round open),
+        refuses the close (AN-36: run `campaign_check_regression` first, its R alpha was reserved at round open),
         unless the person (owner uid only, AN-18, as `campaign_confirm`) sends `abandon_pending` true: then each such
         round is final as not accepted (reason class `regression_not_checked`, a signed `round_result` with
         `accepted` false, the chain head unchanged), so a check that can never complete (its candidate's files gone,

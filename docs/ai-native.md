@@ -597,7 +597,7 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   These numbers are not scores, but they tell a round that failed on S from one that passed S and failed on R.
   A round project's pipeline asks its own round's base with `campaign_round_base` (`KeeperTrust.chain_head()`,
   addressed by the enrolled project): the file names and sha256 its baseline must list, while the round is planned
-  in an open campaign (AN-35 otherwise), checked against the project's signed `round_open`. `campaign create` notes
+  in an open campaign (AN-36 otherwise), checked against the project's signed `round_open`. `campaign create` notes
   `--start-model DIR` in `setup.json` as `start_model_dir`, a hint where the start model's bytes are; the stage that
   reads them checks every file's sha256 against that list. The round project's `intake_seal` plan shows the
   campaign's sets, not the generic split (`campaign_round_sizes`, addressed by the enrolled project: S's and C's
@@ -718,7 +718,7 @@ and the closing set at most once. `verify` still accepts the revision 25 text of
 - **Older keepers.** The campaign ops need a 0.8.0 keeper; an older one answers `unknown op`, and the CLI says so.
   Scenario packs and the agent that use campaigns pin `gatedtrain>=0.8,<0.9`.
 
-Rules: AN-6, AN-7, AN-8, AN-12, AN-14 to AN-16, AN-18, AN-35 (campaign rules; AN-26 stays the greedy-decoding rule).
+Rules: AN-6, AN-7, AN-8, AN-12, AN-14 to AN-16, AN-18, AN-36 (campaign rules; AN-26 stays the greedy-decoding rule).
 
 ## Scenario packs
 

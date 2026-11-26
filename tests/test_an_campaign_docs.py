@@ -49,7 +49,7 @@ class CampaignDocsTest(unittest.TestCase):
         entry = " ".join(_section(raw, "## Changes in 0.8.0").split())
         for text in ("gatedtrain campaign", "registration.clause.type", "non_inferiority", "equivalence",
                      "campaign_check_regression", "after the close", "report", "FAIL", "INCONCLUSIVE",
-                     "under the campaign root", "LONG_OPS", "design revision 29", "AN-35", "0.0815", "OFFLINE_ROUND_LIMIT"):
+                     "under the campaign root", "LONG_OPS", "design revision 29", "AN-36", "0.0815", "OFFLINE_ROUND_LIMIT"):
             self.assertIn(text, entry, text)
 
     def test_guide_has_a_campaign_section_and_quotes_the_current_guarantee(self):
