@@ -700,7 +700,10 @@ registered (and the confirmed one) with its line and known limit recomputed, and
 0 when every check passes against an anchor: a keeper under another OS user without rootful Docker access, or a
 fingerprint held out of band (`--fingerprint`, which cannot see a deleted record and says so). It exits 1 with no
 anchor, against a same-user or rootful keeper, when a report states another guarantee than the separate-user one (a
-warning names it), or when a round project was not found; 3 on a bad signature or a mismatch.
+warning names it), when the effective mode is not separate-user (same-user from any source, a round project's own
+evidence included: the signed records state that the keeper ran as the owner's own OS user; or unknown: no signed
+record or report states a mode), or when a round project was not found; `--accept-mode same-user` turns exactly a
+same-user result with every round project verified into 0. It exits 3 on a bad signature or a mismatch.
 
 The keeper's guarantee (see [Guarantee](#guarantee)) carries a campaign clause: a campaign's round set is scored only for
 the round projects it enrolled, its closing and regression sets only by its own operations within the confirmed caps,

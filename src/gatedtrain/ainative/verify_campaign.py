@@ -821,9 +821,13 @@ def campaign_warnings(out: dict) -> list[str]:
 
 def campaign_exit_ok(out: dict) -> bool:
     """True when the campaign is verified against an anchor with nothing left unverified: a keeper that is no
-    anchor (same user, rootful daemon), no anchor, a report stating another guarantee or a round project not found
-    makes the exit 1. The waived regression guard is stated, not a failure of the verification."""
+    anchor (same user, rootful daemon), no anchor, an effective mode that is not separate-user (same-user from any
+    source, a round project's own evidence included, or unknown; only `--accept-mode` accepts it), a report stating
+    another guarantee or a round project not found makes the exit 1. The waived regression guard is stated, not a
+    failure of the verification."""
     if out["anchor"] == "none" or (out["anchor"] == "keeper" and (out["same_user"] or out["root_docker"])):
+        return False
+    if out.get("effective_mode") != modes.SEPARATE_USER:
         return False
     return not report_warnings(out) and not out["projects_not_found"]
 

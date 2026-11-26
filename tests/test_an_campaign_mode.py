@@ -263,6 +263,18 @@ class CampaignVerifyModeTest(SeparateUserCampaign, unittest.TestCase):
         self.assertTrue(campaign_exit_ok({**out, "projects_not_found": []}))
         self.assertNotIn(texts.MODE_STATED_NOTE, campaign_warnings(out))
 
+    def test_exit_0_needs_a_separate_user_effective_mode(self) -> None:              # AN-27
+        """A result whose only same-user source is a round project's own evidence (`mode_sources.round_projects`,
+        hence `effective_mode`), or whose mode is unknown, never exits 0 without `--accept-mode`."""
+        self.closed_root()
+        with tv.serving(self.st, same_user=False) as sock, keeper_claims(OTHER_UID, **STRONG_HELLO):
+            out = {**verify_campaign(self.root, keeper=sock, fingerprint=None), "projects_not_found": []}
+        self.assertTrue(campaign_exit_ok(out))
+        weak = {**out, "effective_mode": "same_user", "keeper_mode": "same_user",
+                "mode_sources": {**out["mode_sources"], "round_projects": ["same_user"]}}
+        self.assertFalse(campaign_exit_ok(weak))
+        self.assertFalse(campaign_exit_ok({**out, "effective_mode": None, "keeper_mode": None}))
+
     def test_a_separate_user_claim_from_the_readers_own_uid_is_refused(self) -> None:   # AN-29
         self.closed_root()
         with tv.serving(self.st, same_user=False) as sock, keeper_claims(os.geteuid(), **STRONG_HELLO):

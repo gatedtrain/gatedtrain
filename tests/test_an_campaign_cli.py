@@ -506,6 +506,7 @@ class CampaignCliTest(unittest.TestCase):
         clean = {"anchor": "keeper", "fingerprint": "sha256:" + "0" * 64, "same_user": False, "root_docker": False,
                  "campaign_id": "sha256:" + "1" * 64, "checked": 4, "headline": "PASS", "regression_guard": "checked",
                  "rounds": 1, "projects_verified": [1], "projects_not_found": [], "report_guarantees": [],
+                 "keeper_mode": "separate_user", "effective_mode": "separate_user",
                  "gpu": {"keeper": {"label": "keeper", "gpu_hours": 0.5, "source": "s"},
                          "driver_reported": {"label": "driver-reported", "gpu_hours": 1.0, "source": "d"},
                          "budget_gpu_hours": 4.0}}
@@ -520,7 +521,8 @@ class CampaignCliTest(unittest.TestCase):
                  ({**clean, "same_user": True}, 1), ({**clean, "root_docker": True}, 1),
                  ({**clean, "anchor": "none"}, 1), ({**clean, "projects_not_found": [2]}, 1),
                  ({**clean, "report_guarantees": ["an unknown guarantee"]}, 1),
-                 ({**clean, "regression_guard": "waived"}, 0)]
+                 ({**clean, "regression_guard": "waived"}, 0),
+                 ({**clean, "effective_mode": "same_user"}, 1), ({**clean, "effective_mode": None}, 1)]
         for out, want in cases:
             with mock.patch("gatedtrain.ainative.verify_campaign.verify_campaign", fake(out)):
                 code, doc = run(["campaign", "verify", str(root), "--keeper", str(self.kp.socket), "--fingerprint",

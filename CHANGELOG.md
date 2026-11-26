@@ -138,8 +138,9 @@ New:
   line lacks (or carries without cause) the same-user qualifier is refused (AN-14); a version 1 report states its
   mode by its text. The campaign's policy, and any round project's, is checked against the evidence (AN-28, exit 3,
   also under `--accept-mode`). `campaign verify --accept-mode same-user` turns exactly a same-user result with every
-  round project verified into exit 0, as `verify --accept-mode same-user` does; without an anchor on the keeper the
-  output warns that the mode is as stated by the holder of the key.
+  round project verified into exit 0, as `verify --accept-mode same-user` does; without it, exit 0 needs a
+  separate-user effective mode (same-user from any source, a round project's own evidence included, or an unknown
+  mode exits 1). Without an anchor on the keeper the output warns that the mode is as stated by the holder of the key.
 - Every `campaign` command that asks the keeper states the observed mode as the project commands do (D4): the mode
   line first in the text, `keeper_mode` in the `--json` data and, in same-user mode, the mode line among the JSON
   warnings. The mode is the weakest of the keeper's statement for the campaign (`hello` and `campaign_status` name the
