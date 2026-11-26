@@ -22,8 +22,9 @@ HARD_CEILING = 8
 # Configuration defaults (the person may confirm other caps within 1..HARD_CEILING; design section 5.4).
 DEFAULT_MAX_ROUNDS = 3
 DEFAULT_MAX_CONSECUTIVE_FAILS = 2
-# The longest file name of a start file or a chain-head file, in characters: the usual file-name limit of Linux file
-# systems (NAME_MAX, 255), so every name the keeper takes can be the name of a file in the model directory.
+# The longest file name of a start file or a chain-head file, in characters. The usual file-name limit of Linux file
+# systems (NAME_MAX, 255) counts bytes, not characters: a name with characters outside ASCII can pass this check and
+# still be too long for a file, so the check bounds the name's size but does not promise that it fits the file system.
 MAX_FILE_NAME_CHARS = 255
 
 
