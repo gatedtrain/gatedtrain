@@ -41,6 +41,10 @@ New:
   round, round 1 too, must register that deployment (AN-8). Without `--deployment` the sentence says "decoding mode
   not pinned until round 1", and the first granted round pins the sampler, the evaluation seeds and the samples per
   item for every later round, as before. gatedtrain itself knows no pack's sampler: the file comes from the pack.
+  The sampler numbers are shown exactly (the shortest text that reads back as the same number, so 0.7 and 1 as in
+  the design, never rounded to six digits); a temperature, top_p or max_new_tokens that is not finite (JSON `1e400`
+  or `Infinity`) is refused (REG-FIELD, under the campaign rule id) by the CLI and by the keeper before anything is
+  stored. A pack deployment record must be at `schema_version` 1; a file above 64 KiB is refused unread.
 - An enrolled round project's `report` stage sends the round's driver GPU seconds (the sum its backend recorded for
   its jobs, `KeeperTrust.account_round_gpu`) to `campaign_account_gpu` as the round's running total before it asks
   for the round result, so the keeper's GPU reserve sees them (the G3 dry run reported them by hand); a refusal is a

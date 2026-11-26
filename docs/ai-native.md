@@ -370,11 +370,13 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   `campaign confirm` builds the sentence from `campaign_confirmation_plan`, the values the keeper will sign, never from
   the driver's `setup.json`. A campaign opened with a `deployment` (`campaign create --deployment FILE`: `{sampler,
   eval_seeds}` as the scenario pack documents it, checked with the registration's sampler and seed rules, refused
-  with the campaign rule id when malformed) has it pinned from the start: the confirmation carries it, the sentence
-  must name the decoding mode, the temperature and the samples per item (`texts.decoding_tokens`, in the words of the
-  sampled campaign design: "every model answers with sampled decoding (temperature 0.7, top_p 1, at most 1,024 new
-  tokens, 4 samples per item under seeds 11, 12, 13, 14); each score is the mean over the 4 samples, an estimate of
-  the expected score under this sampler, not a greedy score", or "every model answers with greedy decoding
+  with the campaign rule id when malformed or when a sampler number is not finite, before anything is stored; a
+  pack's deployment record must be at `schema_version` 1, and the file at most 64 KiB) has it pinned from the start:
+  the confirmation carries it, the sentence must name the decoding mode, the temperature (shown exactly, in the
+  shortest form that reads back as the same number) and the samples per item (`texts.decoding_tokens`, in the words
+  of the sampled campaign design: "every model answers with sampled decoding (temperature 0.7, top_p 1, at most
+  1,024 new tokens, 4 samples per item under seeds 11, 12, 13, 14); each score is the mean over the 4 samples, an
+  estimate of the expected score under this sampler, not a greedy score", or "every model answers with greedy decoding
   (temperature 0, one sample per item); each score is the greedy decoder's score"), and every round, round 1 too,
   must register exactly that sampler and those seeds (AN-8). Without a deployment the sentence must say "decoding
   mode not pinned until round 1": the campaign's first granted round pins the sampler, the evaluation seeds and the

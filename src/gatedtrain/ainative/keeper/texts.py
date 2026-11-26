@@ -177,6 +177,20 @@ def _samples(k: int) -> str:
     return f"{k} sample{'' if k == 1 else 's'} per item"
 
 
+# Below this size an integral float is shown as a plain whole number (1.0 as "1"), as the design wording does; above
+# it the shortest round-trip form (for example 1e+16) stays short.
+_WHOLE_BELOW = 1e16
+
+
+def _exact(x: float | int) -> str:
+    """A sampler number as the person confirms it: the shortest text that reads back as the same number (`repr`,
+    never rounded to six digits as `:g` would), with a whole number shown without `.0` (0.7, 1, 0, 1e-07,
+    0.30000000000000004)."""
+    if isinstance(x, float) and x.is_integer() and abs(x) < _WHOLE_BELOW:
+        return str(int(x))
+    return repr(x)
+
+
 def decoding_tokens(dep: dict | None) -> list[tuple[str, str]]:
     """(what, phrase) the campaign confirmation sentence must name for the deployment `dep`: the decoding mode, the
     temperature and the samples per item; or that the mode is not pinned until round 1."""
@@ -185,7 +199,7 @@ def decoding_tokens(dep: dict | None) -> list[tuple[str, str]]:
     sampler = dep["sampler"]
     greedy = is_greedy(sampler)
     return [("the decoding mode", "greedy decoding" if greedy else "sampled decoding"),
-            ("the decoding temperature", f"temperature {sampler['temperature']:g}"),
+            ("the decoding temperature", f"temperature {_exact(sampler['temperature'])}"),
             ("the samples per item", "one sample per item" if greedy else _samples(dep["samples_per_item"]))]
 
 
@@ -196,13 +210,14 @@ def decoding_confirmation_clause(dep: dict | None) -> str:
         return (f"{DECODING_NOT_PINNED}: the first granted round's registration fixes the sampler, the evaluation "
                 "seeds and the samples per item for every round")
     sampler = dep["sampler"]
+    temperature = _exact(sampler["temperature"])
     if is_greedy(sampler):
-        return (f"every model answers with greedy decoding (temperature {sampler['temperature']:g}, one sample per "
-                "item); each score is the greedy decoder's score")
+        return (f"every model answers with greedy decoding (temperature {temperature}, one sample per item); each "
+                "score is the greedy decoder's score")
     k, seeds = dep["samples_per_item"], dep["eval_seeds"]
-    top_p = f", top_p {sampler['top_p']:g}" if "top_p" in sampler else ""
+    top_p = f", top_p {_exact(sampler['top_p'])}" if "top_p" in sampler else ""
     mean = f"the mean over the {k} samples" if k != 1 else "one sample's score"
-    return (f"every model answers with sampled decoding (temperature {sampler['temperature']:g}{top_p}, at most "
+    return (f"every model answers with sampled decoding (temperature {temperature}{top_p}, at most "
             f"{sampler['max_new_tokens']:,} new tokens, {_samples(k)} under seed{'' if len(seeds) == 1 else 's'} "
             f"{', '.join(str(s) for s in seeds)}); each score is {mean}, an estimate of the expected score under this "
             "sampler, not a greedy score")
@@ -215,10 +230,10 @@ def decoding_report_line(dep: dict | None) -> str:
         return "decoding: not pinned (no round registered a deployment)"
     sampler = dep["sampler"]
     if is_greedy(sampler):
-        return f"decoding: greedy, temperature {sampler['temperature']:g}, one sample per item"
+        return f"decoding: greedy, temperature {_exact(sampler['temperature'])}, one sample per item"
     seeds = dep["eval_seeds"]
-    top_p = f", top_p {sampler['top_p']:g}" if "top_p" in sampler else ""
-    return (f"decoding: sampled, temperature {sampler['temperature']:g}{top_p}, max_new_tokens "
+    top_p = f", top_p {_exact(sampler['top_p'])}" if "top_p" in sampler else ""
+    return (f"decoding: sampled, temperature {_exact(sampler['temperature'])}{top_p}, max_new_tokens "
             f"{sampler['max_new_tokens']}, {_samples(dep['samples_per_item'])} (seed{'' if len(seeds) == 1 else 's'} "
             f"{', '.join(str(s) for s in seeds)}); scores estimate the expected score under this sampler")
 
@@ -236,7 +251,7 @@ def decoding_limit_text(dep: dict | None) -> str:
                 "processes")
     k = dep["samples_per_item"]
     each = f"the mean of {_samples(k)}" if k != 1 else f"from {_samples(k)}"
-    return (f"sampled decoding: each score is {each} at temperature {sampler['temperature']:g} and estimates the "
+    return (f"sampled decoding: each score is {each} at temperature {_exact(sampler['temperature'])} and estimates the "
             "expected score under that sampler as the keeper's inference engine runs it; it is not a greedy score and "
             "must not be compared with one; the samples are not bitwise reproducible (the engine batches requests), so "
             "another run draws a different sample of the same quantity; the interval includes this sampling noise "

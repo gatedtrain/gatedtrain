@@ -1030,13 +1030,19 @@ def _check_greedy_clause(reg: dict, bad, multi: bool) -> None:
 
 
 DEPLOYMENT_KEYS = ("sampler", "eval_seeds")
+# The sampler numbers a campaign deployment must give as finite numbers. JSON `1e400` and `Infinity` read as
+# infinity, which passes "temperature > 0" but no signed (canonical JSON) record can carry; `check_deployment`
+# refuses them, so a campaign open is refused before anything is stored. Ordinary registrations are not checked here.
+DEPLOYMENT_FINITE_FIELDS = ("temperature", "top_p", "max_new_tokens")
 
 
 def check_deployment(dep: Any, *, greedy_allowed: bool = True) -> list[Problem]:
     """A deployment `{sampler, eval_seeds}` (what a scenario pack's base stage writes and a registration copies),
     checked with the registration's own sampler and seed rules: `check_contents` of a registration that carries only
     them, with one sample per seed. The problems keep their rule; their fields are `deployment.<sampler field>` and
-    `deployment.eval_seeds` (the samples per item follow from the seeds)."""
+    `deployment.eval_seeds` (the samples per item follow from the seeds). A sampler number in
+    `DEPLOYMENT_FINITE_FIELDS` that is not finite is refused first (REG-FIELD), in place of the rule check of that
+    field."""
     if not (isinstance(dep, dict) and set(dep) == set(DEPLOYMENT_KEYS)):
         return [Problem("REG-FIELD", "deployment", "the deployment is not {sampler, eval_seeds}",
                         "give the sampler mapping and the list of evaluation seeds")]
@@ -1044,11 +1050,18 @@ def check_deployment(dep: Any, *, greedy_allowed: bool = True) -> list[Problem]:
     reg = {"sampler": dep["sampler"],
            "clause": {"eval_seeds": seeds, "samples_per_item": len(seeds) if isinstance(seeds, list) else None}}
     out = []
+    if isinstance(dep["sampler"], dict):
+        for key in DEPLOYMENT_FINITE_FIELDS:
+            value = dep["sampler"].get(key)
+            if _num(value) and not math.isfinite(value):
+                out.append(Problem("REG-FIELD", f"deployment.sampler.{key}", f"{key} is not a finite number "
+                                   f"({value!r}), so no signed record can carry it", f"give a finite `{key}`"))
+    flagged = {p.field for p in out}
     for p in check_contents(reg, greedy_allowed=greedy_allowed):
         field = p.field.removeprefix("registration.")
         if field in ("clause.eval_seeds", "clause.samples_per_item"):
             out.append(Problem(p.rule, "deployment.eval_seeds", p.message, p.fix))
-        elif field == "sampler" or field.startswith("sampler."):
+        elif (field == "sampler" or field.startswith("sampler.")) and f"deployment.{field}" not in flagged:
             out.append(Problem(p.rule, f"deployment.{field}", p.message, p.fix))
     return out
 

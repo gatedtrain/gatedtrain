@@ -846,22 +846,47 @@ def _campaign_json(text: str, field: str) -> dict:
     return doc
 
 
+# `--deployment FILE` holds a sampler mapping and a few seeds (a few hundred bytes); the cap keeps a wrong path (a
+# model file, a data file) from being read into memory and sent on.
+DEPLOYMENT_FILE_MAX_BYTES = 64 * 1024
+
+
 def _campaign_deployment(path: str | None) -> dict | None:
     """`--deployment FILE`: `{sampler, eval_seeds}` (K-1), as a scenario pack documents it for its round decoding; a
-    pack's deployment record (`gatedtrain.ainative.deployment`, with its `schema` and `schema_version`) is taken as
-    written. The keeper checks the sampler and the seeds."""
+    pack's deployment record (`gatedtrain.ainative.deployment` at `schema_version` 1, the version the packs write)
+    is taken as written, and another schema version is refused. A file above `DEPLOYMENT_FILE_MAX_BYTES` is refused
+    unread. The sampler and the seeds are checked here with the keeper's own check
+    (`registration.check_deployment`), so a bad one is refused before the directory is bound or anything is sent;
+    the keeper checks them again."""
     from .ainative.campaign_rules import RULE
-    from .ainative.trust_stages import SCHEMA_DEPLOYMENT
+    from .ainative.trust_stages import SCHEMA_DEPLOYMENT, SCHEMA_VERSION
+    from .registration import check_deployment
 
     if path is None:
         return None
+    try:
+        size = Path(path).stat().st_size
+    except OSError:
+        size = 0                                    # _campaign_file names the read error
+    if size > DEPLOYMENT_FILE_MAX_BYTES:
+        raise Refused([Problem(RULE, "--deployment", f"the file has {size:,} bytes, more than a deployment's "
+                               f"{DEPLOYMENT_FILE_MAX_BYTES:,}", "pass the deployment file your scenario pack "
+                               "documents for its round decoding")])
     doc = _campaign_json(_campaign_file(path, "--deployment").decode("utf-8", "replace"), "--deployment")
+    version = doc.get("schema_version", SCHEMA_VERSION)
     if not {"sampler", "eval_seeds"} <= set(doc) <= {"sampler", "eval_seeds", "schema", "schema_version"} or \
-            doc.get("schema", SCHEMA_DEPLOYMENT) != SCHEMA_DEPLOYMENT:
+            doc.get("schema", SCHEMA_DEPLOYMENT) != SCHEMA_DEPLOYMENT or \
+            not (isinstance(version, int) and not isinstance(version, bool) and version == SCHEMA_VERSION):
         raise Refused([Problem(RULE, "--deployment", "the file is not a deployment {sampler, eval_seeds} (a scenario "
-                               f"pack's {SCHEMA_DEPLOYMENT} record may also carry its schema keys)",
+                               f"pack's {SCHEMA_DEPLOYMENT} record at schema_version {SCHEMA_VERSION} may also carry "
+                               "its schema keys)",
                                "pass the deployment file your scenario pack documents for its round decoding")])
-    return {"sampler": doc["sampler"], "eval_seeds": doc["eval_seeds"]}
+    dep = {"sampler": doc["sampler"], "eval_seeds": doc["eval_seeds"]}
+    problems = check_deployment(dep)
+    if problems:                                    # as the keeper's open refuses it (`state._campaign_deployment`)
+        p = problems[0]
+        raise Refused([Problem(RULE, p.field, f"{p.message} ({p.rule})", p.fix)])
+    return dep
 
 
 def _campaign_start_files(model_dir: str) -> list[dict]:

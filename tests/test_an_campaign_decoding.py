@@ -70,6 +70,23 @@ class DecodingTextTest(unittest.TestCase):
             for _, value in texts.decoding_tokens(dep):
                 self.assertIn(value, clause)
 
+    def test_numbers_are_shown_exactly(self) -> None:
+        """The person confirms the exact sampler numbers the keeper pins: the shortest text that reads back as the
+        same number (never rounded to six digits), without a trailing `.0`, so the design wording stays."""
+        for temperature, top_p, shown_t, shown_p in ((0.123456789, 0.987654321, "0.123456789", "0.987654321"),
+                                                     (0.1 + 0.2, 1.0, "0.30000000000000004", "1"),
+                                                     (2, 1, "2", "1"), (1e-07, 0.5, "1e-07", "0.5")):
+            with self.subTest(temperature=temperature):
+                dep = pinned({"sampler": {**SAMPLED["sampler"], "temperature": temperature, "top_p": top_p},
+                              "eval_seeds": [11, 12]})
+                self.assertEqual(float(shown_t), temperature)
+                self.assertIn(f"temperature {shown_t}", [v for _, v in texts.decoding_tokens(dep)])
+                for text in (texts.decoding_confirmation_clause(dep), texts.decoding_report_line(dep),
+                             texts.decoding_limit_text(dep)):
+                    self.assertIn(f"temperature {shown_t}", text)
+                for text in (texts.decoding_confirmation_clause(dep), texts.decoding_report_line(dep)):
+                    self.assertIn(f"top_p {shown_p}", text)
+
     def test_sampler_without_top_p_and_one_sample(self) -> None:
         one = {"sampler": {"name": "lookup", "temperature": 1.0, "max_new_tokens": 1}, "eval_seeds": [5]}
         clause = texts.decoding_confirmation_clause(pinned(one))
@@ -160,7 +177,14 @@ class DeploymentStateTest(unittest.TestCase):
                ({"sampler": sampler, "eval_seeds": "11"}, "deployment.eval_seeds"),
                ({"sampler": GREEDY["sampler"], "eval_seeds": [11, 12]}, "deployment.eval_seeds"),
                ({"sampler": {**GREEDY["sampler"], "temperature": 0.5}, "eval_seeds": [11]},
-                "deployment.sampler.temperature")]
+                "deployment.sampler.temperature"),
+               ({"sampler": {**sampler, "temperature": float("inf")}, "eval_seeds": [1]},   # JSON 1e400, Infinity
+                "deployment.sampler.temperature"),
+               ({"sampler": {**sampler, "temperature": float("nan")}, "eval_seeds": [1]},
+                "deployment.sampler.temperature"),
+               ({"sampler": {**sampler, "top_p": float("inf")}, "eval_seeds": [1]}, "deployment.sampler.top_p"),
+               ({"sampler": {**sampler, "max_new_tokens": float("inf")}, "eval_seeds": [1]},
+                "deployment.sampler.max_new_tokens")]
         for dep, field in bad:
             with self.subTest(dep=dep):
                 p = self.refused(raw_open, self.st, CID, TARGET, deployment=dep)
@@ -168,6 +192,16 @@ class DeploymentStateTest(unittest.TestCase):
                 self.assertEqual(p.field, field)
         self.assertEqual(self.listing("intakes"), [])
         self.assertEqual(self.listing("campaigns"), [])
+
+    def test_an_infinite_temperature_is_refused_as_not_finite(self) -> None:
+        """An infinite temperature passes "temperature > 0", but no JSON record can carry it: the keeper refuses it
+        at the open, before the seal, and says why (it used to fail at signing, after the intake was stored)."""
+        dep = {"sampler": {**SAMPLED["sampler"], "temperature": float("inf")}, "eval_seeds": [11]}
+        p = self.refused(raw_open, self.st, CID, TARGET, deployment=dep)
+        self.assertEqual((p.rule, p.field), (campaign_rules.RULE, "deployment.sampler.temperature"))
+        self.assertIn("finite", p.message)
+        self.assertEqual((self.listing("intakes"), self.listing("campaigns"), self.listing("sets")), ([], [], []))
+        raw_open(self.st, CID, TARGET, deployment=SAMPLED)              # the same data open with a good one
 
     def test_the_same_open_again_with_another_deployment_refused(self) -> None:
         raw_open(self.st, CID, TARGET, deployment=SAMPLED)
@@ -273,17 +307,40 @@ class DeploymentCliTest(unittest.TestCase):
         self.assertIn(NOT_PINNED, doc["data"]["sentence"])
 
     def test_bad_deployment_file_refused_before_binding(self) -> None:
-        for content in ("[1]", "{", json.dumps({**SAMPLED, "extra": 1}),
-                        json.dumps({"sampler": {**SAMPLED["sampler"], "temperature": 0}, "eval_seeds": [1]})):
-            with self.subTest(content=content):
+        record = {"schema": "gatedtrain.ainative.deployment", **SAMPLED}
+        too_big = json.dumps(SAMPLED) + " " * cli.DEPLOYMENT_FILE_MAX_BYTES
+        sampler = json.dumps(SAMPLED["sampler"])
+
+        def hot(value: str) -> str:                           # the sampled deployment at temperature `value`
+            text = sampler.replace('"temperature": 0.7', f'"temperature": {value}')
+            return '{"sampler": %s, "eval_seeds": [11]}' % text
+        bad = [("[1]", "--deployment"), ("{", "--deployment"), (json.dumps({**SAMPLED, "extra": 1}), "--deployment"),
+               (json.dumps({"sampler": {**SAMPLED["sampler"], "temperature": 0}, "eval_seeds": [1]}),
+                "deployment.sampler.temperature"),
+               # an infinite temperature (JSON 1e400 or Infinity) passes "temperature > 0"; refused as not finite
+               (hot("1e400"), "deployment.sampler.temperature"), (hot("Infinity"), "deployment.sampler.temperature"),
+               (json.dumps({**record, "schema_version": 2}), "--deployment"),
+               (json.dumps({**record, "schema_version": "1"}), "--deployment"),
+               (json.dumps({**record, "schema_version": True}), "--deployment"),
+               (too_big, "--deployment")]
+        intakes = sorted(p.name for p in (self.kp.state / "intakes").iterdir()) \
+            if (self.kp.state / "intakes").is_dir() else []
+        for content, field in bad:
+            with self.subTest(content=content[:80]):
                 path = self.base / "bad-deployment.json"
                 path.write_text(content, encoding="utf-8")
                 root = self.root()
                 code, doc = run(self.create_args(root, self.data(6380), "--no-regression-guard",
                                                  "--deployment", str(path)))
                 self.assertEqual(code, 3, doc)
-                self.assertEqual(doc["problems"][0]["rule"], campaign_rules.RULE)
-                self.assertFalse((root / "campaign.json").exists())
+                self.assertEqual((doc["problems"][0]["rule"], doc["problems"][0]["field"]),
+                                 (campaign_rules.RULE, field))
+                self.assertFalse(root.exists())                       # refused before binding or sending
+        self.assertIn("bytes", run(self.create_args(self.root(), self.data(6380), "--no-regression-guard",
+                                                    "--deployment", str(path)))[1]["problems"][0]["message"])
+        after = sorted(p.name for p in (self.kp.state / "intakes").iterdir()) \
+            if (self.kp.state / "intakes").is_dir() else []
+        self.assertEqual(after, intakes)                              # the keeper stored nothing
 
 
 # ---- K-2: the campaign report and its known limits state the estimand ----------------------------------------------
