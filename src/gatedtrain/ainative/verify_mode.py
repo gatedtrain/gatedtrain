@@ -123,16 +123,17 @@ def effective(keeper_mode: str | None, report_modes: list[str | None], receipt_m
     return modes.weakest(*known) if known else None
 
 
-def check_policy(require: str, effective_mode: str | None) -> None:
-    """AN-28: refused when the project requires a stronger mode than the one the evidence shows."""
+def check_policy(require: str, effective_mode: str | None, whose: str = "the project's registration") -> None:
+    """AN-28: refused when the project requires a stronger mode than the one the evidence shows. `whose` names where
+    the requirement comes from in the message (a campaign passes its own words)."""
     if effective_mode is None and require != modes.REQUIRE_ANY:
         raise Refused([Problem(
-            modes.RULE_POLICY, "keeper_mode", f"the project's registration requires a {require} keeper, but no signed "
+            modes.RULE_POLICY, "keeper_mode", f"{whose} requires a {require} keeper, but no signed "
             "record or keeper states the mode, so it cannot be shown", "verify against the keeper (`--keeper`), or "
             "run the project under a keeper in separate-user mode (`gatedtrain setup keeper --mode separate-user`)")])
     if effective_mode is not None and not modes.satisfies(effective_mode, require):
         raise Refused([Problem(
-            modes.RULE_POLICY, "keeper_mode", f"the project's registration requires a {require} keeper, but the "
+            modes.RULE_POLICY, "keeper_mode", f"{whose} requires a {require} keeper, but the "
             f"evidence shows {effective_mode}", "this result does not meet the registered requirement; run the "
             "project under a keeper in separate-user mode (`gatedtrain setup keeper --mode separate-user`)")])
 

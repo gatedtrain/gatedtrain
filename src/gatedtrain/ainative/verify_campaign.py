@@ -771,8 +771,9 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
     # the mode (AN-27): the weakest of the keeper's attested claim, the report's mode, every round project's and every
     # signed claim's; then the campaign's policy, and any round project's, whatever `--accept-mode` says (AN-28)
     now = verify_mode.effective(evidence["effective"], [report_mode, *round_modes], receipts[0])
+    whose = "the campaign" if requirements[0] == modes.SEPARATE_USER else "a round project's registration"
     require = modes.SEPARATE_USER if modes.SEPARATE_USER in requirements else modes.REQUIRE_ANY
-    verify_mode.check_policy(require, now)
+    verify_mode.check_policy(require, now, whose)
     mode_out = {"keeper_mode": now, "effective_mode": now,
                 "mode_basis": mode_basis(now, anchor=kind, attested=evidence["attested"], receipt_modes=receipts[0],
                                          signed_report_mode=signed_mode, report_modes=[report_mode, *round_modes]),

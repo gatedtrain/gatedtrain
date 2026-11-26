@@ -320,7 +320,10 @@ class CampaignVerifyModeTest(SeparateUserCampaign, unittest.TestCase):
         self.closed_root(peer=WEAK)
         self.resign_records(lambda e: e["kind"] == "campaign_open", require_keeper_mode="separate_user")
         self.forge_report(lambda rec: rec.update(require_keeper_mode="separate_user"))
-        self.assertEqual(self.refused_rule().rule, modes.RULE_POLICY)
+        p = self.refused_rule()
+        self.assertEqual(p.rule, modes.RULE_POLICY)
+        self.assertIn("the campaign requires", p.message)                  # the campaign's policy, named as such
+        self.assertNotIn("registration", p.message)
         for extra in ([], ["--accept-mode", "same-user"]):
             code, doc = tv.cli_json("campaign", "verify", str(self.root), "--fingerprint", self.fp(), *extra)
             self.assertEqual((code, doc["problems"][0]["rule"]), (3, modes.RULE_POLICY), doc)
@@ -399,6 +402,7 @@ class CampaignPolicyTest(SeparateUserCampaign, unittest.TestCase):
         p = self.refused(self.st.intake, pid, base64.b64decode(a["data_b64"]), a["data_sha256"],
                          peer_uid=WEAK)                                          # the round project too
         self.assertEqual(p.rule, modes.RULE_POLICY)
+        self.assertIn(f"campaign {CID} requires", p.message)                # the policy is the campaign's
 
     def test_an_enrolled_round_project_signs_the_campaigns_requirement(self) -> None:
         self.campaign(require="separate_user")

@@ -1798,6 +1798,15 @@ class KeeperState:
         campaign = self._campaign_require(self.campaigns.get(enrolment["campaign_id"]))
         return modes.SEPARATE_USER if modes.SEPARATE_USER in (own, campaign) else modes.REQUIRE_ANY
 
+    def _policy_owner(self, project_id: str) -> str:
+        """Whose policy `_require` holds, for the AN-28 refusal: the project's own, else (an enrolled round project
+        whose own policy is weaker) its campaign's."""
+        doc = self._project(project_id)
+        enrolment = doc.get("enrolment")
+        if enrolment is None or doc.get("require_keeper_mode", modes.REQUIRE_ANY) == self._require(project_id):
+            return "this project"
+        return f"campaign {enrolment['campaign_id']}"
+
     def _begin(self, project_id: str, sealed_id: str, peer_uid: int | None, *, enforce: bool = False) -> str:
         """Start of an op that grants, settles or states something on the set: the mode observed for this peer is
         checked against the project's policy first when `enforce` (AN-28: a refused peer records nothing), then
@@ -1805,8 +1814,9 @@ class KeeperState:
         with self._mutex:
             mode = self.set_mode(sealed_id, peer_uid)
             if enforce and not modes.satisfies(mode, self._require(project_id)):
-                raise _problem(modes.RULE_POLICY, "keeper_mode", f"this project requires a {self._require(project_id)} "
-                               f"keeper but this sealed set, as served to this peer, is {mode}",
+                raise _problem(modes.RULE_POLICY, "keeper_mode", f"{self._policy_owner(project_id)} requires a "
+                               f"{self._require(project_id)} keeper but this sealed set, as served to this peer, is "
+                               f"{mode}",
                                "use a keeper under a separate OS user (`gatedtrain setup keeper --mode "
                                "separate-user`) and a new project, or create the project without "
                                "`--require-keeper-mode`")
