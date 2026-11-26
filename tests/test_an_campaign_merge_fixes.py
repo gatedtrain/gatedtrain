@@ -11,6 +11,9 @@
   file-name rule and the AN-28 refusal of a requirement that is not one of `modes.REQUIREMENTS`.
 - `campaign_open` bounds `gpu_hours`, `round_gpu_hours` and `closing_gpu_hours` from above by the GPU-hour ceiling of
   0.7.1's host file (`launch.MAX_GPU_CAP_H`): a larger value is refused before anything is stored.
+- `campaign_approve_round` and `campaign_round_open` settle an attempt on S that a crash left open (as `evaluate`,
+  `gate` and `report` do), so the crashed round is finished and the next round is approved and opened without the
+  crashed project's `report`.
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from pathlib import Path
 from test_an_campaign_close import Close
 from test_an_campaign_ops import CID, START, TARGET, raw_open
 from test_an_keeper_attempts import arm
-from gatedtrain.ainative import campaign_rules, keeper_trust
+from gatedtrain.ainative import campaign_rules, keeper_trust, signing
 from gatedtrain.canonical import sha256_bytes
 from gatedtrain.ext import launch
 from gatedtrain.ainative.keeper.state import KeeperState
@@ -128,6 +131,40 @@ class GpuBoundTest(StateCase):
         self.assertIs(KeeperState.__init__.__globals__["MAX_GPU_CAP_H"], launch.MAX_GPU_CAP_H)    # one constant
         out = raw_open(self.st, CID, TARGET, gpu_hours=float(launch.MAX_GPU_CAP_H))
         self.assertEqual(self.st.campaigns.get(out["campaign_id"])["gpu_hours"], launch.MAX_GPU_CAP_H)
+
+
+class CrashedRoundTest(Close, unittest.TestCase):
+    def setUp(self) -> None:
+        self.setUp_campaign()
+
+    def crash_round_1(self) -> str:
+        self.campaign(prefixes=("q",))
+        pid = self.round(1, self.model0)
+        real = KeeperState._score
+
+        def killed(state, att, *a, **kw):
+            raise SystemExit("keeper killed while scoring")              # the attempt stays open
+        KeeperState._score = killed
+        try:
+            with self.assertRaises(SystemExit):
+                self.st.evaluate(pid, self.reg_hash, arm(self.model0), arm(self.candidate()))
+        finally:
+            KeeperState._score = real
+        self.restart()                                                     # the keeper starts again
+        (att,) = self.set_attempts(self.s_id)
+        self.assertIsNone(att.get("settle"))
+        self.assertEqual(self.st.campaigns.rounds(CID)[0]["state"], "submitted")
+        return pid
+
+    def test_round_open_settles_an_attempt_left_open_by_a_crash(self) -> None:
+        pid = self.crash_round_1()
+        self.round(2, self.model0)                                         # opens: round 1 is settled first
+        (att,) = self.set_attempts(self.s_id)
+        self.assertEqual(att["summary"]["record"]["status"], "MISSING")    # settled as not passed
+        self.assertEqual([(r["n"], r["state"]) for r in self.st.campaigns.rounds(CID)],
+                         [(1, "crashed"), (2, "planned")])
+        self.assertIn(signing.envelope_sha256(att["settle"]),
+                      {signing.envelope_sha256(e) for e in self.st.records(pid)})    # the crashed project holds it
 
 
 class NamedOnceTest(unittest.TestCase):

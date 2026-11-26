@@ -177,7 +177,9 @@ Known limits (read before running a campaign):
 - Confirmations and approvals are cooperative: they are only as strong as the user's account.
 - Offline `verify` cannot detect a deleted record that nothing else names and binds a round result to its round by number
   and alpha numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both.
-- A crash that leaves an open attempt blocks `round-open` until `report` runs.
+- A crash in the middle of a round's sealed test leaves an open attempt. The next `campaign approve` or `round-open`
+  settles it as the keeper's other ops do (gated when its per-item records were stored, else not passed), so the
+  round shows `crashed` and the next round opens without the crashed project's `report`.
 - Only the sampler, the seeds and the samples per item are pinned across rounds; the other statistical fields of a
   round registration (alpha, interval, planning effect, bootstrap) may differ between rounds.
 - What the agent sees is not a score but is not nothing: the accepted bit, the alpha numbers, the S and C wealth,

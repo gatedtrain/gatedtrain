@@ -1276,6 +1276,15 @@ class KeeperState:
             self.campaigns.update(campaign_id, doc)
         return doc
 
+    def _settled_rounds(self, campaign_id: str) -> dict:
+        """`_sync_rounds` after settling an attempt on S that a crash left open (`_settle_open`, as `evaluate`,
+        `gate` and `report` do: gated when its per-item records were stored, else not passed), so the ops that admit
+        the next round (`campaign_approve_round`, `campaign_round_open`) find a crashed round finished without its
+        project's `report`. A damaged campaign is refused before anything is settled."""
+        doc = self._sync_rounds(campaign_id)
+        self._settle_open(doc["target_sealed_id"])
+        return self._sync_rounds(campaign_id)
+
     @staticmethod
     def _check_deployment(campaign: dict, reg: dict) -> None:
         """Spec section 5.3: the sampler (decoding, temperature, max tokens, every sampler field), the eval seeds and
@@ -1395,10 +1404,10 @@ class KeeperState:
         person must name the campaign, the round number, the round's GPU hours estimate and the GPU hours left (as
         `campaign_round_plan` shows them, whole tokens). Signs a `round_open` envelope with step `approval` into the
         campaign's records. One approval per round: the same approval again returns the one on record, another one
-        is refused, and an opened round's approval is used up (`campaign_round_open` names it). Returns the
-        envelope."""
+        is refused, and an opened round's approval is used up (`campaign_round_open` names it). An attempt on S that
+        a crash left open is settled first (`_settled_rounds`). Returns the envelope."""
         with self._mutex:
-            doc = self._sync_rounds(campaign_id)
+            doc = self._settled_rounds(campaign_id)
             if peer_uid != self.owner_uid:
                 raise _problem("AN-18", "peer", "the approval did not come from the owner uid",
                                "approve the round as the user the keeper serves")
@@ -1484,9 +1493,10 @@ class KeeperState:
         consecutive-fail cap, S and R wealth, GPU reserve) and the person approved this round
         (`campaign_approve_round`). Signs the `round_open` envelope (it names the approval it uses up), stores the
         round (`planned`, start files = the chain head) and enrols the project. The same open again returns the
-        stored round. Returns `{round, start_files, round_open}`."""
+        stored round. An attempt on S that a crash left open is settled first (`_settled_rounds`).
+        Returns `{round, start_files, round_open}`."""
         with self._mutex:
-            doc = self._sync_rounds(campaign_id)
+            doc = self._settled_rounds(campaign_id)
             project = self._project(project_id)
             rounds = self.campaigns.rounds(campaign_id)
             for r in rounds:
