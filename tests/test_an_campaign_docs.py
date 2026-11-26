@@ -1,5 +1,5 @@
 """The campaign feature is documented where a reader looks for it, honestly, and without host paths (design
-revision 29, 05 section 18 campaigns; its text is prepared in the release notes).
+revision 29, 05 section 18 campaigns; proposed separately; the owner updates the design set when this is released).
 
 The documents are read as text: the README section lists the person's steps and the limits, the changelog has an
 0.8.0 entry for the behaviour changes, the guide quotes the keeper's current guarantee, and CI and the
@@ -124,12 +124,17 @@ class CampaignReleaseNotesTest(unittest.TestCase):
             self.assertEqual(INTERNAL_IDS.findall(text), [], name)
 
     def test_the_design_revision_is_not_claimed_as_published(self):
+        """Revision 29's text is proposed separately (not in these notes) and the owner updates the design set with it
+        when this is released; every campaign text says so in the same words."""
+        said = "proposed separately; the owner updates the design set when this is released"
         for name, text in _campaign_texts().items():
             flat = " ".join(text.split())
             self.assertNotIn("published with this release", flat, name)
+            self.assertNotIn("prepared in the release notes", flat, name)
+            if name != "README":                       # the README's campaign section names no design revision
+                self.assertIn(said, flat, name)
         entry = " ".join(_campaign_texts()["CHANGELOG"].split())
-        self.assertIn("design revision 29 (text prepared in the release notes; the design set is updated by the owner "
-                      "when this is released)", entry)
+        self.assertIn(f"design revision 29 ({said})", entry)
 
     def test_known_limits_found_in_review(self):
         texts = {k: " ".join(v.split()) for k, v in _campaign_texts().items() if k != "tests/README"}

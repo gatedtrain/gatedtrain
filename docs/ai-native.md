@@ -577,7 +577,7 @@ Rules: AN-9, AN-22 to AN-24, IMG-1 to IMG-9 (see the [test reference](../tests/R
 ## Campaigns
 
 A campaign runs several rounds of improving one model against sealed sets that the keeper holds (design revision 29, 05
-section 18; its text is prepared in the release notes and the design set is updated when this is released). The
+section 18; proposed separately; the owner updates the design set when this is released). The
 [README](../README.md#campaigns-preview) lists the person's steps and the defaults; this section says what the keeper
 enforces, what it exports and where the limits are. It needs a keeper (step 2).
 
