@@ -133,14 +133,14 @@ def _read(project: Project, rel: str) -> bytes | None:
                       "check the file permissions") from None
 
 
-def project_account_uids(root: Path) -> frozenset[int]:
+def project_account_uids(root: Path, binding: str = KEEPER_BINDING) -> frozenset[int]:
     """AN-29: the uids of the accounts that wrote the project: the owner of its root directory and of the keeper binding
-    (`trust/keeper.json`), each read with `lstat` (a link is the link's own owner, never its target's). A listener of
-    one of these uids that claims separate-user mode is not separate from whoever wrote the records, so a reader
-    under a third account must not take the kernel's "another uid than mine" for a separate user. A path that cannot
-    be read adds no uid."""
+    (`binding`: `trust/keeper.json`, or a campaign directory's `campaign.json`), each read with `lstat` (a link is the
+    link's own owner, never its target's). A listener of one of these uids that claims separate-user mode is not
+    separate from whoever wrote the records, so a reader under a third account must not take the kernel's "another
+    uid than mine" for a separate user. A path that cannot be read adds no uid."""
     uids = set()
-    for path in (Path(root), Path(root) / KEEPER_BINDING):
+    for path in (Path(root), Path(root) / binding):
         try:
             uids.add(os.lstat(path).st_uid)
         except OSError:

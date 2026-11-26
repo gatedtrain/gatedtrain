@@ -1091,16 +1091,31 @@ def cmd_verify(args) -> int:
         return fin(args, out, f"verified against the {out['anchor']}, but the report's guarantee does not hold: "
                                    f"{out['checked']} records under key {out['fingerprint']}\n", ok=False,
                         exit_code=EXIT_NOT_PASS, warnings=[*warnings, *reports])
-    line = "" if mode is None else (texts.MODE_LINE[mode] if out["anchor"] == "keeper" else
-                                    f"mode as stated in the signed records: {mode}") + "\n"
     return fin(args, out, f"verified against the {out['anchor']}: {out['checked']} records under key "
-                               f"{out['fingerprint']}\n{line}", warnings=warnings)
+                               f"{out['fingerprint']}\n{_verified_mode_line(out)}", warnings=warnings)
+
+
+def _verified_mode_line(out: dict) -> str:
+    """The mode line of a verified result (`verify`, `campaign verify`): the observed mode's line when the keeper is
+    the anchor, else the mode as the signed records state it (AN-27); nothing when no mode is known."""
+    from .ainative.keeper import texts
+
+    mode = out.get("effective_mode")
+    if mode is None:
+        return ""
+    return (texts.MODE_LINE[mode] if out["anchor"] == "keeper" else f"mode as stated in the signed records: {mode}") \
+        + "\n"
 
 
 def verify_mode_choices() -> list[str]:
     from .ainative.verify_mode import ACCEPT_MODES
 
     return list(ACCEPT_MODES)
+
+
+# `--accept-mode` of `verify` and `campaign verify` (AN-27, AN-28; D3): one value, the same meaning for both.
+ACCEPT_MODE_HELP = ("accept a same-user result (exit 0, stated in the output); a stricter project or campaign policy "
+                    "still refuses it (AN-27, AN-28)")
 
 
 # K10: `gatedtrain campaign ...`, the person's campaign steps and the read-only views (design sections 5.5, 5.10, 5.11).
@@ -1658,9 +1673,14 @@ def cmd_campaign_verify(args) -> int:
     """AN-14 for a closed campaign, with the exit codes of `gatedtrain verify`: 0 when every check passes against an
     anchor (the keeper's key or --fingerprint) and every submitted round's project was found and verified; 1 when
     only consistency was checked (no anchor, a same-user keeper or one whose owner reaches a rootful daemon), a
-    report states another guarantee, or a round project was not found; 3 on a bad signature or a mismatch (and on a
-    campaign that is not closed). A waived regression guard is stated as a warning."""
-    from .ainative.verify_campaign import campaign_exit_ok, campaign_warnings, verify_campaign
+    report or the records state another guarantee or a same-user mode, or a round project was not found; 3 on a bad
+    signature or a mismatch (and on a campaign that is not closed, a policy the evidence does not meet, AN-28, or a
+    keeper whose claim the kernel contradicts, AN-29). `--accept-mode same-user` turns exactly a same-user result
+    with every round project verified into exit 0 and says so (D3). A waived regression guard is stated as a
+    warning."""
+    from .ainative import verify_mode
+    from .ainative.verify_campaign import (campaign_accepted_weaker, campaign_exit_ok, campaign_warnings,
+                                           verify_campaign)
 
     try:
         out = verify_campaign(Path(args.root).absolute(), keeper=Path(args.keeper) if args.keeper else None,
@@ -1675,11 +1695,17 @@ def cmd_campaign_verify(args) -> int:
     if gpu["driver_reported"] is not None:
         lines.append(f"GPU hours, {gpu['driver_reported']['label']} (not checked): "
                      f"{gpu['driver_reported']['gpu_hours']}")
+    if campaign_accepted_weaker(out, args.accept_mode):          # AN-27: the reader's own, per-call decision
+        head = (f"accepted (weaker mode): {out['checked']} records under key {out['fingerprint']} checked against the "
+                f"{out['anchor']}")
+        return _kfinish(args, {**out, "accepted_weaker_mode": True},
+                        "\n".join([head, *lines, verify_mode.ACCEPTED_WEAKER_MODE]) + "\n",
+                        warnings=campaign_warnings(out))
     ok = campaign_exit_ok(out)
     head = (f"verified against the {out['anchor']}" if ok else f"consistent ({out['anchor']} anchor, see warnings)") \
         + f": {out['checked']} records under key {out['fingerprint']}"
-    return _kfinish(args, out, "\n".join([head, *lines]) + "\n", ok=ok, exit_code=EXIT_OK if ok else EXIT_NOT_PASS,
-                    warnings=campaign_warnings(out))
+    return _kfinish(args, out, "\n".join([head, *lines]) + "\n" + _verified_mode_line(out), ok=ok,
+                    exit_code=EXIT_OK if ok else EXIT_NOT_PASS, warnings=campaign_warnings(out))
 
 
 def _add_campaign(sub) -> None:
@@ -1794,6 +1820,7 @@ def _add_campaign(sub) -> None:
     c.add_argument("root")
     c.add_argument("--keeper", metavar="SOCKET")
     c.add_argument("--fingerprint", metavar="FP")
+    c.add_argument("--accept-mode", choices=verify_mode_choices(), help=ACCEPT_MODE_HELP)
     c.set_defaults(func=cmd_campaign_verify)
 
 
@@ -1905,9 +1932,7 @@ def _add_keeper(sub) -> None:
     p.add_argument("root", help="the project directory")
     p.add_argument("--keeper", metavar="SOCKET", help="anchor on the key the keeper at this socket serves")
     p.add_argument("--fingerprint", metavar="FP", help="anchor on a key fingerprint held out of band")
-    p.add_argument("--accept-mode", choices=verify_mode_choices(),
-                   help="accept a same-user result (exit 0, stated in the output); a stricter project policy still "
-                        "refuses it (AN-27, AN-28)")
+    p.add_argument("--accept-mode", choices=verify_mode_choices(), help=ACCEPT_MODE_HELP)
     p.add_argument("--require-maintainer-images", action="store_true",
                    help="exit 1 unless a report states its trainer images and every one is in the maintainer lock: a "
                         "project with no report, a report with no image list (undeclared) or a user-added image "

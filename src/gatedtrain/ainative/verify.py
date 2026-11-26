@@ -145,6 +145,28 @@ def _receipts(project: Project) -> list[tuple[str, Any]]:
     return out
 
 
+NO_KEEPER_EVIDENCE = {"claim": None, "attested": None, "effective": None}      # the mode evidence without a keeper
+
+
+def keeper_evidence(keeper: Path, ident: str, account: frozenset[int]) -> tuple[str, Any, bool, bool, dict]:
+    """AN-29, for every verifier that anchors on a keeper (a project's `verify`, `campaign verify`): ask the keeper at
+    `keeper` its `hello` for `ident` (a project or campaign id) and the kernel who listens on its socket. Returns
+    (fingerprint, public key, same_user, root_docker, evidence `{claim, attested, effective, note}`): the effective
+    mode is the keeper's claim weakened by the kernel's answer, where `account` (the uids that wrote the records) and
+    the reader's own uid count as the same user; a claim of separate-user mode from such a listener is refused.
+    `root_docker` is true unless the `hello` says `owner_has_root_docker` false (AN-21)."""
+    asking = KeeperClient(Path(keeper).absolute(), timeout=protocol.LONG_OP_TIMEOUT_S)
+    hello = asking.call("hello", ident, {})
+    fp, pem = _hello_key(hello)
+    claim = modes.claimed_mode(hello)
+    uid = asking.last_attested_uid
+    mode, note = modes.effective_client_mode(claim, uid, os.geteuid(), account)    # refuses a contradiction
+    attested = modes.attested_mode(uid, os.geteuid(), account)
+    evidence = {"claim": claim, "attested": attested, "effective": mode, "note": note}
+    return fp, signing.load_public_pem(pem), mode == modes.SAME_USER, \
+        hello.get("owner_has_root_docker") is not False, evidence
+
+
 def _anchor(project: Project, keeper: Path | None,
             fingerprint: str | None) -> tuple[str, str, Any, bool | None, bool | None, dict]:
     """(anchor kind, anchor fingerprint, anchor public key, whether the keeper runs as the owner's uid, whether the
@@ -166,20 +188,11 @@ def _anchor(project: Project, keeper: Path | None,
     except OSError:
         raise _bad(KEEPER_PUB, "the project's copy of the keeper key is missing") from None
     same_user = root_docker = None
-    evidence = {"claim": None, "attested": None, "effective": None}
+    evidence = dict(NO_KEEPER_EVIDENCE)
     if keeper is not None:
-        asking = KeeperClient(Path(keeper).absolute(), timeout=protocol.LONG_OP_TIMEOUT_S)
-        hello = asking.call("hello", binding.project_id, {})
-        fp, pem = _hello_key(hello)
-        kind, public = "keeper", signing.load_public_pem(pem)
-        claim = modes.claimed_mode(hello)
-        uid = asking.last_attested_uid
-        account = project_account_uids(project.root)                  # the accounts that wrote the project (AN-29)
-        mode, note = modes.effective_client_mode(claim, uid, os.geteuid(), account)    # refuses a contradiction
-        attested = modes.attested_mode(uid, os.geteuid(), account)
-        evidence = {"claim": claim, "attested": attested, "effective": mode, "note": note}
-        same_user = mode == modes.SAME_USER
-        root_docker = hello.get("owner_has_root_docker") is not False
+        kind = "keeper"
+        fp, public, same_user, root_docker, evidence = keeper_evidence(
+            keeper, binding.project_id, project_account_uids(project.root))   # the accounts that wrote the project
         if fingerprint is not None and fingerprint != fp:
             raise _bad("--fingerprint", "the keeper serves another key than the fingerprint given")
     elif fingerprint is not None:

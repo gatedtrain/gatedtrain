@@ -659,7 +659,11 @@ of its round projects, is refused (AN-28) when the mode does not meet it). `camp
 campaign id state `keeper_mode` and `modes_seen`. The signed campaign report (`schema_version` 2) states the mode of
 its close (`keeper_mode`), every mode recorded for the campaign or its sets (`modes_seen`) and the policy
 (`require_keeper_mode`); its guarantee text is that mode's, and in same-user mode its headline line ends with the
-qualifier a project report's headline carries.
+qualifier a project report's headline carries. `campaign verify` states the mode with the fields and the kernel
+attestation `verify` uses (AN-29): the weakest of the keeper's attested claim, the report's mode, every round project's
+and every signed claim on S, C and R; it refuses a report whose mode contradicts its text or a claim (AN-14), checks
+the campaign's policy against the evidence (AN-28, exit 3 whatever the option), and `--accept-mode same-user` turns
+exactly a same-user result, with every round project verified, into exit 0.
 
 ### The signed report and `campaign verify`
 

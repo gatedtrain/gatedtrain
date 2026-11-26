@@ -49,10 +49,19 @@ band (`fingerprint`), or none (the directory's own key copy: consistency only). 
     driver-reported ones (cooperative, not checked). The report's decoding (K-2) is the open's deployment, if any, and
     the one every C and R test registered, and its report line and `decoding` known limit are recomputed from it.
 
-Failure is refused (AN-14; AN-15 for a ledger that does not replay; AN-36 for a campaign that is not closed yet).
+The keeper mode (AN-27 to AN-29; owner decision D3) is stated as `verify_project` states it: with `--keeper` the
+keeper's claim is weakened by the kernel's answer about the listener (`verify.keeper_evidence`; the accounts that
+wrote the campaign directory count as the reader's own), the report's signed mode is checked against its text, its
+`modes_seen` and the signed claims it exports (`_check_mode`), and the effective mode is the weakest of those, every
+round project's and every claim's; the campaign's policy (`require_keeper_mode`, signed at the open) and any round
+project's must be met by it (AN-28).
+
+Failure is refused (AN-14; AN-15 for a ledger that does not replay; AN-28 for a policy the evidence does not meet;
+AN-29 for a claim the kernel contradicts; AN-36 for a campaign that is not closed yet).
 Returning without a refusal does not mean verified: a caller decides with `campaign_exit_ok(out)` (no anchor, a
-keeper that is no anchor, a report guarantee warning or a round project not found all leave it false) and shows
-`campaign_warnings(out)`, as the CLI does.
+keeper that is no anchor, a report guarantee or mode warning or a round project not found all leave it false), or
+with `campaign_accepted_weaker(out, accept)` for `--accept-mode same-user`, and shows `campaign_warnings(out)`, as the
+CLI does.
 Offline (fingerprint or none) the same checks run, but a record removed from the directory (a round result, say) is
 not detected, and a round result can only be bound by its round, numbers and time (`CAMPAIGN_OFFLINE_LIMIT`).
 """
@@ -69,19 +78,21 @@ from ..canonical import canonical_json, sha256_bytes
 from ..errors import Problem, Refused
 from .. import gates
 from . import alpha_investing as ai
-from . import signing
-from .campaign_client import PUBLIC_KEY, RECORDS, REPORT, CampaignTrust, read_projects
+from . import signing, verify_mode
+from .campaign_client import BINDING, PUBLIC_KEY, RECORDS, REPORT, CampaignTrust, read_projects
 from .campaign_rules import HARD_CEILING, RULE as CAMPAIGN_RULE
-from .keeper import protocol
+from .keeper import modes, protocol
 from .keeper.protocol import KeeperClient
 from .keeper import texts
-from .keeper.state import CLOSING_SKIP_REASONS, DRIVER_REPORTED, ROUND_REASONS, SCHEMA_CAMPAIGN_REPORT, _deployment
+from .keeper.state import (CAMPAIGN_REPORT_SCHEMA_VERSION, CAMPAIGN_REPORT_VERSIONS, CLOSING_SKIP_REASONS,
+                           DRIVER_REPORTED, ROUND_REASONS, SCHEMA_CAMPAIGN_REPORT, _deployment)
 from .keeper.texts import REGRESSION_WAIVED
-from .keeper_trust import KEEPER_BINDING, _hello_key, load_binding
+from .keeper_trust import KEEPER_BINDING, load_binding, project_account_uids
 from .project import Project, _refuse_links
+from .sealed_eval import REPORT_SCHEMA_VERSION
 from .trust_stages import ROUND_RESULT_KEYS, SCHEMA_ROUND_RESULT
-from .verify import (CONSISTENCY_ONLY, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, ROOT_DOCKER_KEEPER, SAME_USER_KEEPER,
-                     report_warnings, verify_project)
+from .verify import (CONSISTENCY_ONLY, NO_KEEPER_EVIDENCE, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, ROOT_DOCKER_KEEPER,
+                     SAME_USER_KEEPER, keeper_evidence, mode_basis, report_warnings, verify_project)
 
 CAMPAIGN_OFFLINE_LIMIT = ("offline campaign verify cannot detect a record deleted from the campaign directory, and "
                           "binds a round result to its round by its round number, alpha numbers and time only; verify "
@@ -113,20 +124,20 @@ def _list(value: Any) -> list:
 # ---- the anchor and the records ------------------------------------------------------------------------------------
 
 def _anchor(trust: CampaignTrust, keeper: Path | None,
-            fingerprint: str | None) -> tuple[str, str, Any, bool | None, bool | None]:
-    """(anchor kind, fingerprint, public key, same_user, root_docker), as `verify._anchor` for a project."""
+            fingerprint: str | None) -> tuple[str, str, Any, bool | None, bool | None, dict]:
+    """(anchor kind, fingerprint, public key, same_user, root_docker, mode evidence), as `verify._anchor` for a
+    project, with the same kernel attestation (AN-29, `verify.keeper_evidence`): the accounts that wrote the campaign
+    directory (its owner and `campaign.json`'s) count as the reader's own."""
     if fingerprint is not None and not _FP.fullmatch(fingerprint):
         raise _bad("--fingerprint", "the fingerprint is not sha256:<64 lowercase hex>",
                    "pass the fingerprint `gatedtrain keeper fingerprint` printed at setup")
     copy = trust.public
     same_user = root_docker = None
+    evidence = dict(NO_KEEPER_EVIDENCE)
     if keeper is not None:
-        hello = KeeperClient(Path(keeper).absolute(), timeout=protocol.LONG_OP_TIMEOUT_S).call(
-            "hello", trust.campaign_id, {})
-        fp, pem = _hello_key(hello)
-        kind, public = "keeper", signing.load_public_pem(pem)
-        same_user = hello.get("same_user") is not False
-        root_docker = hello.get("owner_has_root_docker") is not False
+        kind = "keeper"
+        fp, public, same_user, root_docker, evidence = keeper_evidence(
+            keeper, trust.campaign_id, project_account_uids(trust.root, BINDING))
         if fingerprint is not None and fingerprint != fp:
             raise _bad("--fingerprint", "the keeper serves another key than the fingerprint given")
     elif fingerprint is not None:
@@ -137,7 +148,7 @@ def _anchor(trust: CampaignTrust, keeper: Path | None,
         raise _bad(PUBLIC_KEY, "the campaign's copy of the keeper key is not the anchor's key")
     if trust.fingerprint != fp:
         raise _bad("campaign.json.fingerprint", "the campaign is bound to another key than the anchor's")
-    return kind, fp, public, same_user, root_docker
+    return kind, fp, public, same_user, root_docker, evidence
 
 
 def _lines(root: Path) -> list[tuple[str, Any]]:
@@ -213,8 +224,9 @@ def _report(root: Path, public: Any, by_sha: dict[str, dict], cid: str, fp: str)
     reports = [sha for sha, e in by_sha.items() if e["kind"] == "campaign_report"]
     if reports != [signing.envelope_sha256(env)]:
         raise _bad(RECORDS, "the records do not hold exactly one campaign report, the one in report.json")
-    if rep.get("schema") != SCHEMA_CAMPAIGN_REPORT or rep.get("campaign_id") != cid:
-        raise _bad(REPORT, "the report is not this campaign's report")
+    if rep.get("schema") != SCHEMA_CAMPAIGN_REPORT or rep.get("campaign_id") != cid or \
+            rep.get("schema_version") not in CAMPAIGN_REPORT_VERSIONS:
+        raise _bad(REPORT, "the report is not this campaign's report (or not a version this verifier reads)")
     if _dict(rep.get("keeper")).get("fingerprint") != fp:
         raise _bad(f"{REPORT}.keeper.fingerprint", "the report names another key than the anchor's")
     return env, rep
@@ -352,6 +364,36 @@ def _check_decoding(rep: dict, opened: Any, regs: dict[str, dict]) -> None:
                    "with its estimand line and known limit")
 
 
+# ---- the keeper mode (AN-14, AN-27 to AN-29; owner decisions D2, D3) ------------------------------------------------
+
+def _check_mode(rep: dict, op: dict, attempts: list[dict], headline: str) -> tuple[str | None, tuple, str, bool]:
+    """The report's mode, checked as `verify` checks a project report's (`verify_mode.report_mode`): a version 2
+    report's signed `keeper_mode` must be a mode, agree with its guarantee text, and be neither stronger than the
+    `keeper_mode` of any signed claim in its ledgers (S, C and every R) nor than its own `modes_seen`, which must not
+    omit a weaker mode a claim states; a version 1 report states its mode by its text only. A version 2 report also
+    repeats the policy the campaign opened with (`require_keeper_mode`) and, in same-user mode, its headline line
+    ends with the qualifier (`HEADLINE_SUFFIX_SAME_USER`). Returns (the report's mode, the claims' modes as
+    `verify_mode.receipt_modes` gives them, the campaign's policy, whether the report signs its mode)."""
+    receipts = verify_mode.receipt_modes([{"kind": "claim", "record": a["claim"]} for a in attempts])
+    signed = rep.get("schema_version") == CAMPAIGN_REPORT_SCHEMA_VERSION
+    view = {"schema_version": REPORT_SCHEMA_VERSION if signed else None, "keeper_mode": rep.get("keeper_mode"),
+            "sealed_guarantee": rep.get("sealed_guarantee"), "attempts": [], "modes_seen": rep.get("modes_seen")}
+    mode = verify_mode.report_mode(REPORT, view, receipts)
+    require = op.get("require_keeper_mode", modes.REQUIRE_ANY)
+    if require not in modes.REQUIREMENTS:
+        raise _bad("campaign_open.require_keeper_mode", "the campaign's requirement is not one of "
+                   + ", ".join(modes.REQUIREMENTS))
+    if signed:
+        if rep.get("require_keeper_mode") != require:
+            raise _bad(f"{REPORT}.require_keeper_mode", "the report's requirement is not the one the campaign was "
+                       "opened with")
+        line = texts.HEADLINE_TEXTS[headline] + (texts.HEADLINE_SUFFIX_SAME_USER if mode == modes.SAME_USER else "")
+        if _list(rep.get("summary"))[-1:] != [line]:
+            raise _bad(f"{REPORT}.summary", "the report's headline line does not carry the qualifier of its keeper "
+                       "mode (or carries one its mode does not have)")
+    return mode, receipts, require, signed
+
+
 # ---- round projects ------------------------------------------------------------------------------------------------
 
 def _inside(root: Path, path: Path) -> Path | None:
@@ -408,12 +450,15 @@ def _round_result_file(path: Path) -> dict | None:
 
 def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None) -> dict:
     """`{anchor, fingerprint, same_user, root_docker, campaign_id, checked, headline, regression_guard, rounds,
-    projects_verified, projects_not_found, report_guarantees, gpu}` for a closed campaign whose records pass every
-    check of the module docstring; refused otherwise (AN-14, AN-15; AN-36 before the close)."""
+    projects_verified, projects_not_found, report_guarantees, gpu}` and the mode fields `verify_project` gives
+    (`keeper_mode`, `effective_mode`, `mode_basis`, `mode_sources` with `round_projects`, `mode_unknown`,
+    `receipt_modes`, `mode_note`, `require_keeper_mode`) for a closed campaign whose records pass every check of the
+    module docstring; refused otherwise (AN-14, AN-15; AN-28 for a campaign whose policy the evidence does not meet;
+    AN-29 for a keeper whose claim the kernel contradicts; AN-36 before the close)."""
     root = Path(root).absolute()
     trust = CampaignTrust(root)                    # the binding and the key copy agree, or AN-14
     cid = trust.campaign_id
-    kind, fp, public, same_user, root_docker = _anchor(trust, keeper, fingerprint)
+    kind, fp, public, same_user, root_docker, evidence = _anchor(trust, keeper, fingerprint)
     by_sha = _records(root, public, cid)
     _, rep = _report(root, public, by_sha, cid, fp)            # a campaign that is not closed is refused first
     if kind == "keeper":
@@ -661,6 +706,8 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
     if rep.get("headline") != headline:
         raise _bad(f"{REPORT}.headline", f"the headline is not what the signed tests give ({headline})")
     _check_decoding(rep, op.get("deployment"), regs)
+    report_mode, receipts, require, signed_mode = _check_mode(rep, op, [*s_atts, *c_atts, *(
+        a for atts in r_atts.values() for a in atts)], headline)
 
     # (f) nothing after the close; round results bound to their rounds
     rep_utc = str(rep.get("utc"))
@@ -690,6 +737,8 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
     # (c) the round projects
     dirs = _project_dirs(root)
     verified, not_found, guarantees = [], [], [rep.get("sealed_guarantee")]
+    round_modes: list[str | None] = []
+    requirements = [require]
     for r in rows:
         n = r["round"]
         path = dirs.get(r["project_id"])
@@ -709,6 +758,8 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
             raise _bad(f"round {n} project", f"the project's round result is not the campaign's latest round "
                        f"result of round {n}")
         guarantees += out["report_guarantees"]
+        round_modes.append(out.get("effective_mode"))        # each round project's own evidence (D3)
+        requirements.append(out.get("require_keeper_mode"))
         checked += out["checked"]
         verified.append(n)
 
@@ -719,7 +770,19 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
             (driver is not None and (_dict(driver).get("label") != DRIVER_REPORTED or _dict(driver).get(
                 "gpu_seconds") != sum(_dict(x).get("gpu_seconds", 0) for x in _list(_dict(driver).get("rounds"))))):
         raise _bad(f"{REPORT}.gpu", "the report's GPU hours are not labelled or do not add up")
-    return {"anchor": kind, "fingerprint": fp, "same_user": same_user, "root_docker": root_docker,
+    # the mode (AN-27): the weakest of the keeper's attested claim, the report's mode, every round project's and every
+    # signed claim's; then the campaign's policy, and any round project's, whatever `--accept-mode` says (AN-28)
+    now = verify_mode.effective(evidence["effective"], [report_mode, *round_modes], receipts[0])
+    require = modes.SEPARATE_USER if modes.SEPARATE_USER in requirements else modes.REQUIRE_ANY
+    verify_mode.check_policy(require, now)
+    mode_out = {"keeper_mode": now, "effective_mode": now,
+                "mode_basis": mode_basis(now, anchor=kind, attested=evidence["attested"], receipt_modes=receipts[0],
+                                         signed_report_mode=signed_mode, report_modes=[report_mode, *round_modes]),
+                "mode_sources": {**verify_mode.sources(evidence["claim"], evidence["attested"], [report_mode],
+                                                       receipts[0]), "round_projects": round_modes},
+                "mode_unknown": now is None, "receipt_modes": receipts[0], "mode_note": evidence.get("note"),
+                "require_keeper_mode": require}
+    return {"anchor": kind, "fingerprint": fp, "same_user": same_user, "root_docker": root_docker, **mode_out,
             "campaign_id": cid, "checked": checked, "headline": headline,
             "regression_guard": "waived" if waived else "checked", "rounds": len(rows),
             "projects_verified": verified, "projects_not_found": not_found, "report_guarantees": guarantees,
@@ -733,8 +796,9 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
 
 def campaign_warnings(out: dict) -> list[str]:
     """The warnings `campaign verify` prints for a verified campaign: the anchor's limits (as `gatedtrain verify`),
-    the guarantees the reports state (`report_warnings`), the rounds whose project was not found and the waived
-    regression guard."""
+    the guarantees and modes the reports and records state (`report_warnings`), the rounds whose project was not
+    found, the waived regression guard, and (AN-27) without the keeper as the anchor, that the mode is as stated by
+    the holder of the key (`MODE_STATED_NOTE`)."""
     warnings: list[str] = []
     if out["anchor"] == "none":
         warnings += [CONSISTENCY_ONLY, CAMPAIGN_OFFLINE_LIMIT]
@@ -751,6 +815,8 @@ def campaign_warnings(out: dict) -> list[str]:
         warnings.append(f"{ROUND_PROJECT_NOT_FOUND}: round(s) {', '.join(map(str, out['projects_not_found']))}")
     if out["regression_guard"] == "waived":
         warnings.append(REGRESSION_WAIVED)
+    if out["anchor"] != "keeper" and out.get("effective_mode") is not None:
+        warnings.append(texts.MODE_STATED_NOTE)
     return warnings
 
 
@@ -761,3 +827,9 @@ def campaign_exit_ok(out: dict) -> bool:
     if out["anchor"] == "none" or (out["anchor"] == "keeper" and (out["same_user"] or out["root_docker"])):
         return False
     return not report_warnings(out) and not out["projects_not_found"]
+
+
+def campaign_accepted_weaker(out: dict, accept: str | None) -> bool:
+    """`--accept-mode same-user` for a campaign (D3), as for a project (`verify_mode.accepted_weaker`): exactly a
+    same-user result, and nothing else unverified (every submitted round's project found and verified)."""
+    return not out["projects_not_found"] and verify_mode.accepted_weaker(out, accept)

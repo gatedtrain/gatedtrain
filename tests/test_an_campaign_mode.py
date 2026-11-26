@@ -10,25 +10,29 @@ server sees an agent that runs as the keeper's user. Uids are derived from the r
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _keeper import skip_unless_linux, write_host_tree
 
+import test_an_campaign_verify as tv
 from test_an_campaign_close import Close
 from test_an_campaign_enrol import approval_sentence
 from test_an_campaign_ops import CID
-from test_an_campaign_regression import HOLD, NAMES
+from test_an_campaign_regression import HOLD
 from test_an_keeper_attempts import arm
 from test_an_keeper_intake import intake_args, project_id
-from gatedtrain.ainative import signing
-from gatedtrain.ainative.keeper import modes, rootful, server, texts
-from gatedtrain.ainative.keeper.state import KeeperState
+from gatedtrain.ainative.keeper import modes, protocol, rootful, server, texts
+from gatedtrain.ainative.keeper.protocol import KeeperClient
 from gatedtrain.canonical import canonical_json
+from gatedtrain.ainative.verify_campaign import (campaign_accepted_weaker, campaign_exit_ok, campaign_warnings,
+                                                 verify_campaign)
 from gatedtrain.errors import Refused
 
 KEEPER = os.getuid()
@@ -215,6 +219,159 @@ class SameUserCampaignReportTest(Close, unittest.TestCase):
         self.assertEqual((rep["keeper_mode"], rep["sealed_guarantee"]),
                          ("same_user", texts.KEEPER_OWNER_RUN_GUARANTEE))
         self.assertTrue(rep["summary"][-1].endswith(texts.HEADLINE_SUFFIX_SAME_USER))
+
+
+OTHER_UID = os.geteuid() + 1
+STRONG_HELLO = {"same_user": False, "keeper_mode": "separate_user", "owner_has_root_docker": False}
+
+
+@contextlib.contextmanager
+def keeper_claims(attested: int | None, **hello):
+    """The keeper's `hello` says `hello` (a claim), and the kernel's answer about its listener is `attested`: a test
+    keeper runs as the test user, so a separate-user listener is injected, as `test_an_mode_verify.strong_keeper`
+    does for a project."""
+    real = KeeperClient.call
+
+    def call(client, op, project, args):
+        out = real(client, op, project, args)
+        return {**out, **hello} if op == "hello" else out
+    with mock.patch.object(KeeperClient, "call", call), \
+            mock.patch.object(protocol, "attested_listener_uid", lambda sock: attested):
+        yield
+
+
+@skip_unless_linux
+class CampaignVerifyModeTest(SeparateUserCampaign, unittest.TestCase):
+    """D3: `campaign verify` states the mode as `verify` does: the anchor takes the kernel's attestation (AN-29), the
+    signed report's mode is checked against its text and the signed claims (AN-14), the campaign's policy holds
+    (AN-28) and `--accept-mode same-user` accepts exactly a same-user result."""
+
+    write_root = tv.InProcessVerifyTest.write_root
+    fp = tv.InProcessVerifyTest.fp
+    offline = tv.InProcessVerifyTest.offline
+    forge_report = tv.InProcessVerifyTest.forge_report
+    resign = tv.InProcessVerifyTest.resign
+    resign_records = tv.InProcessVerifyTest.resign_records
+
+    def setUp(self) -> None:
+        self.setUp_campaign()
+
+    def closed_root(self, peer: int | None = None) -> Path:
+        self.campaign()
+        cand = self.accepted_round(1)
+        env = self.st.campaign_close(CID, arm(cand), arm(self.model0), peer_uid=peer)["report"]
+        self.root = self.write_root(env)
+        return self.root
+
+    def refused_rule(self, fn=None, **kw) -> Refused:
+        with self.assertRaises(Refused) as cm:
+            (fn or self.offline)(**kw)
+        return cm.exception.problems[0]
+
+    def test_the_anchor_takes_the_kernels_attestation(self) -> None:               # AN-29
+        self.closed_root()
+        with tv.serving(self.st, same_user=False) as sock, keeper_claims(OTHER_UID, **STRONG_HELLO):
+            out = verify_campaign(self.root, keeper=sock, fingerprint=None)
+        self.assertEqual((out["anchor"], out["same_user"], out["effective_mode"], out["keeper_mode"],
+                          out["mode_basis"]), ("keeper", False, "separate_user", "separate_user", "kernel_attestation"))
+        self.assertEqual({k: out["mode_sources"][k] for k in ("keeper_claim", "kernel_attestation", "report")},
+                         {"keeper_claim": "separate_user", "kernel_attestation": "separate_user",
+                          "report": ["separate_user"]})
+        self.assertEqual(set(out["receipt_modes"]), {"separate_user"})
+        self.assertEqual((out["require_keeper_mode"], out["mode_unknown"]), ("any", False))
+        self.assertTrue(campaign_exit_ok({**out, "projects_not_found": []}))
+        self.assertNotIn(texts.MODE_STATED_NOTE, campaign_warnings(out))
+
+    def test_a_separate_user_claim_from_the_readers_own_uid_is_refused(self) -> None:   # AN-29
+        self.closed_root()
+        with tv.serving(self.st, same_user=False) as sock, keeper_claims(os.geteuid(), **STRONG_HELLO):
+            p = self.refused_rule(verify_campaign, root=self.root, keeper=sock, fingerprint=None)
+        self.assertEqual(p.rule, modes.RULE_ATTESTATION)
+
+    def test_the_test_keeper_is_same_user_and_never_an_anchor(self) -> None:
+        self.closed_root()
+        with tv.serving(self.st, same_user=False) as sock:          # the peer has the keeper's own uid
+            out = verify_campaign(self.root, keeper=sock, fingerprint=None)
+        self.assertEqual((out["same_user"], out["effective_mode"]), (True, "same_user"))
+        self.assertIn(tv.SAME_USER_KEEPER, campaign_warnings(out))
+        self.assertFalse(campaign_exit_ok({**out, "projects_not_found": []}))
+
+    def test_offline_the_mode_is_as_stated_by_the_key_holder(self) -> None:          # AN-27
+        self.closed_root()
+        out = self.offline()
+        self.assertEqual((out["effective_mode"], out["mode_basis"]), ("separate_user", "signed_records"))
+        self.assertIn(texts.MODE_STATED_NOTE, campaign_warnings(out))
+
+    def test_a_report_whose_mode_contradicts_its_text_or_claims_is_refused(self) -> None:   # AN-14
+        self.closed_root()
+        cases = {
+            "contradicts the guarantee text": lambda rec: rec.update(keeper_mode="same_user"),
+            "not one of": lambda rec: rec.update(keeper_mode="banana"),
+            "require_keeper_mode": lambda rec: rec.update(require_keeper_mode="separate_user"),
+            "qualifier": lambda rec: rec.update(summary=[rec["summary"][0] + texts.HEADLINE_SUFFIX_SAME_USER]),
+        }
+        saved = {name: (self.root / name).read_bytes() for name in ("report.json", "records.jsonl")}
+        for words, edit in cases.items():
+            with self.subTest(words):
+                self.forge_report(edit)
+                p = self.refused_rule()
+                self.assertEqual(p.rule, "AN-14", p)
+                self.assertIn(words, f"{p.field} {p.message}")
+                for name, raw in saved.items():
+                    (self.root / name).write_bytes(raw)
+        self.offline()
+
+    def test_a_report_stronger_than_its_claims_is_refused(self) -> None:             # AN-14
+        self.closed_root(peer=WEAK)                                  # the closing claims state same-user
+        self.assertEqual(self.offline()["effective_mode"], "same_user")
+
+        def strong(rec: dict) -> None:
+            rec.update(keeper_mode="separate_user", sealed_guarantee=texts.KEEPER_GUARANTEE,
+                       modes_seen=[m for m in rec["modes_seen"] if m["mode"] == "separate_user"],
+                       summary=[texts.HEADLINE_TEXTS["PASS"]])
+            rec["known_limits"][0]["text"] = texts.KEEPER_GUARANTEE
+        self.forge_report(strong)
+        p = self.refused_rule()
+        self.assertEqual(p.rule, "AN-14", p)
+        self.assertIn("receipt", p.message)
+
+    def test_the_campaigns_requirement_refuses_a_same_user_result_whatever_the_option(self) -> None:   # AN-28
+        self.closed_root(peer=WEAK)
+        self.resign_records(lambda e: e["kind"] == "campaign_open", require_keeper_mode="separate_user")
+        self.forge_report(lambda rec: rec.update(require_keeper_mode="separate_user"))
+        self.assertEqual(self.refused_rule().rule, modes.RULE_POLICY)
+        for extra in ([], ["--accept-mode", "same-user"]):
+            code, doc = tv.cli_json("campaign", "verify", str(self.root), "--fingerprint", self.fp(), *extra)
+            self.assertEqual((code, doc["problems"][0]["rule"]), (3, modes.RULE_POLICY), doc)
+
+    def test_accept_mode_same_user_accepts_exactly_a_same_user_result(self) -> None:
+        self.closed_root(peer=WEAK)
+        out = {**self.offline(), "projects_not_found": []}
+        self.assertFalse(campaign_exit_ok(out))
+        self.assertTrue(campaign_accepted_weaker(out, "same-user"))
+        self.assertFalse(campaign_accepted_weaker(out, None))
+        self.assertFalse(campaign_accepted_weaker({**out, "projects_not_found": [1]}, "same-user"))
+        self.assertFalse(campaign_accepted_weaker({**out, "report_guarantees": [texts.KEEPER_ROOT_DOCKER_GUARANTEE]},
+                                                  "same-user"))
+        code, doc = tv.cli_json("campaign", "verify", str(self.root), "--fingerprint", self.fp(),
+                                "--accept-mode", "same-user")
+        self.assertEqual((code, doc["data"].get("accepted_weaker_mode")), (1, None), doc)   # rounds not found here
+        self.assertEqual(doc["data"]["keeper_mode"], "same_user")
+        code, doc = tv.cli_json("campaign", "verify", str(self.root), "--accept-mode", "separate-user")
+        self.assertEqual(code, 2)                                      # no such value, as for `verify`
+
+    def test_a_version_1_report_states_its_mode_by_its_text(self) -> None:
+        self.closed_root()
+
+        def v1(rec: dict) -> None:
+            rec["schema_version"] = 1
+            for k in ("keeper_mode", "modes_seen", "require_keeper_mode"):
+                del rec[k]
+        self.forge_report(v1)
+        out = self.offline()
+        self.assertEqual((out["effective_mode"], out["mode_sources"]["report"]), ("separate_user", ["separate_user"]))
+        self.forge_report(lambda rec: rec.update(schema_version=3))
+        self.assertEqual(self.refused_rule().rule, "AN-14")
 
 
 @skip_unless_linux
