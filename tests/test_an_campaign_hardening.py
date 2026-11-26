@@ -413,6 +413,53 @@ class DamagedCampaignTest(Close, unittest.TestCase):
                                          arm(self.candidate())))
         self.assertEqual(len(self.set_attempts(self.s_id)), s_before)              # nothing granted
         self.assertIsNone(self.st.campaigns.get(CID)["confirmation"])
+        # every other op of the campaign and of its round project refuses too, before anything is spent or changed
+        owner = self.owner
+        others = {
+            "close": lambda: self.st.campaign_close(CID),
+            "close skip_closing_test": lambda: self.st.campaign_close(CID, skip_closing_test=True, peer_uid=owner),
+            "close abandon_pending": lambda: self.st.campaign_close(CID, abandon_pending=True, peer_uid=owner),
+            "check_regression": lambda: self.st.campaign_check_regression(CID, 1, arm(self.model0),
+                                                                          arm(self.candidate())),
+            "account_gpu": lambda: self.st.campaign_account_gpu(CID, 1, 10),
+            "round_abandon": lambda: self.st.campaign_round_abandon(CID, 1),
+            "add_regression": lambda: self.st.campaign_add_regression(CID, b"x", sha256_bytes(b"x"), name="z"),
+            "confirm": lambda: self.st.campaign_confirm(CID, "I confirm.", owner),
+            "report of the enrolled project": lambda: self.st.report(pid)}
+        rounds = self.st.campaigns.rounds(CID)
+        for name, op in others.items():
+            with self.subTest(name):
+                self.assert_damaged(self.refused(op))
+        self.assertEqual(self.st.campaigns.rounds(CID), rounds)                    # no round changed
+        self.assertEqual(len(self.set_attempts(self.s_id)), s_before)
+        self.assertEqual([self.set_attempts(r) for r in self.r_ids.values()], [[] for _ in self.r_ids])
+        self.assertEqual(self.status()["state"], "damaged")
+        # these answer: the records (read only) and the same open again (its stored result, nothing spent)
+        self.assertTrue(self.st.campaign_records(CID))
+        self.assertEqual(self.reopen()["campaign_id"], CID)
+
+    def reopen(self) -> dict:
+        doc = self.st.campaigns.get(CID)
+        return self.st.campaign_open(CID, TOY, sha256_bytes(TOY), claim={k: doc["claim"][k] for k in (
+            "scorer", "scorer_params", "direction", "round_margin", "closing_margin")}, caps=doc["caps"],
+            gpu_hours=doc["gpu_hours"], start_files=[{"name": n, "sha256": s} for n, s in doc["start_files"]],
+            accept_inconclusive=True)
+
+    def test_gate_of_an_attempt_granted_before_the_damage(self) -> None:
+        """The settle of an attempt granted before the damage is committed (as `gate` always does); the first `gate`
+        then refuses (AN-12, the round cannot be updated), a later one answers with the stored settle."""
+        self.campaign(prefixes=("q",))
+        pid = self.round(1, self.model0)
+        att = self.st.evaluate(pid, self.reg_hash, arm(self.model0), arm(self.candidate()))
+        doc = self.st.campaigns.get(CID)
+        self.st.campaigns.update(CID, {**doc, "train_rows": doc["train_rows"] + 1, "confirmation": None})
+        self.restart()
+        self.assertEqual(self.status()["state"], "damaged")
+        self.assert_damaged(self.refused(self.st.gate, pid, att["attempt_id"]))
+        (settled,) = self.set_attempts(self.s_id)
+        self.assertIsNotNone(settled["settle"])
+        self.assertEqual(set(self.st.gate(pid, att["attempt_id"])), {"ledger", "round"})
+        self.assert_damaged(self.refused(self.st.report, pid))
 
     def test_the_documented_campaign_states(self) -> None:
         self.assertEqual(state_mod.CAMPAIGN_STATES, ("awaiting_confirmation", "open", "closing", "closed", "damaged"))

@@ -193,6 +193,28 @@ class KeeperTrustChainHeadTest(KeeperProject, unittest.TestCase):
             self.assertIn("round_open", p.message)
         self.assertEqual(trust.chain_head(), START)                  # the signed one agrees
 
+    def test_a_chain_head_without_the_projects_signed_round_open_is_refused(self) -> None:
+        """The keeper answers the right chain head, but the project's records never get the signed `round_open` it
+        must agree with (the keeper's record list leaves it out): refused (AN-14), nothing to check it against."""
+        proj = self.make("round1")
+        approve(self.kp.client, CID, 1)
+        self.kp.client.call("campaign_round_open", CID, {"project_id": driver_project_id(proj)})
+        trust = KeeperTrust(proj)
+        real = trust.client.call
+
+        def call(op, pr, args):
+            out = real(op, pr, args)
+            return [e for e in out if e.get("kind") != "round_open"] if op == "records" else out
+        trust.client.call = call
+        try:
+            with self.assertRaises(Refused) as cm:
+                trust.chain_head()
+        finally:
+            trust.client.call = real
+        p = cm.exception.problems[0]
+        self.assertEqual((p.rule, p.field), ("AN-14", "campaign_round_base"))
+        self.assertIn("round_open", p.message)
+
     def test_a_malformed_answer_is_refused(self) -> None:
         proj = self.make("round1")
         trust = KeeperTrust(proj)

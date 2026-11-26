@@ -95,9 +95,13 @@ New:
   directories 0500).
 - A campaign whose signed confirmation cannot be adopted (signed twice, a signature that fails, or other values than
   the campaign document) no longer stops the keeper: the keeper starts, `campaign_status` shows the state `damaged`
-  (the states are `awaiting_confirmation`, `open`, `closing`, `closed` and `damaged`), and every other op of that
-  campaign, its rounds' registration and evaluation too, refuses with AN-12 until the state directory is restored
-  from a backup. The keeper writes no log, so nothing is printed at start; `campaign status` is where it shows.
+  (the states are `awaiting_confirmation`, `open`, `closing`, `closed` and `damaged`). Until the state directory is
+  restored from a backup, `campaign_status`, `campaign_records`, `hello` and the same `campaign_open` again (its stored
+  result, nothing spent) answer; a `gate` of a round attempt granted before the damage commits the attempt's settle
+  and refuses (AN-12), and answers with that settle when asked again; every other op of the campaign and of its
+  round projects (confirmation, regression sets, approval, round open and abandon, GPU accounting, regression check,
+  close, and the round projects' registration, evaluation and report) refuses with AN-12. The keeper writes no log,
+  so nothing is printed at start; `campaign status` is where it shows.
 - A signed confirmation is noted only when it holds the campaign's current values, and `campaign confirm` refuses
   (AN-14) a signed confirmation whose values are not the ones its sentence was built from. `campaign create` removes
   the binding it made only when the keeper refused the open itself, and the binding file first, so a failed removal
@@ -191,9 +195,11 @@ Known limits (read before running a campaign):
 - What the agent sees is not a score but is not nothing: the accepted bit, the alpha numbers, the S and C wealth,
   `r_can_fund` and the GPU hours (which include the keeper's own time on the regression sets) tell a round that
   failed on S from one that failed on R.
-- GPU hours are driver-reported: the keeper does not check the seconds a round project's report sends; the per-round
-  project GPU cap (1.5 times the estimate) and the backend budget setting are the driver's job and not yet wired. The
-  GPU budget is fixed at the confirmation.
+- GPU hours are driver-reported, a cooperative number: the keeper does not check the seconds a round project's report
+  sends, and when it refuses them (a larger total on record, a closed campaign) the report stage only warns on stderr
+  and still returns the round result, so a driver that sends too little or nothing is not stopped (the round is then
+  listed as not reported). The per-round project GPU cap (1.5 times the estimate) and the backend budget setting are
+  the driver's job and not yet wired. The GPU budget is fixed at the confirmation.
 - The confirmation names the decoding mode only for a campaign created with `--deployment`; otherwise it says that
   the mode is not pinned until round 1, and only the report states it. Ordinary projects' reports and confirmations
   do not state the decoding mode (the 0.6.0 known limit stays).

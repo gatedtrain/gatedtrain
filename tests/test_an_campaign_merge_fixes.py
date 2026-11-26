@@ -30,6 +30,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_an_campaign_close import Close
+from test_an_campaign_regression import HOLD
 from test_an_campaign_ops import CID, START, TARGET, raw_open
 from test_an_keeper_attempts import arm
 from gatedtrain.ainative import campaign_rules, keeper_trust, signing, verify, verify_campaign
@@ -170,6 +171,37 @@ class CrashedRoundTest(Close, unittest.TestCase):
                          [(1, "crashed"), (2, "planned")])
         self.assertIn(signing.envelope_sha256(att["settle"]),
                       {signing.envelope_sha256(e) for e in self.st.records(pid)})    # the crashed project holds it
+
+    def test_a_crash_in_the_middle_of_an_abandon_pending_close_is_finished_by_the_next_close(self) -> None:
+        """The person's `abandon_pending` close stops after the round's final state was committed and before its
+        round result was signed: the next close (without the flag) signs that round result once and closes."""
+        self.campaign(prefixes=("q",))
+        cand = self.candidate(q=HOLD)
+        pid, passed = self.submit(1, self.model0, cand)
+        self.assertIs(passed, True)
+        for f in cand["files"]:                                           # the check can never complete now
+            os.unlink(f["path"])
+        real = KeeperState._finish_regression
+
+        def stopped(state, *a, **kw):
+            raise SystemExit("keeper killed during the close")
+        KeeperState._finish_regression = stopped
+        try:
+            with self.assertRaises(SystemExit):
+                self.st.campaign_close(CID, abandon_pending=True, peer_uid=self.owner)
+        finally:
+            KeeperState._finish_regression = real
+        self.restart()
+        (r1,) = self.st.campaigns.rounds(CID)
+        self.assertIs(r1["accepted"], False)                              # committed before the stop
+        self.assertEqual([e for e in self.st.records(pid) if e["kind"] == "round_result" and
+                          e["record"]["accepted"] is False], [])          # not signed yet
+        rep = self.report(self.close())
+        self.assertEqual([(r["round"], r["state"], r["accepted"], r["reason"]) for r in rep["rounds"]],
+                         [(1, "passed", False, "regression_not_checked")])
+        self.assertEqual([e["record"]["accepted"] for e in self.st.records(pid) if e["kind"] == "round_result"],
+                         [False])                                         # signed once, by the finishing close
+        self.assertEqual((self.r_attempts("q"), self.set_attempts(self.c_id())), ([], []))
 
 
 class RootDockerForTest(StateCase):

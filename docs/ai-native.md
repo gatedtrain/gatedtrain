@@ -648,9 +648,13 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   envelope appends it (and enrols the round's project) when it starts; a confirmation signed before a stop is noted
   then too. A campaign whose signed confirmation cannot be adopted (signed twice, a signature that fails, or other
   values than the campaign document) does not stop the keeper: it starts, `campaign_status` shows the state `damaged`
-  (the states are `awaiting_confirmation`, `open`, `closing`, `closed` and `damaged`), and every other op of the
-  campaign, its rounds' registration and evaluation too, refuses with AN-12 until the keeper's state directory is
-  restored from a backup. The keeper keeps no log, so nothing is printed at start; `campaign status` shows it.
+  (the states are `awaiting_confirmation`, `open`, `closing`, `closed` and `damaged`). Until the keeper's state
+  directory is restored from a backup, `campaign_status`, `campaign_records`, `hello` and the same `campaign_open`
+  again (its stored result, nothing spent) answer; a `gate` of a round attempt granted before the damage commits the
+  attempt's settle and refuses (AN-12), and answers with that settle when asked again; every other op of the campaign
+  and of its round projects (confirmation, regression sets, approval, round open and abandon, GPU accounting,
+  regression check, close, and the round projects' registration, evaluation and report) refuses with AN-12. The
+  keeper keeps no log, so nothing is printed at start; `campaign status` shows it.
 - **Ordinary projects cannot register a non-inferiority or an equivalence clause** (`AN-7`, `registration.clause.type`):
   only a campaign's regression sets, which the keeper builds itself, use them.
 - **One namespace of ids.** A campaign id that is a project's id at the keeper, or a project id that is a campaign's,
@@ -729,7 +733,8 @@ with its separate-user mode.
   `campaign_account_gpu` takes driver-reported GPU seconds as a round's running total: an enrolled round project's
   `report` stage sends the seconds its backend recorded for its jobs (`KeeperTrust.account_round_gpu`, before it
   asks for the round result; a refusal, such as a larger total on record, is a warning on stderr and does not block
-  the round result), and `gatedtrain campaign account-gpu ROOT --round N --seconds S` is the person's correction.
+  the round result, so these are cooperative numbers: a driver that sends too little or nothing is not stopped), and
+  `gatedtrain campaign account-gpu ROOT --round N --seconds S` is the person's correction.
   `campaign status` and the report text label the keeper's own hours and the driver-reported ones and add both
   against the budget. A round whose driver hours never reached the keeper counts 0 and is named: "round N: driver
   GPU hours not reported" in `campaign status` (`gpu.driver_not_reported` under `--json`) and `campaign approve`
