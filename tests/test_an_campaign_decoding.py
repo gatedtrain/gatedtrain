@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -350,18 +351,15 @@ class DeploymentCliTest(unittest.TestCase):
 SAMPLED_LINE = ("decoding: sampled, temperature 0.7, top_p 1, max_new_tokens 1024, 4 samples per item (seeds 11, 12, "
                 "13, 14); scores estimate the expected score under this sampler")
 GREEDY_LINE = "decoding: greedy, temperature 0, one sample per item"
-# The sampled limit keeps the design's words ("the samples are not bitwise reproducible"), now with the measurement
-# behind them (two sampled runs of one evaluation in two containers), and states the design's risk 5 (the sampled
-# baseline's draw is cached and reused).
+# The sampled limit keeps the design's words ("the samples are not bitwise reproducible") with a generic statement of
+# what was observed (true for any pack and sampler; one pack's numbers are in docs/ai-native.md), and states the
+# design's risk 5 (the sampled baseline's draw is cached and reused).
 SAMPLED_LIMIT = ("sampled decoding: each score is the mean of 4 samples per item at temperature 0.7 and estimates the "
                  "expected score under that sampler as the keeper's inference engine runs it; it is not a greedy score "
-                 "and must not be compared with one; the samples are not bitwise reproducible across runs (measured: "
-                 "two runs of one sampled evaluation in two containers gave bitwise identical prediction lines for "
-                 "3,404 of 6,380 samples, every sample of the first seed and about 600 of each other seed's, and "
-                 "per-item means that differ on 384 of 1,595 items, with the accuracy within sampling error), so "
-                 "another run draws a different sample of the same quantity; the interval includes this sampling "
-                 "noise because each item's score already contains it; the sampled baseline's draw is cached by file "
-                 "hash and reused across rounds")
+                 "and must not be compared with one; the samples are not bitwise reproducible across runs (observed "
+                 "in a repeated sampled evaluation in a second container), so another run draws a different sample of "
+                 "the same quantity; the interval includes this sampling noise because each item's score already "
+                 "contains it; the sampled baseline's draw is cached by file hash and reused across rounds")
 GREEDY_LIMIT = ("greedy decoding: the score is the greedy decoder's score on the sealed items, not comparable with a "
                 "sampled score; determinism was checked by one control seed in the same container (AN-26), not across "
                 "processes")
@@ -378,6 +376,13 @@ class DecodingReportTextTest(unittest.TestCase):
         self.assertEqual(texts.decoding_limit_text(pinned(GREEDY)), GREEDY_LIMIT)
         self.assertIn("not pinned", texts.decoding_report_line(None))
         self.assertIn("no decoding mode was pinned", texts.decoding_limit_text(None))
+
+    def test_the_signed_sampled_limit_holds_no_pack_measurement(self) -> None:
+        """Every sampled campaign report signs this text, whatever its pack and sampler: no count of one pack's
+        measurement may be in it (they are in docs/ai-native.md, measured for the text pack)."""
+        self.assertIsNone(re.search(r"\d", texts.SAMPLED_NOT_REPRODUCIBLE), texts.SAMPLED_NOT_REPRODUCIBLE)
+        self.assertIn(texts.SAMPLED_NOT_REPRODUCIBLE, texts.decoding_limit_text(pinned(SAMPLED)))
+        self.assertIn(texts.SAMPLED_NOT_REPRODUCIBLE, texts.decoding_limit_text(pinned(DEP)))
 
     def test_campaign_known_limits_state_the_decoding_in_both_modes(self) -> None:
         for dep, text in ((pinned(SAMPLED), SAMPLED_LIMIT), (pinned(GREEDY), GREEDY_LIMIT),

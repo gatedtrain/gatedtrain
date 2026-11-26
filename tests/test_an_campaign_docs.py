@@ -141,6 +141,27 @@ class CampaignReleaseNotesTest(unittest.TestCase):
             self.assertNotIn("several times too low", flat, name)
         self.assertIn("about twice", texts["CHANGELOG"])
 
+    def test_the_sampled_measurement_is_stated_for_the_text_pack_only_in_the_guide_and_the_known_limits(self):
+        """The signed `decoding` limit is generic (`texts.SAMPLED_NOT_REPRODUCIBLE`, no count); the one measurement
+        behind it is stated, as measured for the text pack, in the guide and the 0.8.0 known limits, and nowhere else
+        in the public campaign texts."""
+        measured = ("Measured for the text pack (its base model, Qwen3-0.6B, on 1,595 items that are not sealed, "
+                    "temperature 0.7, 4 samples per item under 4 seeds): two runs of one sampled evaluation in two "
+                    "containers gave bitwise identical prediction lines for 3,404 of 6,380 samples (every sample of "
+                    "the first seed and about 600 of each other seed's), per-item means that differ on 384 of 1,595 "
+                    "items, and accuracies within sampling error. Another pack, model or sampler may differ")
+        flat = {k: " ".join(v.split()) for k, v in _campaign_texts().items()}
+        self.assertIn(measured, flat["guide"])
+        changelog = flat["CHANGELOG"]
+        self.assertIn(measured, changelog[changelog.index("Known limits (read before running a campaign):"):])
+        self.assertEqual(changelog.count("3,404"), 1)                          # the known limits only
+        self.assertEqual(flat["guide"].count("3,404"), 1)
+        for name in ("README", "tests/README"):
+            self.assertNotIn("3,404", flat[name], name)
+        generic = "not bitwise reproducible across runs (observed in a repeated sampled evaluation in a second container"
+        for name in ("README", "CHANGELOG", "guide"):
+            self.assertIn(generic, flat[name], name)
+
     def test_the_rules_lines_name_the_mode_rules(self):
         for name in ("CHANGELOG", "guide"):
             rules = re.search(r"^Rules: (.*?)(?:\n\n|\Z)", _campaign_texts()[name], re.S | re.M).group(1)

@@ -198,9 +198,9 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
     per registration only and may differ between rounds. Your confirmation sentence names the decoding mode (sampled
     or greedy) only when the campaign was created with `--deployment`; the closing report always states it and what
     the scores estimate: under sampled decoding the expected score under the registered sampler, not bitwise
-    reproducible across runs (measured: about half of the sampled prediction lines differed between two containers,
-    the accuracy within sampling error), with the baseline's draw reused across rounds, and not comparable with a
-    greedy score.
+    reproducible across runs (observed in a repeated sampled evaluation in a second container; the text pack's
+    numbers are in [Campaigns](docs/ai-native.md#campaigns)), with the baseline's draw reused across rounds, and not
+    comparable with a greedy score.
   - A campaign is not a proof that the model improved for any purpose beyond C and R. The false-pass rate of an agent
     that hill-climbs on noise was simulated, not proved for every agent: the tests assert that it stays within 0.05
     plus three standard errors (0 of 200 campaigns with no true gain ended in PASS), that the closing test alone holds

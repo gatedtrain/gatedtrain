@@ -696,11 +696,14 @@ the driver-reported ones, labelled), the decoding (`decoding`: the pinned deploy
 11, 12, 13, 14); scores estimate the expected score under this sampler", or "decoding: greedy, temperature 0, one sample
 per item") and the known-limit texts, among them `decoding`, which states the estimand: a sampled score estimates the
 expected score under the registered sampler as the keeper's inference engine runs it, is not a greedy score and is not
-bitwise reproducible across runs (measured: two runs of one sampled evaluation in two containers gave bitwise identical
-prediction lines for 3,404 of 6,380 samples, every sample of the first seed and about 600 of each other seed's, and
-per-item means that differ on 384 of 1,595 items, with the accuracy within sampling error), and the sampled baseline's
-draw is cached by file hash and reused across rounds; a greedy score's determinism was checked by one control seed in
-the same container (AN-26), not across processes. `campaign verify` checks, against the keeper (`--keeper`) or a
+bitwise reproducible across runs (observed in a repeated sampled evaluation in a second container), and the sampled
+baseline's draw is cached by file hash and reused across rounds; a greedy score's determinism was checked by one control
+seed in the same container (AN-26), not across processes. The signed text names no pack's numbers, because every
+sampled campaign report carries it. Measured for the text pack (its base model, Qwen3-0.6B, on 1,595 items that are
+not sealed, temperature 0.7, 4 samples per item under 4 seeds): two runs of one sampled evaluation in two containers
+gave bitwise identical prediction lines for 3,404 of 6,380 samples (every sample of the first seed and about 600 of
+each other seed's), per-item means that differ on 384 of 1,595 items, and accuracies within sampling error. Another
+pack, model or sampler may differ. `campaign verify` checks, against the keeper (`--keeper`) or a
 fingerprint, that every record is signed and names this campaign, the confirmation equals the open, one approval and one
 open exist per round, the chain of models is unbroken by file hash, every ledger replays and every grant equals the bid,
 the counts are within the caps, each held round has exactly one R test per set against the start model, the headline is
