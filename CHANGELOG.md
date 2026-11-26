@@ -51,7 +51,8 @@ New:
 - Keeper op `campaign_round_sizes`, addressed by an enrolled round project, and `KeeperTrust.round_sizes()`: the
   campaign's set sizes (S, C, each R set, the released rows; counts only, as confirmed). An enrolled round project's
   `intake_seal` plan shows them instead of the generic split of an ordinary project, which the G3 dry run showed
-  ("399 will be sealed") while the run used the campaign's sets.
+  ("399 will be sealed") while the run used the campaign's sets. Only a project whose receipts hold its signed
+  `round_open` asks the keeper; `campaign round-open --project` now syncs that record into the project's receipts.
 - `campaign approve` prints the sentence it records, also with `--yes`, and the GPU hours used, driver-reported and
   the keeper's own.
 - `campaign create` prints the GPU estimates it used and whether they were given or are the keeper's default split

@@ -482,11 +482,31 @@ class KeeperTrust:
         return self.client.call("campaign_account_gpu", rec["campaign_id"],
                                 {"round": rec["round"], "gpu_seconds": gpu_seconds})
 
+    def _holds_round_open(self) -> bool:
+        """Whether the project's receipts hold a `round_open` (step `open`) for this project signed by the bound key,
+        read locally without asking the keeper. A line that does not parse or verify counts as absent here (the
+        stages that use the receipts verify every line and refuse a bad one)."""
+        for line in self._receipt_lines():
+            try:
+                env = json.loads(line.decode("utf-8"))
+                if not (isinstance(env, dict) and env.get("kind") == "round_open"):
+                    continue
+                rec = self.verified(env, "round_open")
+            except (UnicodeDecodeError, ValueError, Refused):
+                continue
+            if rec.get("step") == "open" and rec.get("project_id") == self.binding.project_id:
+                return True
+        return False
+
     def round_sizes(self) -> dict | None:
         """The campaign's set sizes for this project when it is enrolled in a round (`campaign_round_sizes`): `{round,
         n_unique, n_sealed_each, train_rows, regression: [{name, n_sealed}]}`, counts only, as the person confirmed
-        them; None for a project that is not enrolled, or a keeper without the op. A malformed answer is refused
+        them; None for a project that is not enrolled, or a keeper without the op. Only a project whose receipts hold
+        its signed `round_open` asks the keeper (`campaign round-open --project` syncs it there); any other project
+        gets None without a keeper call, so an ordinary project's plan stays local. A malformed answer is refused
         (AN-14)."""
+        if not self._holds_round_open():
+            return None
         try:
             out = self._call("campaign_round_sizes")
         except Refused as exc:

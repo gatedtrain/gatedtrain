@@ -1,7 +1,10 @@
 """Plan and status texts the G3 dry run found wrong or silent (G3 findings 3, 5, 6 and the GPU estimate note).
 
 - `intake_seal`'s plan in an enrolled round project shows the campaign's sets (S, C, every R set and the released
-  rows, counts only, from the keeper's `campaign_round_sizes`), not the generic split of an ordinary project.
+  rows, counts only, from the keeper's `campaign_round_sizes`), not the generic split of an ordinary project. Only a
+  project whose receipts hold its signed `round_open` (`campaign round-open --project` syncs it) asks the keeper; an
+  ordinary keeper project plans locally, as in 0.6.0 (only the `hello` every keeper stage makes), so a keeper that
+  is busy does not touch its plan.
 - `campaign approve --yes` prints the sentence it signs, and the GPU hours used split into the driver-reported and
   the keeper's own.
 - `preregister` without `metric_confirmed` says what to do.
@@ -14,6 +17,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _keeper import skip_unless_linux
 
@@ -27,10 +31,11 @@ from test_an_keeper_trust import KeeperProject
 from gatedtrain.ainative import campaign_rules, machine, trust_stages
 from gatedtrain.ainative.campaign_client import CampaignTrust
 from gatedtrain.ainative.keeper import server
+from gatedtrain.ainative.keeper.protocol import KeeperClient
 from gatedtrain.ainative.keeper.state import KeeperState
 from gatedtrain.ainative.keeper_trust import KeeperTrust, project_id as driver_project_id
 from gatedtrain.ainative.stage import stage_registry
-from gatedtrain.errors import Refused
+from gatedtrain.errors import Problem, Refused
 
 
 class RoundSizesStateTest(unittest.TestCase):
@@ -75,6 +80,8 @@ class IntakePlanTest(KeeperProject, unittest.TestCase):
         proj = self.make("round1")
         approve(self.kp.client, CID, 1)
         self.kp.client.call("campaign_round_open", CID, {"project_id": driver_project_id(proj)})
+        self.assertIsNone(KeeperTrust(proj).round_sizes())     # its receipts do not hold the round_open yet
+        KeeperTrust(proj).sync()                               # what `campaign round-open --project` does
         sizes = KeeperTrust(proj).round_sizes()
         p = self.plan(proj)
         s, train = sizes["n_sealed_each"], sizes["train_rows"]
@@ -94,6 +101,27 @@ class IntakePlanTest(KeeperProject, unittest.TestCase):
         proj = self.make("plain")
         self.assertIsNone(KeeperTrust(proj).round_sizes())
         self.assertIn("will be sealed for the final test", self.plan(proj).summary)
+
+    def test_an_ordinary_project_plans_without_asking_the_keeper(self) -> None:
+        """As in 0.6.0: the plan of a project outside a campaign is local. Its keeper is asked only the `hello` that
+        every keeper project's stage makes (`machine.backends`); a keeper that is down or busy for anything else
+        (every other op refused here, AN-12) changes nothing."""
+        proj = self.make("plain")
+        expected = self.plan(proj)
+        calls = []
+        real = KeeperClient.call
+
+        def busy(client, op, *a, **kw):
+            calls.append(op)
+            if op == "hello":
+                return real(client, op, *a, **kw)
+            raise Refused([Problem("AN-12", "keeper", "the keeper did not answer in time", "try again")])
+        with mock.patch.object(KeeperClient, "call", busy):
+            p = self.plan(proj)
+        self.assertEqual(calls, ["hello"])
+        self.assertEqual((p.summary, p.choices, p.estimate, p.needs_user),
+                         (expected.summary, expected.choices, expected.estimate, expected.needs_user))
+        self.assertIn("will be sealed for the final test", p.summary)
 
 
 class MetricConfirmedTextTest(unittest.TestCase):

@@ -45,7 +45,7 @@ from test_an_keeper_attempts import arm
 from test_an_keeper_trust import KeeperProject
 from test_an_synthetic_pack import _ScenarioEP, _StageEP
 from gatedtrain import cli
-from gatedtrain.ainative import signing, stage as stage_mod, trust_stages
+from gatedtrain.ainative import machine, signing, stage as stage_mod, trust_stages
 from gatedtrain.ainative.campaign_client import CampaignTrust
 from gatedtrain.ainative.keeper import texts
 from gatedtrain.ainative.keeper_trust import RECEIPTS, bind_project, project_id as driver_project_id
@@ -209,6 +209,9 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
         doc = self.cli("campaign", "round-open", str(root), "--project", str(proj.root))
         self.assertEqual(doc["data"]["round"], n)
         self.assertEqual(doc["data"]["start_files"], files_of({"files": head[0]}))
+        # round-open brought the signed round_open into the project's receipts, so its intake plan is the campaign's
+        plan = machine.plan_stage(proj, "intake_seal", registry=stage_mod.stage_registry())
+        self.assertTrue(plan.summary.startswith(f"campaign round {n}: "), plan.summary)
         _ChainBase.files, _ChainBase.table = head
         _TableTrain.table = ROUNDS[n]
         for ref in STAGES[:STAGES.index(upto) + 1]:

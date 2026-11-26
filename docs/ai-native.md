@@ -361,7 +361,9 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   `--start-model DIR` in `setup.json` as `start_model_dir`, a hint where the start model's bytes are; the stage that
   reads them checks every file's sha256 against that list. The round project's `intake_seal` plan shows the
   campaign's sets, not the generic split (`campaign_round_sizes`, addressed by the enrolled project: S's and C's
-  size, each R set's size and the released rows, counts only, as the person confirmed them).
+  size, each R set's size and the released rows, counts only, as the person confirmed them). Only a project whose
+  receipts hold its signed `round_open` asks: `campaign round-open --project` syncs it into the project's receipts
+  (with `--project-id`, the project's first keeper sync does). A project outside a campaign plans locally, as before.
 - **Confirmation.** The keeper signs, and the person's sentence must name, the target's and every regression file's
   sha256 and sealed sizes, the claim's scorer and direction, both margins, `max_rounds` (at most 8),
   `max_consecutive_fails`, the GPU budget (with a per-round and a closing estimate) and every start file's sha256.

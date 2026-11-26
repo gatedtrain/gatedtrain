@@ -1126,6 +1126,7 @@ def cmd_campaign_approve(args) -> int:
 def cmd_campaign_round_open(args) -> int:
     from .ainative import signing
     from .ainative.campaign_client import CampaignTrust
+    from .ainative.project import Project
 
     try:
         trust = CampaignTrust(Path(args.root))
@@ -1133,7 +1134,6 @@ def cmd_campaign_round_open(args) -> int:
         project_dir = None
         if project_id is None:
             from .ainative.keeper_trust import load_binding
-            from .ainative.project import Project
 
             binding = load_binding(Project.load(Path(args.project)))
             if binding is None:
@@ -1149,9 +1149,15 @@ def cmd_campaign_round_open(args) -> int:
         return _krefuse(args, exc.problems)
     except OSError as exc:
         return _krefuse(args, [_campaign_os_problem(exc)])
+    # the round project's receipts get its signed round_open, so its stages (the intake plan first) know it is
+    # enrolled without asking the keeper; the round is open either way
+    try:
+        warnings = [] if project_dir is None else _sync_receipts(Project.load(project_dir))
+    except OSError as exc:
+        warnings = [f"the receipts were not synced with the keeper: {type(exc).__name__}"]
     sha = signing.envelope_sha256(result["round_open"])
     data = {"round": result["round"], "start_files": result["start_files"], "envelope_sha256": sha}
-    return _kfinish(args, data, f"round {result['round']} opened for project {project_id}\n")
+    return _kfinish(args, data, f"round {result['round']} opened for project {project_id}\n", warnings=warnings)
 
 
 def cmd_campaign_abandon(args) -> int:
