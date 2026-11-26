@@ -69,7 +69,9 @@ class CampaignDocsTest(unittest.TestCase):
 
     def test_ci_and_the_development_guide_name_the_same_design_revision(self):
         ci = (ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
-        branch = re.search(r"--branch rev-(\d+) ", ci)
+        # since 0.7.1 the workflow names the revision once (`DESIGN_REVISION`) and clones `--branch "$DESIGN_REVISION"`
+        branch = re.search(r"^\s*DESIGN_REVISION: rev-(\d+)\s*$", ci, re.M)
+        self.assertIn('--branch "$DESIGN_REVISION"', ci)
         self.assertIsNotNone(branch)
         dev = _read("docs", "development.md")
         self.assertIn(f"design set at `rev-{branch.group(1)}`", dev)
