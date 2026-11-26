@@ -695,8 +695,10 @@ driver-reported ones, labelled), the decoding (`decoding`: the pinned deployment
 (seeds 11, 12, 13, 14); scores estimate the expected score under this sampler", or "decoding: greedy, temperature 0,
 one sample per item") and the known-limit texts, among them `decoding`, which states the estimand: a sampled score
 estimates the expected score under the registered sampler as the keeper's inference engine runs it, is not a greedy
-score and is expected not to be bitwise reproducible (inferred: G2 measured batch nondeterminism under greedy
-decoding only), and the sampled baseline's draw is cached by file hash and reused across rounds; a greedy score's
+score and is not bitwise reproducible across runs (measured: two runs of one sampled evaluation in two containers gave
+bitwise identical prediction lines for 3,404 of 6,380 samples, every sample of the first seed and about 600 of each
+other seed's, and per-item means that differ on 384 of 1,595 items, with the accuracy within sampling error), and the
+sampled baseline's draw is cached by file hash and reused across rounds; a greedy score's
 determinism was checked by one control seed in the same container (AN-26), not across processes. `campaign verify`
 checks, against the keeper (`--keeper`) or a fingerprint, that every record is signed and names this campaign, the
 confirmation equals the open, one approval and one open exist per round, the chain of models is unbroken by file hash,

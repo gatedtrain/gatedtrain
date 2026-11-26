@@ -80,7 +80,8 @@ New:
   max_new_tokens 1024, 4 samples per item (seeds 11, 12, 13, 14); scores estimate the expected score under this
   sampler" (greedy: "decoding: greedy, temperature 0, one sample per item"), which `campaign report` prints; the known
   limit `decoding` says that a sampled score estimates the expected score under the registered sampler, is not a
-  greedy score and is expected not to be bitwise reproducible (inferred, not measured under sampling), that the
+  greedy score and is not bitwise reproducible across runs (measured in two containers: 3,404 of 6,380 sampled
+  prediction lines identical, per-item means different on 384 of 1,595 items, accuracy within sampling error), that the
   sampled baseline's draw is cached by file hash and reused across rounds, and that a greedy score's determinism was
   checked by one control seed in the same container (AN-26), not across processes. `campaign verify` recomputes both
   from the deployment the closing and regression tests registered (and the confirmed one) and refuses a report that

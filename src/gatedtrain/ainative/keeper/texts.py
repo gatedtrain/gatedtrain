@@ -293,13 +293,15 @@ def decoding_report_line(dep: dict | None) -> str:
             f"{', '.join(str(s) for s in seeds)}); scores estimate the expected score under this sampler")
 
 
-# Two clauses of the sampled `decoding` limit that differ from SAMPLED-CAMPAIGN-DESIGN section 2.2's wording. The
-# design says "the samples are not bitwise reproducible", but its own section 1.3 marks that as inferred (G2 measured
-# batch nondeterminism under greedy decoding only), so the text says it is expected (claims match what was
-# observed). The design's risk 5 asks the limit to state that the sampled baseline is one frozen draw (the keeper
-# scores a baseline once and reuses it), which the section 2.2 wording omits.
-SAMPLED_NOT_REPRODUCIBLE = ("the samples are expected not to be bitwise reproducible (the engine batches requests), so "
-                            "another run would draw a different sample of the same quantity")
+# Two clauses of the sampled `decoding` limit. The first is SAMPLED-CAMPAIGN-DESIGN section 2.2's "the samples are not
+# bitwise reproducible", with the measurement that shows it: two runs of one sampled evaluation (4 samples per item,
+# temperature 0.7) in two containers. The second states the design's risk 5, which the section 2.2 wording omits:
+# the sampled baseline is one frozen draw (the keeper scores a baseline once and reuses it).
+SAMPLED_NOT_REPRODUCIBLE = ("the samples are not bitwise reproducible across runs (measured: two runs of one sampled "
+                            "evaluation in two containers gave bitwise identical prediction lines for 3,404 of 6,380 "
+                            "samples, every sample of the first seed and about 600 of each other seed's, and per-item "
+                            "means that differ on 384 of 1,595 items, with the accuracy within sampling error), so "
+                            "another run draws a different sample of the same quantity")
 SAMPLED_BASELINE_CACHED = "the sampled baseline's draw is cached by file hash and reused across rounds"
 
 
