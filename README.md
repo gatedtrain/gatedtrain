@@ -184,10 +184,11 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
     numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both. Attempts exist only in the signed report.
   - Every campaign test arm runs under the generator time limit the scenario pack declares (1,200 s per arm when it
     declares none). In a greedy test campaign on a real GPU an arm of a regression set's closing test was killed at
-    1,211 s: a trained model ran 1.4 to 1.8 times slower than its base model, so plan the sets and the decoding for the
-    trained model. A pack may declare a longer limit only when it fits the keeper's wait for an evaluation: at most
-    (3,300 s - GPU wait) / 2 per arm, which is 1,200 s with the default 900 s GPU wait and grows when the owner lowers
-    `--gpu-wait-s` (0.7.1).
+    1,211 s: a trained model ran 1.4 to 1.8 times slower than its base model, and a root job started on the same GPU
+    during the closing test (how much it slowed the arm was not measured), so plan the sets and the decoding for the
+    trained model's speed and a GPU that other jobs may share. A pack may declare a longer limit only when it fits the
+    keeper's wait for an evaluation: at most (3,300 s - GPU wait) / 2 per arm, which is 1,200 s with the default 900 s
+    GPU wait and grows when the owner lowers `--gpu-wait-s` (0.7.1).
   - The separate-user guarantees of campaigns were tested only in process (an owner uid other than the test user's) or
     with injected kernel answers, never with a real second OS user and keeper; check them by hand on a host with a real
     keeper user before relying on them.

@@ -135,7 +135,10 @@ class CampaignReleaseNotesTest(unittest.TestCase):
         texts = {k: " ".join(v.split()) for k, v in _campaign_texts().items() if k != "tests/README"}
         for name, flat in texts.items():
             for word in ("1,200 s", "1,211 s", "1.4 to 1.8 times", "--gpu-wait-s", "second OS user",
-                         "per-round GPU budget", "driver-reported hours"):
+                         "per-round GPU budget", "driver-reported hours",
+                         # the kill is not put on the trained model alone: a root job shared the GPU (observed)
+                         "base model, and a root job started on the same GPU during the closing test (how much it "
+                         "slowed the arm was not measured)"):
                 self.assertIn(word, flat, (name, word))
             self.assertNotIn("inferred", flat, name)
             self.assertNotIn("several times too low", flat, name)
