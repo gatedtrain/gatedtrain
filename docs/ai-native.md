@@ -576,9 +576,10 @@ Rules: AN-9, AN-22 to AN-24, IMG-1 to IMG-9 (see the [test reference](../tests/R
 
 ## Campaigns
 
-A campaign runs several rounds of improving one model against sealed sets that the keeper holds (design revision 29,
-published with this release, 05 section 18). The [README](../README.md#campaigns-preview) lists the person's steps and the defaults; this section says what
-the keeper enforces, what it exports and where the limits are. It needs a keeper (step 2).
+A campaign runs several rounds of improving one model against sealed sets that the keeper holds (design revision 29, 05
+section 18; its text is prepared in the release notes and the design set is updated when this is released). The
+[README](../README.md#campaigns-preview) lists the person's steps and the defaults; this section says what the keeper
+enforces, what it exports and where the limits are. It needs a keeper (step 2).
 
 ### Sets, rounds and the close
 
@@ -687,39 +688,38 @@ separate-user` refuses a same-user keeper before anything is made (the keeper ho
 
 ### The signed report and `campaign verify`
 
-The report lists every round (state, reason, alpha spent and earned), the closing test on C with its effect, interval and
-power, every R set's closing test, every attempt on S, C and R with its signed claim, grant, summary and settle
-envelopes (never the gate records or any item text), every campaign registration, the GPU hours (the keeper's own and the
-driver-reported ones, labelled), the decoding (`decoding`: the pinned deployment, `pinned_by` `confirmation` or
-`first_round`, and the line "decoding: sampled, temperature 0.7, top_p 1, max_new_tokens 1024, 4 samples per item
-(seeds 11, 12, 13, 14); scores estimate the expected score under this sampler", or "decoding: greedy, temperature 0,
-one sample per item") and the known-limit texts, among them `decoding`, which states the estimand: a sampled score
-estimates the expected score under the registered sampler as the keeper's inference engine runs it, is not a greedy
-score and is not bitwise reproducible across runs (measured: two runs of one sampled evaluation in two containers gave
-bitwise identical prediction lines for 3,404 of 6,380 samples, every sample of the first seed and about 600 of each
-other seed's, and per-item means that differ on 384 of 1,595 items, with the accuracy within sampling error), and the
-sampled baseline's draw is cached by file hash and reused across rounds; a greedy score's
-determinism was checked by one control seed in the same container (AN-26), not across processes. `campaign verify`
-checks, against the keeper (`--keeper`) or a fingerprint, that every record is signed and names this campaign, the
-confirmation equals the open, one approval and one open exist per round, the chain of models is unbroken by file hash,
-every ledger replays and every grant equals the bid, the counts are within the caps, each held round has exactly one R
-test per set against the start model, the headline is recomputed, the decoding is the deployment every C and R test
-registered (and the confirmed one) with its line and known limit recomputed, and every round project verifies. It exits
-0 when every check passes against an anchor: a keeper under another OS user without rootful Docker access, or a
-fingerprint held out of band (`--fingerprint`, which cannot see a deleted record and says so). It exits 1 with no
-anchor, against a same-user or rootful keeper, when a report states another guarantee than the separate-user one (a
-warning names it), when the effective mode is not separate-user (same-user from any source, a round project's own
-evidence included: the signed records state that the keeper ran as the owner's own OS user; or unknown: no signed
-record or report states a mode), or when a round project was not found; `--accept-mode same-user` turns exactly a
-same-user result with every round project verified into 0. A round project's own `verify` warnings (such as its
-signed records stating the same-user mode) are kept in `round_warnings` and shown as one line per round ("round N
-project: ...") unless the campaign's lines already state them; they keep the exit at 1. It exits 3 on a bad signature
-or a mismatch.
+The report lists every round (state, reason, alpha spent and earned), the closing test on C with its effect, interval
+and power, every R set's closing test, every attempt on S, C and R with its signed claim, grant, summary and settle
+envelopes (never the gate records or any item text), every campaign registration, the GPU hours (the keeper's own and
+the driver-reported ones, labelled), the decoding (`decoding`: the pinned deployment, `pinned_by` `confirmation` or
+`first_round`, and the line "decoding: sampled, temperature 0.7, top_p 1, max_new_tokens 1024, 4 samples per item (seeds
+11, 12, 13, 14); scores estimate the expected score under this sampler", or "decoding: greedy, temperature 0, one sample
+per item") and the known-limit texts, among them `decoding`, which states the estimand: a sampled score estimates the
+expected score under the registered sampler as the keeper's inference engine runs it, is not a greedy score and is not
+bitwise reproducible across runs (measured: two runs of one sampled evaluation in two containers gave bitwise identical
+prediction lines for 3,404 of 6,380 samples, every sample of the first seed and about 600 of each other seed's, and
+per-item means that differ on 384 of 1,595 items, with the accuracy within sampling error), and the sampled baseline's
+draw is cached by file hash and reused across rounds; a greedy score's determinism was checked by one control seed in
+the same container (AN-26), not across processes. `campaign verify` checks, against the keeper (`--keeper`) or a
+fingerprint, that every record is signed and names this campaign, the confirmation equals the open, one approval and one
+open exist per round, the chain of models is unbroken by file hash, every ledger replays and every grant equals the bid,
+the counts are within the caps, each held round has exactly one R test per set against the start model, the headline is
+recomputed, the decoding is the deployment every C and R test registered (and the confirmed one) with its line and known
+limit recomputed, and every round project verifies. It exits 0 when every check passes against an anchor: a keeper under
+another OS user without rootful Docker access, or a fingerprint held out of band (`--fingerprint`, which cannot see a
+deleted record and says so). It exits 1 with no anchor, against a same-user or rootful keeper, when a report states
+another guarantee than the separate-user one (a warning names it), when the effective mode is not separate-user
+(same-user from any source, a round project's own evidence included: the signed records state that the keeper ran as the
+owner's own OS user; or unknown: no signed record or report states a mode), or when a round project was not found;
+`--accept-mode same-user` turns exactly a same-user result with every round project verified into 0. A round project's
+own `verify` warnings (such as its signed records stating the same-user mode) are kept in `round_warnings` and shown as
+one line per round ("round N project: ...") unless the campaign's lines already state them; they keep the exit at 1. It
+exits 3 on a bad signature or a mismatch.
 
-The keeper's guarantee (see [Guarantee](#guarantee)) carries a campaign clause: a campaign's round set is scored only for
-the round projects it enrolled, its closing and regression sets only by its own operations within the confirmed caps,
-and the closing set at most once. `verify` still accepts the revision 25 text of the reports of 0.5.0 to 0.7.x keepers,
-with its separate-user mode.
+The keeper's guarantee (see [Guarantee](#guarantee)) carries a campaign clause: a campaign's round set is scored only
+for the round projects it enrolled, its closing and regression sets only by its own operations within the confirmed
+caps, and the closing set at most once. `verify` still accepts the revision 25 text of the reports of 0.5.0 to 0.7.x
+keepers, with its separate-user mode.
 
 ### Limits
 
@@ -733,23 +733,34 @@ with its separate-user mode.
   registration and may differ between rounds.
 - **Cooperative parts.** The person's confirmation and approvals are only as strong as the user's account.
   `campaign_account_gpu` takes driver-reported GPU seconds as a round's running total: an enrolled round project's
-  `report` stage sends the seconds its backend recorded for its jobs (`KeeperTrust.account_round_gpu`, before it
-  asks for the round result; a refusal, such as a larger total on record, is a warning on stderr and does not block
-  the round result, so these are cooperative numbers: a driver that sends too little or nothing is not stopped), and
-  `gatedtrain campaign account-gpu ROOT --round N --seconds S` is the person's correction.
-  `campaign status` and the report text label the keeper's own hours and the driver-reported ones and add both
-  against the budget. A round whose driver hours never reached the keeper counts 0 and is named: "round N: driver
-  GPU hours not reported" in `campaign status` (`gpu.driver_not_reported` under `--json`) and `campaign approve`
-  (`campaign_round_plan` `driver_gpu_not_reported`), so an under-reported budget shows. The per-round GPU cap (1.5 times
-  the estimate) and the backend budget setting are the driver's job and not wired yet. The GPU hours that
-  `campaign_status` and `campaign_round_plan` show include the keeper's own inference time, which grows when it tests
-  the regression sets, so they reveal that a round passed S (as the alpha numbers do). The GPU budget is fixed at the
-  confirmation; a larger budget needs a new campaign. The keeper's default round and closing estimates (the budget's
-  share at the plan's anchors, 0.8 and 0.5 hours) know no scenario pack and can be far too low for a real one; take
-  `--gpu-hours`, `--round-gpu-hours` and `--closing-gpu-hours` from the pack's README for the decoding used.
-  `campaign create` prints the estimates it used and whether they were given or are the default split.
-- **Offline verify** cannot see a deleted record that nothing else names, and binds a round result to its round by number,
-  alpha numbers and time (`OFFLINE_ROUND_LIMIT`); the keeper's own GPU seconds cannot be recomputed offline.
+  `report` stage sends the seconds its backend recorded for its jobs (`KeeperTrust.account_round_gpu`, before it asks
+  for the round result; a refusal, such as a larger total on record, is a warning on stderr and does not block the round
+  result, so these are cooperative numbers: a driver that sends too little or nothing is not stopped), and `gatedtrain
+  campaign account-gpu ROOT --round N --seconds S` is the person's correction. `campaign status` and the report text
+  label the keeper's own hours and the driver-reported ones and add both against the budget. A round whose driver hours
+  never reached the keeper counts 0 and is named: "round N: driver GPU hours not reported" in `campaign status`
+  (`gpu.driver_not_reported` under `--json`) and `campaign approve` (`campaign_round_plan` `driver_gpu_not_reported`),
+  so an under-reported budget shows. The per-round GPU cap (1.5 times the estimate) and the backend budget setting are
+  the driver's job and not wired yet. The GPU hours that `campaign_status` and `campaign_round_plan` show include the
+  keeper's own inference time, which grows when it tests the regression sets, so they reveal that a round passed S (as
+  the alpha numbers do). The GPU budget is fixed at the confirmation; a larger budget needs a new campaign. The keeper's
+  default round and closing estimates (the budget's share at the plan's anchors, 0.8 and 0.5 hours) know no scenario
+  pack: the text pack needed about twice as much in a greedy test campaign on a real GPU (1.77 GPU hours per round, 0.82
+  for the closing test); take `--gpu-hours`, `--round-gpu-hours` and `--closing-gpu-hours` from the pack's README for
+  the decoding used. `campaign create` prints the estimates it used and whether they were given or are the default
+  split. The driver does not yet set a per-round GPU budget on the round project (the design's hours left, capped at 1.5
+  times the round estimate); the keeper's reserve rule uses driver-reported hours.
+- **Generator time limit.** Every campaign test arm runs under the keeper's generator time limit, the one the scenario
+  pack's batch generator declares (1,200 s per arm when it declares none). In a greedy test campaign on a real GPU an
+  arm of a regression set's closing test was killed at 1,211 s: a trained model ran 1.4 to 1.8 times slower than its
+  base model, so plan the sets and the decoding for the trained model's speed. A pack may declare a longer limit only
+  when it fits the keeper's wait for an evaluation: at most (3,300 s - GPU wait) / 2 per arm, which is 1,200 s with the
+  default 900 s GPU wait and grows when the owner lowers `--gpu-wait-s` (0.7.1).
+- **Separate-user campaigns were not tested with a real second OS user.** Their guarantees were tested only in
+  process (an owner uid other than the test user's) or with injected kernel answers, never with a real second OS user
+  and keeper; check them by hand on a host with a real keeper user before relying on them.
+- **Offline verify** cannot see a deleted record that nothing else names, and binds a round result to its round by
+  number, alpha numbers and time (`OFFLINE_ROUND_LIMIT`); the keeper's own GPU seconds cannot be recomputed offline.
 - **Crashes.** A crash in the middle of a round leaves an open attempt; the next `campaign approve` or `round-open`
   settles it as `evaluate`, `gate` and `report` do (gated when its per-item records were stored, else not passed), so
   the crashed project's `report` is not needed before the next round. A round that crashed during the sealed test gets
@@ -760,14 +771,15 @@ with its separate-user mode.
 - **Round project ids.** Round projects made in one second with the same goal, data and pipeline share an id, so put
   the round number in the goal. (The enrolled project's `report` runs the round's regression check itself, so the
   round result it writes is final.)
-- **Long operations.** `campaign_open`, `campaign_add_regression`, `campaign_check_regression` and `campaign_close` use the
-  long timeout (added to `LONG_OPS`); the ops that may run several sealed tests (`campaign_check_regression`,
-  `campaign_close`, `report`) wait one deadline per test, so the client of every project's `report` now waits up to
-  four long deadlines.
+- **Long operations.** `campaign_open`, `campaign_add_regression`, `campaign_check_regression` and `campaign_close` use
+  the long timeout (added to `LONG_OPS`); the ops that may run several sealed tests (`campaign_check_regression`,
+  `campaign_close`, `report`) wait one deadline per test, so the client of every project's `report` now waits up to four
+  long deadlines.
 - **Older keepers.** The campaign ops need a 0.8.0 keeper; an older one answers `unknown op`, and the CLI says so.
   Scenario packs and the agent that use campaigns pin `gatedtrain>=0.8,<0.9`.
 
-Rules: AN-6, AN-7, AN-8, AN-12, AN-14 to AN-16, AN-18, AN-36 (campaign rules; AN-26 stays the greedy-decoding rule).
+Rules: AN-6, AN-7, AN-8, AN-12, AN-14 to AN-16, AN-18, AN-21, AN-27, AN-28, AN-29, AN-36 (campaign rules; AN-26 stays
+the greedy-decoding rule).
 
 ## Scenario packs
 

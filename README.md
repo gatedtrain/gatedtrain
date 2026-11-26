@@ -117,19 +117,19 @@ gatedtrain campaign report ROOT                              # print the closed 
 gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint FP; --accept-mode same-user
 ```
 
-- **Caps and defaults.** `--max-rounds 3` (at most 8) and `--max-consecutive-fails 2`: the campaign stops being open
-  to new rounds after that many rounds in a row that were not accepted. `--round-margin 0` (the gain a round must show
-  on S, more than this), `--closing-margin 0` (the gain the final model must show on C, more than this: by default
-  any gain), `--regression-margin 0.05` (the largest drop that still counts as held), `--round-mde 0.05` (the gain the
-  sets are sized for). The GPU budget defaults to (rounds x 0.8 + 0.5) x 1.25 hours, fixed when you confirm, and a
-  round's and the closing test's estimates default to the budget's share at 0.8 and 0.5. These are the keeper's
-  planning anchors, which know no scenario pack and can be far too low for a real one: take `--gpu-hours`,
-  `--round-gpu-hours` and `--closing-gpu-hours` from your scenario pack's README for the decoding you use.
-  `campaign create` prints the estimates it used and whether they were given or are the default split.
-  `--no-regression-guard` waives the regression check and every report says so first. A target file needs about
-  6,380 distinct rows to see a 0.05 gain, and each regression set is a separate file of at least 3,190 distinct rows
-  at the default margin; with less, `--accept-inconclusive` plans the sets for the largest gain the rows support and
-  says so.
+- **Caps and defaults.** `--max-rounds 3` (at most 8) and `--max-consecutive-fails 2`: the campaign stops being open to
+  new rounds after that many rounds in a row that were not accepted. `--round-margin 0` (the gain a round must show on
+  S, more than this), `--closing-margin 0` (the gain the final model must show on C, more than this: by default any
+  gain), `--regression-margin 0.05` (the largest drop that still counts as held), `--round-mde 0.05` (the gain the sets
+  are sized for). The GPU budget defaults to (rounds x 0.8 + 0.5) x 1.25 hours, fixed when you confirm, and a round's
+  and the closing test's estimates default to the budget's share at 0.8 and 0.5. These are the keeper's planning
+  anchors, which know no scenario pack: the text pack needed about twice as much in a greedy test campaign on a real GPU
+  (1.77 GPU hours per round, 0.82 for the closing test); take `--gpu-hours`, `--round-gpu-hours` and
+  `--closing-gpu-hours` from your scenario pack's README for the decoding you use. `campaign create` prints the
+  estimates it used and whether they were given or are the default split. `--no-regression-guard` waives the regression
+  check and every report says so first. A target file needs about 6,380 distinct rows to see a 0.05 gain, and each
+  regression set is a separate file of at least 3,190 distinct rows at the default margin; with less,
+  `--accept-inconclusive` plans the sets for the largest gain the rows support and says so.
 - **What you confirm.** `campaign confirm` shows one sentence built from what the keeper will sign (never from a file
   in the campaign directory): the data hashes and sealed sizes, the scorer and its direction, the margins, the caps,
   the GPU budget, the start model's file hashes, each regression set and the decoding mode. Pass the round decoding
@@ -170,16 +170,27 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
     grows further. Tests on such sets most likely end INCONCLUSIVE.
   - A candidate whose answers on R equal the start model's exactly gets a zero-width interval, which is INCONCLUSIVE,
     and counts as not held; its test also costs R's alpha wealth.
-  - Approvals and confirmations are cooperative: they are only as strong as your OS account. The driver's GPU hours
-    are driver-reported: a round project's `report` stage sends the seconds its backend recorded for its jobs, and
-    `gatedtrain campaign account-gpu ROOT --round N --seconds S` corrects a round's running total (the keeper adds
-    the hours it saw itself and does not check the driver's). `campaign status` and the report show both parts and
-    their sum against the budget; `status` and `approve` name each round whose driver hours were not reported. The
-    per-round project cap (1.5 times the estimate) and the backend budget setting are the driver's job and are not wired
-    yet. The hours the agent sees include the keeper's own, which grow when it tests the regression sets, so they also
-    show that a round passed S.
+  - Approvals and confirmations are cooperative: they are only as strong as your OS account. The driver's GPU hours are
+    driver-reported: a round project's `report` stage sends the seconds its backend recorded for its jobs, and
+    `gatedtrain campaign account-gpu ROOT --round N --seconds S` corrects a round's running total (the keeper adds the
+    hours it saw itself and does not check the driver's). `campaign status` and the report show both parts and their sum
+    against the budget; `status` and `approve` name each round whose driver hours were not reported. The per-round
+    project cap (1.5 times the estimate) and the backend budget setting are the driver's job and are not wired yet: the
+    driver does not yet set a per-round GPU budget on the round project, and the keeper's reserve rule uses
+    driver-reported hours. A refused report of the driver's seconds is only a warning, so these are cooperative numbers.
+    The hours the agent sees include the keeper's own, which grow when it tests the regression sets, so they also show
+    that a round passed S.
   - `verify` run offline cannot detect a deleted round result and binds a round result to its round by number and alpha
     numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both. Attempts exist only in the signed report.
+  - Every campaign test arm runs under the generator time limit the scenario pack declares (1,200 s per arm when it
+    declares none). In a greedy test campaign on a real GPU an arm of a regression set's closing test was killed at
+    1,211 s: a trained model ran 1.4 to 1.8 times slower than its base model, so plan the sets and the decoding for the
+    trained model. A pack may declare a longer limit only when it fits the keeper's wait for an evaluation: at most
+    (3,300 s - GPU wait) / 2 per arm, which is 1,200 s with the default 900 s GPU wait and grows when the owner lowers
+    `--gpu-wait-s` (0.7.1).
+  - The separate-user guarantees of campaigns were tested only in process (an owner uid other than the test user's) or
+    with injected kernel answers, never with a real second OS user and keeper; check them by hand on a host with a real
+    keeper user before relying on them.
   - A crash during a round's sealed test leaves an open attempt; the next `campaign approve` or `round-open` settles
     it (not passed unless its scores were stored), so the next round does not wait for the crashed round's `report`.
   - The first granted round pins the sampler, the evaluation seeds and the samples per item for every later round;

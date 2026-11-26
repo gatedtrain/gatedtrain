@@ -1,5 +1,5 @@
 """The campaign feature is documented where a reader looks for it, honestly, and without host paths (design
-revision 29, 05 section 18 campaigns).
+revision 29, 05 section 18 campaigns; its text is prepared in the release notes).
 
 The documents are read as text: the README section lists the person's steps and the limits, the changelog has an
 0.8.0 entry for the behaviour changes, the guide quotes the keeper's current guarantee, and CI and the
@@ -44,7 +44,7 @@ class CampaignDocsTest(unittest.TestCase):
             self.assertIn(word, section, word)
 
     def test_the_campaign_docs_state_the_keeper_mode(self):
-        """Claims match the observed mode (D2-D4): the README's campaign section states the separate-user guarantee
+        """Claims match the observed mode: the README's campaign section states the separate-user guarantee
         only for a separate-user keeper and says what same-user mode gives and how each surface states it; the guide
         has the campaign keeper mode section; the changelog names the new fields and options."""
         from gatedtrain.ainative.keeper import texts
@@ -99,6 +99,73 @@ class CampaignDocsTest(unittest.TestCase):
         dev = _read("docs", "development.md")
         self.assertIn(f"design set at `rev-{branch.group(1)}`", dev)
         self.assertIn(f"implements revision {branch.group(1)} of", dev)
+
+
+INTERNAL_IDS = re.compile(r"\b(D[2-4]|G[1-4]|K-?[0-9]+[a-z]?|AG[0-9]+|V1b)\b")   # work ids of the private plan
+
+
+def _campaign_texts() -> dict[str, str]:
+    """The public campaign texts: the README section, the 0.8.0 changelog entry, the guide's Campaigns section and
+    the test reference's campaign section."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    guide = (ROOT / "docs" / "ai-native.md").read_text(encoding="utf-8")
+    tests = (ROOT / "tests" / "README.md").read_text(encoding="utf-8")
+    return {"README": _section(readme, "## Campaigns (preview)"), "CHANGELOG": _section(changelog, "## Changes in 0.8.0"),
+            "guide": _section(guide, "## Campaigns"), "tests/README": tests[tests.index("## 16. Campaigns"):]}
+
+
+class CampaignReleaseNotesTest(unittest.TestCase):
+    """What the 0.8.0 release says about itself: no private work ids, the design revision not claimed as published,
+    every known limit found in review, the rules the campaign uses, and the changes an ordinary user meets."""
+
+    def test_no_internal_work_ids(self):
+        for name, text in _campaign_texts().items():
+            self.assertEqual(INTERNAL_IDS.findall(text), [], name)
+
+    def test_the_design_revision_is_not_claimed_as_published(self):
+        for name, text in _campaign_texts().items():
+            flat = " ".join(text.split())
+            self.assertNotIn("published with this release", flat, name)
+        entry = " ".join(_campaign_texts()["CHANGELOG"].split())
+        self.assertIn("design revision 29 (text prepared in the release notes; the design set is updated by the owner "
+                      "when this is released)", entry)
+
+    def test_known_limits_found_in_review(self):
+        texts = {k: " ".join(v.split()) for k, v in _campaign_texts().items() if k != "tests/README"}
+        for name, flat in texts.items():
+            for word in ("1,200 s", "1,211 s", "1.4 to 1.8 times", "--gpu-wait-s", "second OS user",
+                         "per-round GPU budget", "driver-reported hours"):
+                self.assertIn(word, flat, (name, word))
+            self.assertNotIn("inferred", flat, name)
+            self.assertNotIn("several times too low", flat, name)
+        self.assertIn("about twice", texts["CHANGELOG"])
+
+    def test_the_rules_lines_name_the_mode_rules(self):
+        for name in ("CHANGELOG", "guide"):
+            rules = re.search(r"^Rules: (.*?)(?:\n\n|\Z)", _campaign_texts()[name], re.S | re.M).group(1)
+            for rule in ("AN-21", "AN-27", "AN-28", "AN-29", "AN-36"):
+                self.assertIn(rule, rules, (name, rule))
+
+    def test_changes_an_ordinary_user_meets(self):
+        entry = " ".join(_campaign_texts()["CHANGELOG"].split())
+        for word in ("15,600 s", "0.7.x", "does not know: its separate-user claim is not established",
+                     "non_inferiority"):
+            self.assertIn(word, entry, word)
+
+    def test_the_verify_exit_paragraph_names_the_mode_exits(self):
+        section = " ".join(_section((ROOT / "docs" / "ai-native.md").read_text(encoding="utf-8"),
+                                    "## Campaigns").split())
+        for word in ("same-user from any source", "unknown", "round_warnings"):
+            self.assertIn(word, section, word)
+
+    def test_new_lines_fit_120_columns(self):
+        for name, text in _campaign_texts().items():
+            if name == "tests/README":
+                continue                                          # one table row per area
+            long = [line for line in text.splitlines() if len(line) > 120 and "http" not in line
+                    and not line.startswith("|")]
+            self.assertEqual(long, [], name)
 
 
 if __name__ == "__main__":

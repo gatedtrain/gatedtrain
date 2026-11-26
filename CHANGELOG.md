@@ -6,10 +6,10 @@ each rule to its tests.
 
 ## Changes in 0.8.0
 
-Campaigns for the AI-native path (design revision 29, published with this release; see
-[Campaigns](docs/ai-native.md#campaigns)). The analysis code version stays `gatedtrain 0.3.0`: `gates.py` and the
-statistics did not change. Scenario packs and the agent that use campaigns pin `gatedtrain>=0.8,<0.9`; a keeper older
-than 0.8.0 does not serve the campaign ops.
+Campaigns for the AI-native path, design revision 29 (text prepared in the release notes; the design set is updated by
+the owner when this is released); see [Campaigns](docs/ai-native.md#campaigns). The analysis code version stays
+`gatedtrain 0.3.0`: `gates.py` and the statistics did not change. Scenario packs and the agent that use campaigns pin
+`gatedtrain>=0.8,<0.9`; a keeper older than 0.8.0 does not serve the campaign ops.
 
 New:
 
@@ -48,30 +48,30 @@ New:
   the design, never rounded to six digits); a temperature, top_p or max_new_tokens that is not finite (JSON `1e400`
   or `Infinity`) is refused (REG-FIELD, under the campaign rule id) by the CLI and by the keeper before anything is
   stored. A pack deployment record must be at `schema_version` 1; a file above 64 KiB is refused unread.
-- An enrolled round project's `report` stage sends the round's driver GPU seconds (the sum its backend recorded for
-  its jobs, `KeeperTrust.account_round_gpu`) to `campaign_account_gpu` as the round's running total before it asks
-  for the round result, so the keeper's GPU reserve sees them (the G3 dry run reported them by hand); a refusal is a
-  warning on stderr, never a blocked round result. `gatedtrain campaign account-gpu ROOT --round N --seconds S` is
-  the person's correction, labelled driver-reported. `campaign status` (text and a `gpu` block in `--json`) and the
-  report text show the driver-reported and the keeper's own hours, labelled, and their sum against the budget (the
-  report text used to show the keeper's hours alone against the whole budget). A round whose driver GPU hours never
-  reached the keeper (the report stage could not send them, or the round stopped before it) counts 0 and is listed:
-  `campaign_round_plan` `driver_gpu_not_reported` (round numbers), `campaign status` `gpu.driver_not_reported` and
-  the line "round N: driver GPU hours not reported" in `status` and `approve`, so an under-reported budget shows. A
+- An enrolled round project's `report` stage sends the round's driver GPU seconds (the sum its backend recorded for its
+  jobs, `KeeperTrust.account_round_gpu`) to `campaign_account_gpu` as the round's running total before it asks for the
+  round result, so the keeper's GPU reserve sees them (a greedy test campaign on a real GPU had to report them by hand);
+  a refusal is a warning on stderr, never a blocked round result. `gatedtrain campaign account-gpu ROOT --round N
+  --seconds S` is the person's correction, labelled driver-reported. `campaign status` (text and a `gpu` block in
+  `--json`) and the report text show the driver-reported and the keeper's own hours, labelled, and their sum against the
+  budget (the report text used to show the keeper's hours alone against the whole budget). A round whose driver GPU
+  hours never reached the keeper (the report stage could not send them, or the round stopped before it) counts 0 and is
+  listed: `campaign_round_plan` `driver_gpu_not_reported` (round numbers), `campaign status` `gpu.driver_not_reported`
+  and the line "round N: driver GPU hours not reported" in `status` and `approve`, so an under-reported budget shows. A
   first total of 0 seconds is recorded as reported.
 - Keeper op `campaign_round_sizes`, addressed by an enrolled round project, and `KeeperTrust.round_sizes()`: the
   campaign's set sizes (S, C, each R set, the released rows; counts only, as confirmed). An enrolled round project's
-  `intake_seal` plan shows them instead of the generic split of an ordinary project, which the G3 dry run showed
+  `intake_seal` plan shows them instead of the generic split of an ordinary project, which a greedy test campaign showed
   ("399 will be sealed") while the run used the campaign's sets. Only a project whose receipts hold its signed
   `round_open` asks the keeper; `campaign round-open --project` now syncs that record into the project's receipts.
 - `campaign approve` shows the sentence it records once: in the prompt, or printed with `--yes`; and the GPU hours
   used, driver-reported and the keeper's own.
 - `campaign create` prints the GPU estimates it used and whether they were given or are the keeper's default split
-  (`gpu_estimates` under `--json`: `given`, `default_split`, or `round_given` / `closing_given` when only one was
-  given and the other is the default split's). The default split (0.8 and 0.5 hours at the plan's anchors) knows no
-  scenario pack and was several times too low for the text pack in the G3 dry run: take `--gpu-hours`,
-  `--round-gpu-hours` and `--closing-gpu-hours` from the pack's README for the decoding you use. The keeper's formula is
-  unchanged.
+  (`gpu_estimates` under `--json`: `given`, `default_split`, or `round_given` / `closing_given` when only one was given
+  and the other is the default split's). The default split (0.8 and 0.5 hours at the plan's anchors) knows no scenario
+  pack: the text pack needed about twice as much per round in a greedy test campaign on a real GPU (1.77 GPU hours
+  against 0.8) and 1.6 times as much for the closing test (0.82 against 0.5); take `--gpu-hours`, `--round-gpu-hours`
+  and `--closing-gpu-hours` from the pack's README for the decoding you use. The keeper's formula is unchanged.
 - `preregister`'s refusal without `metric_confirmed` says what to do: show the plan sentence, then put
   `"metric_confirmed": true` in the decision; under a keeper `keeper confirm` is needed too, except in a campaign
   round, which registers under the campaign's confirmation. No behaviour change.
@@ -88,12 +88,12 @@ New:
   states another.
 - Every campaign test runs on the model records the keeper kept at `evaluate`; `--final` and `--baseline` of
   `campaign close` are optional and only checked against the chain head's and the start files.
-- `campaign close` checks and copies both models before the campaign turns `closing`, so a refused close leaves it
-  open; `--skip-closing-test` (the person's) closes without the closing test, with the headline `closing_test_not_run`,
-  never PASS. `--skip-closing-test` and `--abandon-pending` are the person's waivers: each asks for `yes` (or `--yes`)
-  as `confirm` and `approve` do, and `--json` without `--yes` refuses (AN-18) before the keeper is asked. When a close that stopped had already tested C, that close shows C's result (`closing.c`, checked by
-  `campaign verify`). The model copies the closing tests share are read-only while they are scored (files 0400,
-  directories 0500).
+- `campaign close` checks and copies both models before the campaign turns `closing`, so a refused close leaves it open;
+  `--skip-closing-test` (the person's) closes without the closing test, with the headline `closing_test_not_run`, never
+  PASS. `--skip-closing-test` and `--abandon-pending` are the person's waivers: each asks for `yes` (or `--yes`) as
+  `confirm` and `approve` do, and `--json` without `--yes` refuses (AN-18) before the keeper is asked. When a close that
+  stopped had already tested C, that close shows C's result (`closing.c`, checked by `campaign verify`). The model
+  copies the closing tests share are read-only while they are scored (files 0400, directories 0500).
 - A campaign whose signed confirmation cannot be adopted (signed twice, a signature that fails, or other values than
   the campaign document) no longer stops the keeper: the keeper starts, `campaign_status` shows the state `damaged`
   (the states are `awaiting_confirmation`, `open`, `closing`, `closed` and `damaged`). Until the state directory is
@@ -114,8 +114,8 @@ New:
   anything is stored: the keeper reads both from one namespace of `sha256:` ids.
 - `campaign_open` refuses (AN-36) a `gpu_hours`, `round_gpu_hours` or `closing_gpu_hours` above 100,000 hours, the
   GPU-hour ceiling of 0.7.1's host file (`gpu_cap_h`), before anything is stored: a budget above it bounds nothing.
-- `campaign_open`, `campaign_add_regression`, `campaign_check_regression` and `campaign_close` are in `LONG_OPS`; the ops
-  that may run several sealed tests (`SEQUENTIAL_TEST_OPS`: those two and `report`) wait one long deadline per test.
+- `campaign_open`, `campaign_add_regression`, `campaign_check_regression` and `campaign_close` are in `LONG_OPS`; the
+  ops that may run several sealed tests (`SEQUENTIAL_TEST_OPS`: those two and `report`) wait one long deadline per test.
 - Keeper mode for campaigns (AN-27, AN-28 as for projects): every campaign op takes the mode the keeper observes for
   its own connection, never the mode of the op before it. An op that signs, grants or changes the campaign records
   the observed mode on every set of the campaign (S, C and each R) and in the campaign's own
@@ -150,7 +150,7 @@ New:
   Each round project's own `verify` warnings are kept (`round_warnings`: `[{round, warnings}]`) and shown as one line
   per round ("round N project: ...") when the campaign's own lines do not already state them; such a round keeps the
   exit at 1.
-- Every `campaign` command that asks the keeper states the observed mode as the project commands do (D4): the mode
+- Every `campaign` command that asks the keeper states the observed mode as the project commands do: the mode
   line first in the text, `keeper_mode` in the `--json` data and, in same-user mode, the mode line among the JSON
   warnings. The mode is the weakest of the keeper's statement for the campaign (`hello` and `campaign_status` name the
   campaign) and this client's check of its listener (AN-29; `CampaignTrust.keeper_mode`). `campaign status` also shows
@@ -169,13 +169,16 @@ Changes for existing users:
 - `campaign_check_regression` is refused after the close, even where a stored result exists.
 - The enrolled project's `report` runs the regression check and returns the final round result. `report` is in
   `SEQUENTIAL_TEST_OPS`, so the client of every project's `report`, campaign or not, now waits up to four long
-  deadlines (`LONG_OP_TIMEOUT_S * (1 + MAX_REGRESSION_SETS)`) before it gives up.
+  deadlines (`LONG_OP_TIMEOUT_S * (1 + MAX_REGRESSION_SETS)`, 15,600 s with the defaults) before it gives up.
 - `gate` and `status` of an enrolled project no longer show FAIL against INCONCLUSIVE.
-- The keeper's guarantee text has a campaign clause. `verify` still accepts the previous text
-  (`KEEPER_GUARANTEE_V2`), so the reports of 0.5.0 to 0.7.x keepers verify as before, and reads the separate-user
-  mode from it: a version 3 report of a 0.7.x keeper keeps the check that its `keeper_mode` agrees with its text, a
-  version 2 report of a 0.5.0 or 0.6.0 keeper keeps its mode (it does not become `mode_unknown`), and `verify
-  --accept-mode same-user` accepts a project that holds such a report as it accepts one with the current text.
+- The keeper's guarantee text has a campaign clause. `verify` still accepts the previous text (`KEEPER_GUARANTEE_V2`),
+  so the reports of 0.5.0 to 0.7.x keepers verify as before, and reads the separate-user mode from it: a version 3
+  report of a 0.7.x keeper keeps the check that its `keeper_mode` agrees with its text, a version 2 report of a 0.5.0 or
+  0.6.0 keeper keeps its mode (it does not become `mode_unknown`), and `verify --accept-mode same-user` accepts a
+  project that holds such a report as it accepts one with the current text. The other way round, a 0.7.x `verify` does
+  not know the new text: for a separate-user report of a 0.8.0 keeper, an ordinary project's too, it warns "the report
+  states a guarantee this version of gatedtrain does not know: its separate-user claim is not established" and exits 1,
+  so upgrade the clients with the keeper.
 - Round projects must live under the campaign root.
 
 Known limits (read before running a campaign):
@@ -186,8 +189,8 @@ Known limits (read before running a campaign):
 - A candidate whose R answers equal the start model's exactly has a zero-width interval and gets INCONCLUSIVE; the set
   counts as not held and the test costs R's alpha wealth.
 - Confirmations and approvals are cooperative: they are only as strong as the user's account.
-- Offline `verify` cannot detect a deleted record that nothing else names and binds a round result to its round by number
-  and alpha numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both.
+- Offline `verify` cannot detect a deleted record that nothing else names and binds a round result to its round by
+  number and alpha numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both.
 - A crash in the middle of a round's sealed test leaves an open attempt. The next `campaign approve` or `round-open`
   settles it as the keeper's other ops do (gated when its per-item records were stored, else not passed), so the
   round shows `crashed` and the next round opens without the crashed project's `report`.
@@ -199,14 +202,26 @@ Known limits (read before running a campaign):
 - GPU hours are driver-reported, a cooperative number: the keeper does not check the seconds a round project's report
   sends, and when it refuses them (a larger total on record, a closed campaign) the report stage only warns on stderr
   and still returns the round result, so a driver that sends too little or nothing is not stopped (the round is then
-  listed as not reported). The per-round project GPU cap (1.5 times the estimate) and the backend budget setting are
-  the driver's job and not yet wired. The GPU budget is fixed at the confirmation.
+  listed as not reported). The per-round project GPU cap (1.5 times the estimate) and the backend budget setting are the
+  driver's job and not yet wired: the driver does not yet set a per-round GPU budget on the round project (the design's
+  hours left, capped at 1.5 times the round estimate); the keeper's reserve rule uses driver-reported hours. The GPU
+  budget is fixed at the confirmation.
+- **Generator time limit.** Every campaign test arm runs under the keeper's generator time limit, the one the scenario
+  pack's batch generator declares (1,200 s per arm when it declares none). In a greedy test campaign on a real GPU an
+  arm of a regression set's closing test was killed at 1,211 s: a trained model ran 1.4 to 1.8 times slower than its
+  base model, so plan the sets and the decoding for the trained model's speed. A pack may declare a longer limit only
+  when it fits the keeper's wait for an evaluation: at most (3,300 s - GPU wait) / 2 per arm, which is 1,200 s with the
+  default 900 s GPU wait and grows when the owner lowers `--gpu-wait-s` (0.7.1).
+- **Separate-user campaigns were not tested with a real second OS user.** Their guarantees were tested only in process
+  (an owner uid other than the test user's) or with injected kernel answers, never with a real second OS user and
+  keeper (as for the separate-user path of 0.7.0); check it by hand on a host with a real keeper user before relying
+  on it.
 - The confirmation names the decoding mode only for a campaign created with `--deployment`; otherwise it says that
   the mode is not pinned until round 1, and only the report states it. Ordinary projects' reports and confirmations
   do not state the decoding mode (the 0.6.0 known limit stays).
 
-Rules: AN-6, AN-7, AN-8, AN-12, AN-14, AN-15, AN-16, AN-18, AN-36 (the campaign rules; AN-26 stays the
-greedy-decoding rule of 0.6.0).
+Rules: AN-6, AN-7, AN-8, AN-12, AN-14, AN-15, AN-16, AN-18, AN-21, AN-27, AN-28, AN-29, AN-36 (the campaign rules;
+AN-26 stays the greedy-decoding rule of 0.6.0).
 
 ## Changes in 0.7.1
 
