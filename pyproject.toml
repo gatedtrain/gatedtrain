@@ -61,6 +61,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "gatedtrain.testing" = ["*.yaml"]
+"gatedtrain.data" = ["image-lock.json"]
 
 # uv.lock covers macOS only; a Linux host installs requirements-tierb-host.txt instead.
 [tool.uv]

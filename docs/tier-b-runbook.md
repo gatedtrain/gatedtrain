@@ -180,7 +180,7 @@ docker buildx build --target release --build-context nemo-rl=. -f docker/Dockerf
 docker image inspect nemo-rl:4f39fd8 --format '{{.Id}}'
 ```
 
-Record the image ID. It is the `--image-id` of step 11.
+Record the image ID. It is the `--image-id` of step 11. The image IDs gatedtrain accepts are data, not code: `gatedtrain image list` shows them. A source build gets an ID of its own, which is accepted only after `gatedtrain image check nemo-rl/tierb --ref nemo-rl:4f39fd8` and `gatedtrain image add` (see `containers/nemo-rl-tierb/README.md`); reports then flag it as user-added.
 
 ```sh
 docker run --rm nemo-rl:4f39fd8 git -C /opt/nemo-rl rev-parse HEAD
@@ -371,7 +371,7 @@ Log the GPU time.
 Print the exact command (H-5), on the host:
 
 ```sh
-PYTHONPATH=<repo>/src <HOST_VENV>/bin/python -c "import shlex; from gatedtrain.backends.nemo_rl import launch_spec; s = launch_spec({'id': 'rl'}, nemo_rl_dir='/opt/nemo-rl', launcher='docker', out_dir='/work/out/smoke/rl', export_dir='/work/tierb/export', profile='smoke', image='nemo-rl:4f39fd8', work_dir='<HOST_WORK>', hf_cache='<HF_CACHE>', base_model='/work/tierb/base-model'); print(shlex.join(s['argv'])); print('samples_per_position', s['samples_per_position'])"
+PYTHONPATH=<repo>/src <HOST_VENV>/bin/python -c "import shlex; from gatedtrain.backends.nemo_rl import launch_spec; s = launch_spec({'id': 'rl'}, nemo_rl_dir='/opt/nemo-rl', launcher='docker', out_dir='/work/out/smoke/rl', export_dir='/work/tierb/export', profile='smoke', image='nemo-rl:4f39fd8', work_dir='<HOST_WORK>', hf_cache='<HF_CACHE>', cuda_arch='8.9', base_model='/work/tierb/base-model'); print(shlex.join(s['argv'])); print('samples_per_position', s['samples_per_position'])"
 ```
 
 It prints this command and `samples_per_position 4`.

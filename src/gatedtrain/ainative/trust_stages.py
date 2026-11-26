@@ -54,21 +54,23 @@ from .. import ANALYSIS_CODE_VERSION, gates
 from ..canonical import sha256_bytes
 from ..errors import Problem, Refused
 from ..registration import check_contents, resolved_evaluator_hash
-from . import alpha_investing, scorers, sealed_eval, signing
+from . import alpha_investing, image_provenance, scorers, sealed_eval, signing
 from .batch import BatchGenerator
-from .keeper import texts as keeper_texts
+from .keeper import modes, texts as keeper_texts
 from .project import ArtifactRef, Project, _refuse_links, _utc_now, _write_atomic
 from .stage import Proposal, StageContext
 from .trust import NEW_TEST_FIX, SealedRef
 # The split, scoring, gate statistics and report pieces are shared with the keeper (`sealed_eval`); the step 1
 # names stay importable from here.
+from .limits import MAX_DATA_BYTES, MAX_DATA_TEXT
 from .sealed_eval import (DEFAULT_ALPHA, DEFAULT_MDE, DEFAULT_POWER, LIMIT_ALPHA_PER_PROJECT,  # noqa: F401
                           LIMIT_METRIC_CONFIRMATION, LIMIT_MODEL_REFERENCE, MAX_SEALED_FRACTION, PILOT_SIGMA,
                           PILOT_SOURCE, _num, display_block, known_limits)
 from .sealed_eval import effective_status as _effective_status, eval_seeds as _eval_seeds, headline as _headline
 
 SCHEMA_VERSION = 1
-KEEPER_SCHEMA_VERSION = 2          # the keeper-mode records of the same schema ids
+KEEPER_REPORT_VERSIONS = sealed_eval.REPORT_SCHEMA_VERSIONS   # a version 2 report still checks (see `sealed_eval`)
+KEEPER_SCHEMA_VERSION = sealed_eval.KEEPER_SCHEMA_VERSION
 # The registration field that names the alpha rule in keeper mode: `signed_by` names the signer,
 # which under the keeper is the keeper, and the rule it sets each attempt's test level by.
 KEEPER_SIGNED_BY = f"gatedtrain-keeper (alpha rule: {alpha_investing.RULE})"
@@ -88,7 +90,6 @@ ROUND_RESULT_KEYS = frozenset({"round", "accepted", "alpha_spent", "alpha_earned
 ROUND_GATE_KEYS = frozenset({"schema", "schema_version", "attempt_id", "round", "registration_hash", "post_hoc",
                              "envelope_sha256"})
 
-MAX_DATA_BYTES = 64 * 1024 * 1024
 SEALED_TEST_USED = "this project's sealed test is used; testing another candidate needs new sealed data"
 
 
@@ -116,14 +117,14 @@ def _read_data(project: Project) -> tuple[bytes, str]:
     try:
         size = path.stat().st_size
         if size > MAX_DATA_BYTES:
-            raise _refuse("AN-6", "data", f"the data file is {size} bytes; the limit is 64 MiB ({MAX_DATA_BYTES} bytes)",
+            raise _refuse("AN-6", "data", f"the data file is {size} bytes; the limit is {MAX_DATA_TEXT} ({MAX_DATA_BYTES} bytes)",
                           "split the data or use a smaller sample")
         raw = path.read_bytes()
     except OSError as exc:
         raise _refuse("AN-6", "data", f"cannot read the data file ({type(exc).__name__})",
                       "check the file permissions") from None
     if len(raw) > MAX_DATA_BYTES:
-        raise _refuse("AN-6", "data", "the data file is larger than 64 MiB", "split the data or use a smaller sample")
+        raise _refuse("AN-6", "data", f"the data file is larger than {MAX_DATA_TEXT}", "split the data or use a smaller sample")
     digest = sha256_bytes(raw)
     if digest != project.data.get("sha256"):
         raise _refuse("AN-6", "data", "the data file changed after the project was created",
@@ -156,6 +157,8 @@ class IntakeSeal:
             summary = (f"{s['n_unique']} distinct labelled examples: {s['n_sealed']} will be sealed for the final "
                        f"test and {len(s['train'])} are for training; the test can detect a gain of "
                        f"{s['mde']:.2g} or more.")
+            if _keeper(ctx) and getattr(ctx.trust, "keeper_mode", None) == modes.SAME_USER:
+                summary += " " + keeper_texts.PLAN_SEALED_SAME_USER       # AN-27: never "sealed" without the qualifier
         else:
             summary = (f"{s['n_unique']} distinct labelled examples are too few: the final test will most likely be "
                        f"INCONCLUSIVE (it needs {s['n_needed']} sealed examples to detect a gain of "
@@ -1160,11 +1163,12 @@ def _render_keeper(report: dict) -> list[str]:
     rule = report["alpha_rule"]
     ledger = {row["attempt_id"]: row for row in report["ledger"]}
     lines = ["", "## Sealed attempts of this project"]
+    v3 = report.get("schema_version") == sealed_eval.REPORT_SCHEMA_VERSION              # AN-27: the attempt's keeper mode
     for a in report["attempts"]:
         row = ledger.get(a["attempt_id"], {})
         lines.append(f"- attempt {a['attempt_id']} (j = {a['j']}) at {a['utc']}: status {a['status']}, alpha "
                      f"{a['alpha']}, alpha spent {row.get('cost')}, alpha earned {row.get('earned')}, candidate "
-                     f"{a['candidate_model_sha256']}")
+                     f"{a['candidate_model_sha256']}" + (f", keeper mode {a['keeper_mode']}" if v3 else ""))
     lines += ["", "## Alpha-investing ledger of the sealed set"]
     for row in report["ledger"]:
         lines.append(f"- attempt {row['attempt_id']} of project {row['project_id']}: alpha {row['alpha']}, "
@@ -1187,7 +1191,24 @@ def _render_keeper(report: dict) -> list[str]:
         b = compute.get("backend")
         if b is not None:
             lines.append(f"- backend: {b['jobs']} jobs, {b['seconds']} s, {b['gpu_seconds']} GPU s ({b['source']})")
+            lines += image_provenance.render_lines(b.get("images") or [])         # IMG-7
+            if b.get("images"):
+                lines.append(f"- {keeper_texts.LIMIT_IMAGES_NOT_OBSERVED}")
     return lines
+
+
+def _mode_head(report: dict, lines: list[str]) -> list[str]:
+    """AN-27: a keeper report (version 3) opens with the observed keeper mode, and in same-user mode its headline
+    carries the qualifier, so no surface reads "PASS" next to "sealed" without it. A set served in more than one
+    mode says so."""
+    mode = report["keeper_mode"]
+    out = [keeper_texts.MODE_LINE[mode], "", lines[0] + (keeper_texts.HEADLINE_SUFFIX_SAME_USER
+                                                         if mode == modes.SAME_USER else ""), *lines[1:]]
+    seen = [m["mode"] for m in report.get("modes_seen") or []]
+    if len(set(seen)) > 1:
+        out[2:2] = [f"This sealed set was served in more than one keeper mode ({', '.join(seen)}); the report states "
+                    f"the weakest, {mode}.", ""]
+    return out
 
 
 def render_markdown(report: dict) -> str:
@@ -1195,7 +1216,9 @@ def render_markdown(report: dict) -> str:
     `schema_version` 2 (the keeper's) lists every attempt with alpha spent and earned, the alpha rule and the key
     fingerprint; version 1 renders as in step 1."""
     lines = _render_head(report)
-    if report.get("schema_version") == 2:
+    if report.get("schema_version") == sealed_eval.REPORT_SCHEMA_VERSION:
+        lines = _mode_head(report, lines)
+    if report.get("schema_version") in KEEPER_REPORT_VERSIONS:
         lines += _render_keeper(report)
     else:
         lines += ["", "## Gate attempts"]
@@ -1289,7 +1312,7 @@ class Report:
                               "check the keeper")
             return {**_meta(SCHEMA_ROUND_RESULT, KEEPER_SCHEMA_VERSION), **report,
                     "envelope_sha256": signing.envelope_sha256(env)}
-        if report.get("schema") != SCHEMA_REPORT or report.get("schema_version") != KEEPER_SCHEMA_VERSION or \
+        if report.get("schema") != SCHEMA_REPORT or report.get("schema_version") not in KEEPER_REPORT_VERSIONS or \
                 gate.get("attempt_id") not in [a.get("attempt_id") for a in report.get("attempts") or []]:
             raise _refuse("AN-10", "report", "the keeper's report does not cover this project's gate result",
                           "check the keeper")

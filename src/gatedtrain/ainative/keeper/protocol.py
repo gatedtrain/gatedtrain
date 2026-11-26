@@ -9,14 +9,13 @@ and ledger envelopes in `result` alongside `ok: false`; the client raises `Refus
 holding them, so the driver logs the spend.
 
 Client deadlines: the keeper serves one connection at a time, and a client's deadline starts before it connects. The
-ops that split, score or gate (`LONG_OPS`: intake of up to 64 MiB, evaluate, gate, report, and the campaign ops that
-split or score: campaign_open, campaign_add_regression, campaign_check_regression, campaign_close) get
-`LONG_OP_TIMEOUT_S`,
-3900 s: a sealed evaluation of a batch generator waits for the GPU (at most 900 s) and runs one container per arm (at
-most the generator's time limit each), and the keeper refuses before the grant a generator whose time limit would not
-fit (900 s + 2 time limits + 600 s); the ops that may run several sealed tests in sequence
-(`SEQUENTIAL_TEST_OPS`: campaign_check_regression, campaign_close, and report, which runs an enrolled round's
-regression check) get one such deadline per test they may run,
+ops that split, score or gate (`LONG_OPS`: intake of a data file of up to `limits.MAX_DATA_BYTES`, evaluate, gate,
+report, and the campaign ops that split or score: campaign_open, campaign_add_regression, campaign_check_regression,
+campaign_close) get `LONG_OP_TIMEOUT_S`: a sealed evaluation of a batch generator waits for the GPU (at most
+`GPU_WAIT_S`) and runs one container per arm (at most the generator's time limit each), and the keeper refuses before
+the grant a generator whose time limit would not fit (`GPU_WAIT_S` + 2 time limits + `EVAL_SLACK_S`); the ops that may
+run several sealed tests in sequence (`SEQUENTIAL_TEST_OPS`: campaign_check_regression, campaign_close, and report,
+which runs an enrolled round's regression check) get one such deadline per test they may run,
 `LONG_OP_TIMEOUT_S * (1 + MAX_REGRESSION_SETS)` (`sequential_op_timeout_s`); all are idempotent, so a client that
 gives up can send the same request again; every other op (the reads, such as campaign_status and the round project's
 campaign_round_base) keeps `SOCKET_TIMEOUT_S`. A client that
@@ -39,13 +38,20 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ...errors import Problem, Refused
+from ..batch import ARMS_PER_EVALUATION, EVAL_SLACK_S, MAX_GENERATOR_TIME_LIMIT_S, MIN_GENERATOR_TIME_LIMIT_S, evaluation_wait_bound
+from ..limits import MAX_DATA_TEXT, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES
+from ..runtime import GPU_WAIT_S
 
-MAX_REQUEST_BYTES = 96 * 1024 * 1024          # a 64 MiB data file in base64 plus the envelope
-MAX_RESPONSE_BYTES = 96 * 1024 * 1024
 SOCKET_TIMEOUT_S = 60.0
 LONG_OPS = frozenset({"intake", "evaluate", "gate", "report", "campaign_open", "campaign_add_regression",
                       "campaign_check_regression", "campaign_close"})
-LONG_OP_TIMEOUT_S = 3900.0      # >= a batch evaluation: GPU wait 900 s + 2 x 1200 s time limits + 600 s (AN-25)
+# A batch evaluation (AN-25): the wait for the GPU, one container per arm for at most the generator's time limit each, and
+# the slack the keeper adds; 3900 s with the current limits (pinned by tests/test_single_source.py).
+LONG_OP_TIMEOUT_S = float(evaluation_wait_bound(GPU_WAIT_S, MAX_GENERATOR_TIME_LIMIT_S))
+# The longest GPU wait the owner may set (`--gpu-wait-s`): the client's deadline minus the slack and one smallest time
+# limit (`MIN_GENERATOR_TIME_LIMIT_S`) per arm. A larger wait could never fit any generator, so it is refused when it is set, not at the first evaluation. A
+# wait above the default also shortens the time limit a generator may declare: the fit check keeps its sum under the deadline.
+MAX_GPU_WAIT_S = LONG_OP_TIMEOUT_S - EVAL_SLACK_S - ARMS_PER_EVALUATION * MIN_GENERATOR_TIME_LIMIT_S
 # Trust constant (not configurable): regression sets per campaign (design section 5.6; the keeper state uses this cap).
 # Each set takes up to max_rounds + 1 tests and the close runs them in sequence, so it also bounds a client's wait.
 MAX_REGRESSION_SETS = 3
@@ -99,16 +105,37 @@ def read_line(sock: socket.socket, cap: int, *, deadline: float | None = None) -
         buf += chunk if nl < 0 else chunk[:nl]
         if len(buf) > cap:
             raise refused("request", f"the line is longer than the cap of {cap} bytes",
-                          "send a smaller request (a data file of at most 64 MiB)")
+                          f"send a smaller request (a data file of at most {MAX_DATA_TEXT})")
         if nl >= 0:
             return bytes(buf)
 
 
+# `struct ucred` as `SO_PEERCRED` returns it on Linux: pid, uid, gid (three C ints). The kernel reports "no uid" as -1.
+PEERCRED_FORMAT = "3i"
+NO_UID = -1
+
+
 def peer_uid(conn: socket.socket) -> int:
     """The uid of the process at the other end of a connected Unix socket (Linux `SO_PEERCRED`: pid, uid, gid)."""
-    size = struct.calcsize("3i")
-    _pid, uid, _gid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, size))
+    size = struct.calcsize(PEERCRED_FORMAT)
+    _pid, uid, _gid = struct.unpack(PEERCRED_FORMAT, conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, size))
     return uid
+
+
+def attested_listener_uid(sock: socket.socket) -> int | None:
+    """AN-29: the uid of the process that LISTENS at the other end of the client's connected Unix socket. On Linux
+    `SO_PEERCRED` of a connected socket holds the credentials of the peer, and for a client the peer is the listener
+    (the credentials the kernel took when it called `listen`), which the listener cannot choose. None when the kernel
+    gives none: no `SO_PEERCRED` (not Linux), an error, or uid -1."""
+    option = getattr(socket, "SO_PEERCRED", None)
+    if option is None:
+        return None
+    try:
+        _pid, uid, _gid = struct.unpack(PEERCRED_FORMAT, sock.getsockopt(socket.SOL_SOCKET, option,
+                                                                          struct.calcsize(PEERCRED_FORMAT)))
+    except (OSError, struct.error):
+        return None
+    return None if uid == NO_UID else uid
 
 
 def peer_allowed(uid: int, *, owner_uid: int, keeper_uid: int) -> bool:
@@ -202,6 +229,7 @@ class KeeperClient:
     def __init__(self, socket_path: Path, *, timeout: float | None = None) -> None:
         self.socket_path = Path(socket_path)
         self.timeout = timeout
+        self.last_attested_uid: int | None = None      # AN-29: the listener's uid at the last call's connect
 
     def timeout_for(self, op: str) -> float:
         if self.timeout is not None:
@@ -214,7 +242,7 @@ class KeeperClient:
         line = encode_request(op, project, args)
         if len(line) - 1 > MAX_REQUEST_BYTES:
             raise refused("request", f"the request is longer than the cap of {MAX_REQUEST_BYTES} bytes",
-                          "send a smaller request (a data file of at most 64 MiB)")
+                          f"send a smaller request (a data file of at most {MAX_DATA_TEXT})")
         timeout = self.timeout_for(op)
         deadline = time.monotonic() + timeout
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
@@ -225,6 +253,7 @@ class KeeperClient:
                 raise refused("socket", "the keeper is not reachable at the socket",
                               "start it (`gatedtrain keeper serve`, see `gatedtrain setup keeper`) or pass its "
                               "socket path") from None
+            self.last_attested_uid = attested_listener_uid(sock)
             try:
                 try:
                     sock.sendall(line)
