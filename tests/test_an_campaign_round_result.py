@@ -35,7 +35,7 @@ from gatedtrain.ainative import signing, stage as stage_mod, trust_stages
 from gatedtrain.ainative.keeper import texts
 from gatedtrain.ainative.keeper.protocol import RefusedAfterSpend
 from gatedtrain.ainative.keeper_trust import RECEIPTS, project_id as driver_project_id
-from gatedtrain.ainative.verify import OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, verify_project
+from gatedtrain.ainative.verify import OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, SAME_USER_RECORDS, verify_project
 from gatedtrain.cli import main as cli_main
 from gatedtrain.canonical import canonical_json, sha256_bytes
 from gatedtrain.errors import Refused
@@ -379,8 +379,17 @@ class RoundProjectTest(KeeperProject, unittest.TestCase):
         self.assertEqual((code, doc["data"]["report"]["accepted"]), (0, True))
         code, doc = cli_json("project", "status", str(proj.root))
         self.assertEqual((doc["data"]["gate"], doc["data"]["round_accepted"]), (None, True))
+        # the test keeper runs as the test user: the project's signed records state same-user mode, so `verify` exits
+        # 1 and says so (0.7's rule for any project), with the offline limits of an enrolled project; the reader's
+        # own `--accept-mode same-user` turns exactly that into exit 0
         code, doc = cli_json("verify", str(proj.root), "--fingerprint", fp)
-        self.assertEqual((code, doc["warnings"]), (0, [OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT]))
+        self.assertEqual((code, doc["warnings"]), (1, [OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, SAME_USER_RECORDS,
+                                                       texts.MODE_STATED_NOTE]), doc)
+        self.assertEqual((doc["data"]["effective_mode"], doc["data"]["round_results"]), ("same_user", 1))
+        code, doc = cli_json("verify", str(proj.root), "--fingerprint", fp, "--accept-mode", "same-user")
+        self.assertEqual((code, doc["data"]["accepted_weaker_mode"]), (0, True), doc)
+        self.assertEqual(doc["warnings"], [OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, SAME_USER_RECORDS,
+                                           texts.MODE_STATED_NOTE])      # the round's offline limits stay stated
         # an edited round result, and a report.json where a round result belongs, are refused
         path = proj.root / "stages/report/report.json"
         original = path.read_bytes()

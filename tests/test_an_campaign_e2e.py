@@ -50,8 +50,10 @@ from gatedtrain.ainative.campaign_client import CampaignTrust
 from gatedtrain.ainative.keeper import texts
 from gatedtrain.ainative.keeper_trust import RECEIPTS, bind_project, project_id as driver_project_id
 from gatedtrain.ainative.project import create_project
-from gatedtrain.ainative.verify import OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, SAME_USER_KEEPER, SAME_USER_REPORT
-from gatedtrain.ainative.verify_campaign import CAMPAIGN_OFFLINE_LIMIT, campaign_exit_ok, verify_campaign
+from gatedtrain.ainative.verify import (OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, OWNER_RUN_REPORT, SAME_USER_KEEPER,
+                                       SAME_USER_RECORDS)
+from gatedtrain.ainative.verify_campaign import (CAMPAIGN_OFFLINE_LIMIT, campaign_exit_ok, campaign_warnings,
+                                                 verify_campaign)
 from gatedtrain.canonical import canonical_json, sha256_bytes
 from gatedtrain.errors import Refused
 from gatedtrain.testing import synthetic_pack as pack
@@ -348,23 +350,29 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
         self.cli_text("campaign", "report", str(root))
         self.cli_text("campaign", "status", str(root))
 
-        # verify: every round project is found and verified; the test keeper runs as the test user, so the report
-        # states the same-user guarantee and the exit is 1 for that reason alone (as `gatedtrain verify` gives)
+        # verify: every round project is found and verified; the test keeper runs as the test user, so the report and
+        # every signed claim state the same-user mode and the exit is 1 for that reason (as `gatedtrain verify` gives),
+        # unless the reader accepts that mode (`--accept-mode same-user`, D3)
         fp = signing.fingerprint(self.public())
         out = verify_campaign(root, keeper=None, fingerprint=fp)
         self.assertEqual((out["anchor"], out["campaign_id"], out["headline"], out["rounds"]),
                          ("fingerprint", cid, "PASS", 4))
         self.assertEqual((out["projects_verified"], out["projects_not_found"]), ([1, 2, 3, 4], []))
-        self.assertEqual(out["report_guarantees"], [texts.KEEPER_SAME_USER_GUARANTEE])
+        self.assertEqual(out["report_guarantees"], [texts.KEEPER_OWNER_RUN_GUARANTEE])
+        self.assertEqual((rep["keeper_mode"], out["effective_mode"]), ("same_user", "same_user"))
         self.assertFalse(campaign_exit_ok(out))
-        self.assertTrue(campaign_exit_ok({**out, "report_guarantees": [texts.KEEPER_GUARANTEE]}))
+        # the separate-user text alone would not do: the signed claims state same-user too (SAME_USER_RECORDS)
+        self.assertFalse(campaign_exit_ok({**out, "report_guarantees": [texts.KEEPER_GUARANTEE]}))
+        self.assertIn(SAME_USER_RECORDS, campaign_warnings({**out, "report_guarantees": [texts.KEEPER_GUARANTEE]}))
         doc = self.cli("campaign", "verify", str(root), "--fingerprint", fp, want=1)
         self.assertEqual(doc["problems"], [])
         self.assertEqual(doc["warnings"], [CAMPAIGN_OFFLINE_LIMIT, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT,
-                                           SAME_USER_REPORT])
+                                           OWNER_RUN_REPORT, texts.MODE_STATED_NOTE])
         doc = self.cli("campaign", "verify", str(root), "--keeper", str(self.kp.socket), want=1)
         self.assertEqual(doc["problems"], [])
         self.assertIn(SAME_USER_KEEPER, doc["warnings"])
+        doc = self.cli("campaign", "verify", str(root), "--keeper", str(self.kp.socket), "--accept-mode", "same-user")
+        self.assertIs(doc["data"]["accepted_weaker_mode"], True)
         self.cli_text("campaign", "verify", str(root), "--fingerprint", fp)
 
         # Review Focus 5 on the saved outputs: every signed round record holds exactly the allowlisted keys and no

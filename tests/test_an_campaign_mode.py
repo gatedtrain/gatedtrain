@@ -10,14 +10,12 @@ server sees an agent that runs as the keeper's user. Uids are derived from the r
 from __future__ import annotations
 
 import base64
-import contextlib
 import json
 import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from _keeper import skip_unless_linux, write_host_tree
 
@@ -28,8 +26,7 @@ from test_an_campaign_ops import CID
 from test_an_campaign_regression import HOLD
 from test_an_keeper_attempts import arm
 from test_an_keeper_intake import intake_args, project_id
-from gatedtrain.ainative.keeper import modes, protocol, rootful, server, texts
-from gatedtrain.ainative.keeper.protocol import KeeperClient
+from gatedtrain.ainative.keeper import modes, rootful, server, texts
 from gatedtrain.canonical import canonical_json
 from gatedtrain.ainative.verify_campaign import (campaign_accepted_weaker, campaign_exit_ok, campaign_warnings,
                                                  verify_campaign)
@@ -221,23 +218,7 @@ class SameUserCampaignReportTest(Close, unittest.TestCase):
         self.assertTrue(rep["summary"][-1].endswith(texts.HEADLINE_SUFFIX_SAME_USER))
 
 
-OTHER_UID = os.geteuid() + 1
-STRONG_HELLO = {"same_user": False, "keeper_mode": "separate_user", "owner_has_root_docker": False}
-
-
-@contextlib.contextmanager
-def keeper_claims(attested: int | None, **hello):
-    """The keeper's `hello` says `hello` (a claim), and the kernel's answer about its listener is `attested`: a test
-    keeper runs as the test user, so a separate-user listener is injected, as `test_an_mode_verify.strong_keeper`
-    does for a project."""
-    real = KeeperClient.call
-
-    def call(client, op, project, args):
-        out = real(client, op, project, args)
-        return {**out, **hello} if op == "hello" else out
-    with mock.patch.object(KeeperClient, "call", call), \
-            mock.patch.object(protocol, "attested_listener_uid", lambda sock: attested):
-        yield
+OTHER_UID, STRONG_HELLO, keeper_claims = tv.OTHER_UID, tv.STRONG_HELLO, tv.keeper_claims
 
 
 @skip_unless_linux

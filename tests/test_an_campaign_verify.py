@@ -29,6 +29,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -45,12 +46,12 @@ from gatedtrain.ainative import alpha_investing as ai
 from gatedtrain.ainative import signing
 from gatedtrain.ainative.campaign_client import (BINDING_SCHEMA, PROJECTS_SCHEMA, CampaignTrust, approval_sentence,
                                                  confirmation_sentence)
-from gatedtrain.ainative.keeper import rootful, server, texts
+from gatedtrain.ainative.keeper import protocol, rootful, server, texts
 from gatedtrain.ainative.keeper.protocol import KeeperClient
 from gatedtrain.ainative.keeper.state import KEY_FILE, KeeperState
 from gatedtrain.ainative.keeper_trust import project_id as driver_project_id
-from gatedtrain.ainative.verify import (CONSISTENCY_ONLY, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, SAME_USER_KEEPER,
-                                       SAME_USER_REPORT, verify_project)
+from gatedtrain.ainative.verify import (CONSISTENCY_ONLY, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, OWNER_RUN_REPORT,
+                                       SAME_USER_KEEPER, verify_project)
 from gatedtrain.ainative.verify_campaign import (CAMPAIGN_OFFLINE_LIMIT, ROUND_PROJECT_NOT_FOUND, campaign_exit_ok,
                                                  campaign_warnings, verify_campaign)
 from gatedtrain.canonical import canonical_json, sha256_bytes
@@ -74,6 +75,25 @@ def lines_of(path: Path) -> list[dict]:
 
 def write_lines(path: Path, envs: list[dict]) -> None:
     path.write_bytes(b"".join(canonical_json(e) + b"\n" for e in envs))
+
+
+OTHER_UID = os.geteuid() + 1
+STRONG_HELLO = {"same_user": False, "keeper_mode": "separate_user", "owner_has_root_docker": False}
+
+
+@contextlib.contextmanager
+def keeper_claims(attested: int | None, **hello):
+    """The keeper's `hello` says `hello` (a claim), and the kernel's answer about its listener is `attested`: a test
+    keeper runs as the test user, so its peer has the keeper's uid and it is same-user; a separate-user listener is
+    injected, as `test_an_mode_verify.strong_keeper` does for a project (AN-29)."""
+    real = KeeperClient.call
+
+    def call(client, op, project, args):
+        out = real(client, op, project, args)
+        return {**out, **hello} if op == "hello" else out
+    with mock.patch.object(KeeperClient, "call", call), \
+            mock.patch.object(protocol, "attested_listener_uid", lambda sock: attested):
+        yield
 
 
 @contextlib.contextmanager
@@ -235,17 +255,26 @@ class InProcessVerifyTest(Close, unittest.TestCase):
         self.assertEqual(gpu["keeper"]["label"], "keeper")
         self.assertEqual(gpu["driver_reported"]["label"], "driver-reported")
         self.assertEqual(out["report_guarantees"], [texts.KEEPER_GUARANTEE])
+        self.assertEqual((out["effective_mode"], out["mode_basis"]), ("separate_user", "signed_records"))
         warnings = campaign_warnings(out)
         self.assertEqual(warnings[0], CAMPAIGN_OFFLINE_LIMIT)
-        self.assertEqual(warnings[1:], [f"{ROUND_PROJECT_NOT_FOUND}: round(s) 1, 2"])
+        self.assertEqual(warnings[1:], [f"{ROUND_PROJECT_NOT_FOUND}: round(s) 1, 2",       # offline, the mode is the
+                                        texts.MODE_STATED_NOTE])                            # key holder's statement
         self.assertFalse(campaign_exit_ok(out))                      # a round project not found: exit 1
         self.assertTrue(campaign_exit_ok({**out, "projects_not_found": []}))
-        with serving(self.st, same_user=False) as sock:
+        # the keeper as the anchor: the test keeper's peer has the keeper's uid, so a separate-user listener is
+        # injected (its claim and the kernel's answer, AN-29), as for a project's `verify`
+        with serving(self.st, same_user=False) as sock, keeper_claims(OTHER_UID, **STRONG_HELLO):
             out = verify_campaign(self.root, keeper=sock, fingerprint=None)
-            self.assertEqual((out["anchor"], out["same_user"], out["root_docker"]), ("keeper", False, False))
+            self.assertEqual((out["anchor"], out["same_user"], out["root_docker"], out["mode_basis"]),
+                             ("keeper", False, False, "kernel_attestation"))
             self.assertNotIn(CAMPAIGN_OFFLINE_LIMIT, campaign_warnings(out))
             self.assertTrue(campaign_exit_ok({**out, "projects_not_found": []}))
             self.assertEqual(verify_campaign(self.root, keeper=sock, fingerprint=self.fp())["anchor"], "keeper")
+        with serving(self.st, same_user=False) as sock:              # without the injection: same-user, no anchor
+            out = verify_campaign(self.root, keeper=sock, fingerprint=None)
+            self.assertEqual((out["same_user"], out["effective_mode"]), (True, "same_user"))
+            self.assertFalse(campaign_exit_ok({**out, "projects_not_found": []}))
         out = verify_campaign(self.root, keeper=None, fingerprint=None)
         self.assertEqual(out["anchor"], "none")
         self.assertIn(CONSISTENCY_ONLY, campaign_warnings(out))
@@ -734,7 +763,19 @@ class RoundProjectsVerifyTest(KeeperProject, unittest.TestCase):
         code, doc = cli_json("campaign", "verify", str(root), "--fingerprint", self.fp())
         self.assertEqual((code, doc["problems"]), (1, []), doc)          # the same-user test keeper's report
         self.assertEqual(doc["warnings"], [CAMPAIGN_OFFLINE_LIMIT, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT,
-                                           SAME_USER_REPORT, texts.REGRESSION_WAIVED])
+                                           OWNER_RUN_REPORT, texts.REGRESSION_WAIVED, texts.MODE_STATED_NOTE])
+        self.assertEqual((doc["data"]["keeper_mode"], doc["data"]["mode_sources"]["round_projects"]),
+                         ("same_user", ["same_user"]))
+        self.assertNotIn("accepted_weaker_mode", doc["data"])
+        # D3: the reader's own decision accepts exactly this same-user result, every round project verified
+        code, doc = cli_json("campaign", "verify", str(root), "--fingerprint", self.fp(), "--accept-mode", "same-user")
+        self.assertEqual((code, doc["ok"], doc["data"]["accepted_weaker_mode"]), (0, True, True), doc)
+        self.assertIn(OWNER_RUN_REPORT, doc["warnings"])                 # the mode warning stays
+        code, doc = cli_json("campaign", "verify", str(root), "--keeper", str(self.kp.socket),
+                             "--accept-mode", "same-user")
+        self.assertEqual((code, doc["data"]["accepted_weaker_mode"], doc["data"]["mode_basis"]),
+                         (0, True, "kernel_attestation"), doc)
+        self.assertIn(SAME_USER_KEEPER, doc["warnings"])
         # the round project's round result must be the campaign's: an edited one is refused
         path = self.proj.root / "stages/report/report.json"
         path.write_bytes(canonical_json({**json.loads(path.read_bytes()), "accepted": False}))
