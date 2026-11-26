@@ -128,7 +128,7 @@ def _hello(keeper: Keeper, project: str | None, args: dict, peer: int) -> dict:
             root_docker, reasons = keeper.state.root_docker_for(project, reasons)
     observed = keeper.observe_mode(peer)
     seen = []
-    if keeper.state is not None and project is not None:     # a project's set, or a campaign's sets (D2)
+    if keeper.state is not None and project is not None:     # a project's set, or a campaign's sets
         seen = keeper.state.project_modes(project) or keeper.state.campaign_modes(project)
     keeper_mode = modes.weakest(observed["mode"], *seen)
     return {

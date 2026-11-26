@@ -236,7 +236,7 @@ def _records(project: Project) -> list[tuple[str, dict]]:
 def _check_round_result(by_sha: dict[str, dict], project: Project, pid: str, rel: str, doc: dict,
                         records: list[tuple[str, dict]]) -> None:
     """An enrolled round project's `report.json`: the latest `round_result` receipt of its round (a later one
-    supersedes an earlier, K7), bound to this project through its own signed records (module docstring); no
+    supersedes an earlier), bound to this project through its own signed records (module docstring); no
     `report.md` next to it."""
     body = {k: v for k, v in doc.items() if k not in _ENVELOPE_META}
     env = by_sha.get(doc.get("envelope_sha256")) if isinstance(doc.get("envelope_sha256"), str) else None

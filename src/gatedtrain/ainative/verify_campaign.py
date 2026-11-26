@@ -46,10 +46,10 @@ band (`fingerprint`), or none (the directory's own key copy: consistency only). 
     closing test per set; C takes one test, purpose closing, only when a round was accepted, its baseline the start
     files; nothing is tested on a set after its closing test, no S attempt after the closing test, and nothing is
     signed after the report. GPU hours are reported with their source: the keeper's own (signed gate records) and the
-    driver-reported ones (cooperative, not checked). The report's decoding (K-2) is the open's deployment, if any, and
+    driver-reported ones (cooperative, not checked). The report's decoding is the open's deployment, if any, and
     the one every C and R test registered, and its report line and `decoding` known limit are recomputed from it.
 
-The keeper mode (AN-27 to AN-29; owner decision D3) is stated as `verify_project` states it: with `--keeper` the
+The keeper mode (AN-27 to AN-29) is stated as `verify_project` states it: with `--keeper` the
 keeper's claim is weakened by the kernel's answer about the listener (`verify.keeper_evidence`; the accounts that
 wrote the campaign directory count as the reader's own), the report's signed mode is checked against its text, its
 `modes_seen` and the signed claims it exports (`_check_mode`), and the effective mode is the weakest of those, every
@@ -341,7 +341,7 @@ def _check_registration(regs: dict[str, dict], att: dict, where: str, *, clause_
 
 
 def _check_decoding(rep: dict, opened: Any, regs: dict[str, dict]) -> None:
-    """(a) The decoding the report states (K-2): the deployment the campaign was opened with, if any, else the one
+    """(a) The decoding the report states: the deployment the campaign was opened with, if any, else the one
     the first round pinned (`pinned_by`); every campaign test ran under it; the report line and the `decoding` known
     limit are the texts recomputed from it."""
     dec = rep.get("decoding")
@@ -363,7 +363,7 @@ def _check_decoding(rep: dict, opened: Any, regs: dict[str, dict]) -> None:
                    "with its estimand line and known limit")
 
 
-# ---- the keeper mode (AN-14, AN-27 to AN-29; owner decisions D2, D3) ------------------------------------------------
+# ---- the keeper mode (AN-14, AN-27 to AN-29) -------------------------------------------------------------------------
 
 def _check_mode(rep: dict, op: dict, attempts: list[dict], headline: str) -> tuple[str | None, tuple, str, bool]:
     """The report's mode, checked as `verify` checks a project report's (`verify_mode.report_mode`): the report's
@@ -759,7 +759,7 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
             raise _bad(f"round {n} project", f"the project's round result is not the campaign's latest round "
                        f"result of round {n}")
         guarantees += out["report_guarantees"]
-        round_modes.append(out.get("effective_mode"))        # each round project's own evidence (D3)
+        round_modes.append(out.get("effective_mode"))        # each round project's own evidence
         requirements.append(out.get("require_keeper_mode"))
         if report_warnings(out):
             round_warnings.append({"round": n, "warnings": report_warnings(out)})
@@ -844,7 +844,7 @@ def campaign_exit_ok(out: dict) -> bool:
 
 
 def campaign_accepted_weaker(out: dict, accept: str | None) -> bool:
-    """`--accept-mode same-user` for a campaign (D3), as for a project (`verify_mode.accepted_weaker`): exactly a
+    """`--accept-mode same-user` for a campaign, as for a project (`verify_mode.accepted_weaker`): exactly a
     same-user result, and nothing else unverified (every submitted round's project found and verified, no round
     project whose mode is unknown)."""
     unknown = any(MODE_UNKNOWN in r["warnings"] for r in out.get("round_warnings") or [])

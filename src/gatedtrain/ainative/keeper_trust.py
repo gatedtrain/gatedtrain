@@ -598,7 +598,7 @@ class KeeperTrust:
         return out
 
     def chain_head(self) -> list[dict]:
-        """The files `[{name, sha256}]` this round project's baseline must list (`campaign_round_base`, K15): the
+        """The files `[{name, sha256}]` this round project's baseline must list (`campaign_round_base`): the
         campaign's chain head when the round was opened (round 1: the start files). Refused (AN-36) by the keeper when
         the project is not enrolled or its round is no longer planned; a malformed answer (a name with a path, a
         control character or twice) is refused (AN-14), and so is one that is not the round and the start files of the

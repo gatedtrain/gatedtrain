@@ -2,7 +2,8 @@
 through the keeper client and keeps the small driver-side record of the campaign in its root directory.
 
 Root layout (written by the driver; the keeper's records stay the authority):
-- `campaign.json`: the binding (`BINDING_SCHEMA`): the keeper's socket, the key fingerprint it served and the campaign id.
+- `campaign.json`: the binding (`BINDING_SCHEMA`): the keeper's socket, the key fingerprint it served and the campaign
+  id.
 - `keeper.pub`: the public key the keeper served when the campaign was bound.
 - `setup.json`: the driver's own note of what it sent at create and add-regression (data hash, claim, caps, budget,
   the sealed size, the regression sets) and `start_model_dir`, the absolute path of `--start-model DIR` (a hint for
@@ -235,7 +236,7 @@ class CampaignTrust:
         """Ask the keeper's key (`hello` for this campaign, so it states the campaign's recorded modes) and refuse
         (AN-14) another key than the binding's; returns the hello with `effective_mode` and `mode_note`: the keeper's
         claim weakened by the kernel's answer about its listener (AN-29, `keeper_trust.client_mode`; the accounts that
-        wrote this directory count as the reader's own), kept as `keeper_mode` (D4)."""
+        wrote this directory count as the reader's own), kept as `keeper_mode`."""
         timeout = self.client.timeout if self.client.timeout is not None else protocol.LONG_OP_TIMEOUT_S
         asking = KeeperClient(self.client.socket_path, timeout=timeout)
         hello = asking.call("hello", self.campaign_id, {})
@@ -329,7 +330,7 @@ class CampaignTrust:
              round_gpu_hours: float | None = None, closing_gpu_hours: float | None = None,
              start_model_dir: Path | None = None, deployment: dict | None = None,
              require_keeper_mode: str | None = None) -> dict:
-        """`campaign_open`: seal S and C from the target file; `deployment` (`{sampler, eval_seeds}`, K-1) pins the
+        """`campaign_open`: seal S and C from the target file; `deployment` (`{sampler, eval_seeds}`) pins the
         decoding from the start and the confirmation names it; `require_keeper_mode` (AN-28) is the campaign's policy,
         sent only when it is not `any` (the keeper's default). Keeps the driver's note of what it sent, and
         `start_model_dir` (made absolute), the directory `start_files` were hashed from, as a hint

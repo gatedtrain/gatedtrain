@@ -22,7 +22,7 @@ Layout under the state directory (every file mode 0600, every directory 0700, ne
   campaign document exists, never for a closed campaign). `campaigns/<hex>/models/<name>.json`: the model records the
   keeper kept at `evaluate` for the campaign's own tests (`_keep_round_models`: `model_0`, the start model, and
   `round-<n>`, each round's candidate), which every regression and closing test runs on.
-  `campaigns/<hex>/report.json`: the signed campaign report (`campaign_close`, K8), the commit point of the close; its
+  `campaigns/<hex>/report.json`: the signed campaign report (`campaign_close`), the commit point of the close; its
   sets are closed before it is written, and a start finishes a close that stopped after it (status `closed`, the
   report in the campaign's records). From the first closing test on, the campaign's status is `closing`: no round
   opens or is evaluated, no regression check runs.
@@ -39,7 +39,7 @@ Layout under the state directory (every file mode 0600, every directory 0700, ne
   `sets/<sealed hex>/attempts/<j>.json`: sealed attempt j on the set (from any project): its claim and ledger `grant`
   envelopes, and once settled its gate record, gate summary and ledger `settle` envelopes. The attempt files are the
   set's alpha-investing ledger; the grant is committed (this file written) before anything is scored. An attempt of a
-  project names it as `project_id`; a campaign's own test of a regression set (K7) names `owner` `{kind: campaign,
+  project names it as `project_id`; a campaign's own test of a regression set names `owner` `{kind: campaign,
   id}`, `purpose` (`round` or `closing`) and `round` instead, in the attempt and in every envelope it holds, and its
   envelopes are appended to no records file (no project holds them; a set's own result is never shown, design
   section 5.5). Such an attempt still open when the keeper starts is settled as not passed (MISSING);
@@ -175,9 +175,9 @@ SHOWN_ROUND_STATES = {"planned": "planned", "submitted": "submitted", "abandoned
 # (`CampaignDamaged`; every other op of the campaign refuses with AN-12).
 CAMPAIGN_STATES = ("awaiting_confirmation", "open", "closing", "closed", "damaged")
 # A campaign-owned attempt (a regression set's test, design section 5.2, 5.6): `owner` names the campaign, `purpose`
-# is `round` (the round's regression check, `round` = n) or `closing` (K8), in place of a project id.
+# is `round` (the round's regression check, `round` = n) or `closing`, in place of a project id.
 CAMPAIGN_PURPOSES = ("round", "closing")
-# The signed campaign report (`campaign_report`, K8, design section 5.2, 5.4, 5.5) and its stored copy.
+# The signed campaign report (`campaign_report`, design section 5.2, 5.4, 5.5) and its stored copy.
 SCHEMA_CAMPAIGN_REPORT = "gatedtrain.ainative.campaign_report"
 SCHEMA_STORED_CAMPAIGN_REPORT = "gatedtrain.ainative.keeper_campaign_report"
 # 2: the report states the keeper mode of the close (`keeper_mode`, `modes_seen`, `require_keeper_mode`), and a
@@ -185,7 +185,7 @@ SCHEMA_STORED_CAMPAIGN_REPORT = "gatedtrain.ainative.keeper_campaign_report"
 # no mode and fail the decoding check anyway) is not read: `campaign verify` reads the versions listed here only.
 CAMPAIGN_REPORT_SCHEMA_VERSION = 2
 CAMPAIGN_REPORT_VERSIONS = (CAMPAIGN_REPORT_SCHEMA_VERSION,)
-# A round's reason class in the report (AG5): never a statistic.
+# A round's reason class in the report: never a statistic.
 ROUND_REASONS = ("accepted", "not_accepted", "abandoned", "crashed", "regression_not_checked")
 # Why the person closed a campaign without its closing test (`campaign_close` with `skip_closing_test`, owner uid
 # only): the first check that would refuse the test, found without copying the models, else the person's own choice.
@@ -863,7 +863,7 @@ class KeeperState:
                       peer_uid: int | None = None) -> dict:
         """Open a campaign on a target data file: seal S (round gates) and C (closing test), release the rest as
         training rows and store the campaign with its claim, caps, GPU budget and start files (chain head). A
-        `deployment` `{sampler, eval_seeds}` (K-1) is checked with the registration's sampler and seed rules and
+        `deployment` `{sampler, eval_seeds}` is checked with the registration's sampler and seed rules and
         pinned from the start: the confirmation names its decoding mode and every round must register it (AN-8);
         without one, the first granted round pins it (`_sync_rounds`). The GPU
         estimates of one round and of the closing arms (`round_gpu_hours`, `closing_gpu_hours`, for the reserve
@@ -873,7 +873,7 @@ class KeeperState:
         again returns the stored result; one campaign runs per target set, whatever its id. `no_regression_guard`
         (the person's waiver, design section 5.6) records `regression: "waived"`: no regression set can be added.
         `require_keeper_mode` (AN-28, one of `modes.REQUIREMENTS`; None: `any`) is the campaign's policy, fixed and
-        signed at the open with the mode observed for `peer_uid` (`keeper_mode`, D2): a requirement this keeper cannot
+        signed at the open with the mode observed for `peer_uid` (`keeper_mode`): a requirement this keeper cannot
         meet for this peer is refused before anything is stored, and every later op on the campaign's sets, its round
         projects' included (`_require`), is held to it.
         Returns `{campaign_id, s_sealed_id, c_sealed_id, train_rows, sealed_summary, power, reused}`."""
@@ -1068,7 +1068,7 @@ class KeeperState:
         """What the person confirms of a campaign (the `campaign_confirmation` record without the sentence and the
         peer): the claim, the target data and its sealed sizes, the regression sets (or `waived`), the caps, the GPU
         budget with its estimates, the start files, the options and the deployment when the campaign was opened with
-        one (K-1). Nothing in it is derived from a sealed item."""
+        one. Nothing in it is derived from a sealed item."""
         dep = KeeperState._created_deployment(doc)
         return {"campaign_id": doc["campaign_id"], "claim": doc["claim"],
                 "target": {"data_sha256": doc["data_sha256"], "n_unique": doc["n_unique"],
@@ -1192,7 +1192,7 @@ class KeeperState:
             return env
 
     def campaign_records(self, campaign_id: str) -> list[dict]:
-        """Every envelope the keeper signed for the campaign, in order (design section 5.2, F11): `campaign verify
+        """Every envelope the keeper signed for the campaign, in order (design section 5.2): `campaign verify
         --keeper` checks that the campaign directory holds exactly these. Campaign-owned attempts and registrations
         are not among them (they reach the driver only in the signed campaign report)."""
         return self.campaigns.records(campaign_id)
@@ -1231,7 +1231,7 @@ class KeeperState:
     @staticmethod
     def _shown_state(r: dict) -> str:
         """A round's shown state: a round whose round test passed and whose regression check is still to run is
-        `submitted` (pending regression, K7); any other settled round is `settled`."""
+        `submitted` (pending regression); any other settled round is `settled`."""
         if r.get("state") == "passed" and r.get("accepted") is None:
             return "submitted"
         return SHOWN_ROUND_STATES.get(r.get("state"), "settled")
@@ -1244,7 +1244,7 @@ class KeeperState:
         settle and the round's update is repaired by the next call. A round whose project holds an S attempt is
         `submitted` while the attempt is open, else `passed`, `failed`, `inconclusive` or `crashed` (MISSING).
         `accepted` is True for a pass when the regression guard was waived, False for a non-pass, and stays None
-        for a pass that the regression sets still have to hold (K7). Only an accepted round moves the head. A
+        for a pass that the regression sets still have to hold. Only an accepted round moves the head. A
         confirmation signed but not noted is adopted first; one that cannot be is refused (`CampaignDamaged`)."""
         doc = self._adopt_confirmation(campaign_id)
         atts = None
@@ -1295,7 +1295,7 @@ class KeeperState:
     @staticmethod
     def _check_deployment(campaign: dict, reg: dict) -> None:
         """Spec section 5.3: the sampler (decoding, temperature, max tokens, every sampler field), the eval seeds and
-        the samples per item are fixed by the deployment the campaign was opened with (K-1), else by its first granted
+        the samples per item are fixed by the deployment the campaign was opened with, else by its first granted
         attempt, and identical in every round; refused (AN-8) naming the differing fields only."""
         pinned = campaign.get("deployment")
         if pinned is None:
@@ -1312,7 +1312,7 @@ class KeeperState:
 
     def _round_approval(self, campaign_id: str, n: int) -> dict | None:
         """The person's signed approval of round n (`round_open`, step `approval`, from the owner uid), or None.
-        K9's `campaign_approve_round` writes it; one approval serves its round number only."""
+        `campaign_approve_round` writes it; one approval serves its round number only."""
         public = self.key.public_key()
         for env in self.campaigns.records(campaign_id):
             if env.get("kind") != "round_open":
@@ -1582,7 +1582,7 @@ class KeeperState:
             return {"round": n, "state": "abandoned"}
 
     def campaign_round_base(self, project_id: str) -> dict:
-        """The chain head a round project's baseline must list (K15), addressed by the enrolled project itself, so a
+        """The chain head a round project's baseline must list, addressed by the enrolled project itself, so a
         pipeline stage that only knows its project gets it without a path from the agent: `{round, files}`, `files`
         the `[{name, sha256}]` the round was opened on (round 1: the start files; later: the last accepted round's
         candidate files). Refused (AN-36) for a project that is not enrolled in a round and for a round that is no
@@ -1607,7 +1607,7 @@ class KeeperState:
             return {"round": rnd["n"], "files": [{"name": name, "sha256": sha} for name, sha in rnd["start_files"]]}
 
     def campaign_round_sizes(self, project_id: str) -> dict:
-        """The campaign's set sizes as an enrolled round project's `intake_seal` plan shows them (G3 finding 3),
+        """The campaign's set sizes as an enrolled round project's `intake_seal` plan shows them,
         addressed by the enrolled project like `campaign_round_base`: `{round, n_unique, n_sealed_each, train_rows,
         regression: [{name, n_sealed}]}`, counts only, from the values the person confirms
         (`_confirmation_values`). Refused under the campaign rule for a project that is not enrolled in a round.
@@ -1695,7 +1695,7 @@ class KeeperState:
     def root_docker_for(self, project_id: str, reasons: list[str]) -> tuple[bool, list[str]]:
         """`hello` for a project: (rootful access now or recorded on the project's set, the
         reasons: the current ones, else the recorded ones with their first time). A project the keeper does not know,
-        or one without a sealed set yet, reports the current state. For a campaign id (D2), the campaign's sets
+        or one without a sealed set yet, reports the current state. For a campaign id, the campaign's sets
         (S, C and every R) are the project's set: any of them recorded counts."""
         with self._mutex:
             doc = self._read_json(f"{self._project_rel(project_id)}/project.json", SCHEMA_PROJECT)
@@ -1823,7 +1823,7 @@ class KeeperState:
             self._peer_uid, self._mode_now = peer_uid, mode
             return mode
 
-    # ---- the keeper mode of a campaign (AN-27, AN-28; owner decision D2) -------------------------------------------
+    # ---- the keeper mode of a campaign (AN-27, AN-28) ----------------------------------------------------------------
 
     def _campaign_mode_rel(self, campaign_id: str) -> str:
         return f"{self.campaigns._rel(campaign_id)}/mode_seen.json"
@@ -1860,7 +1860,7 @@ class KeeperState:
 
     def _campaign_begin(self, campaign_id: str, sets: list[str], peer_uid: int | None, require: str, *,
                         enforce: bool = True, record: bool = True) -> str:
-        """`_begin` for a campaign op (D2): the campaign's mode for this peer (`_campaign_mode`) is checked against
+        """`_begin` for a campaign op: the campaign's mode for this peer (`_campaign_mode`) is checked against
         the campaign's policy `require` first when `enforce` (AN-28: a refused peer records nothing); then, when
         `record`, the observed mode is recorded on each of `sets` and, once the campaign is stored, in the campaign's
         own `mode_seen` (a closed campaign is left as it is); the mode is kept for the signed records and texts of
@@ -1964,7 +1964,7 @@ class KeeperState:
         return f"{self.campaigns._rel(campaign_id)}/registrations/{_hex(digest)}.json"
 
     def _campaign_registration(self, campaign_id: str, digest: str) -> dict | None:
-        """A registration the campaign holds itself (a regression set's non-inferiority test, K7)."""
+        """A registration the campaign holds itself (a regression set's non-inferiority test)."""
         rel = self._campaign_registration_rel(campaign_id, digest)
         doc = self._read_json(rel, SCHEMA_REGISTRATION)
         if doc is not None and (doc.get("hash") != digest or sha256_bytes(canonical_json(doc["registration"]))
@@ -2173,7 +2173,7 @@ class KeeperState:
                 env = att.get(key)
                 if env is not None:
                     recs[key] = signing.verify(env, public, kind=kind)
-            ident = tuple(att.get(k) for k in _IDENT_KEYS)        # a project's attempt or a campaign's (K7)
+            ident = tuple(att.get(k) for k in _IDENT_KEYS)        # a project's attempt or a campaign's
             if (att.get("project_id") is None) == (att.get("owner") is None) or \
                     any(tuple(r.get(k) for k in _IDENT_KEYS) != ident for r in recs.values()) or \
                     recs["grant"].get("entry") != "grant" or recs["claim"]["alpha"] != recs["grant"]["alpha"]:
@@ -2218,7 +2218,7 @@ class KeeperState:
         for d in sorted(sets.iterdir()) if sets.is_dir() else []:
             sealed_id = f"sha256:{d.name}"
             for att in self._raw_attempts(sealed_id):
-                if att.get("owner") is not None:       # a campaign's attempt: in no project's records (K7)
+                if att.get("owner") is not None:       # a campaign's attempt: in no project's records
                     continue
                 doc = self._project(att["project_id"])
                 if att["attempt_id"] not in doc.get("attempts", []):
@@ -2603,7 +2603,7 @@ class KeeperState:
                campaign: dict | None = None) -> dict:
         """Commit and sign the spend. `files` (enrolled rounds and campaign tests): both arms' file-hash sets,
         recorded in the attempt as `baseline_files` and `candidate_files`; the baseline cache is then keyed by the
-        file set. `campaign` (`{owner, purpose, round}`, K7): a campaign-owned attempt, which names its owner in place
+        file set. `campaign` (`{owner, purpose, round}`): a campaign-owned attempt, which names its owner in place
         of a project id and is noted in no project and appended to no records file."""
         alpha = ai.bid(wealth)
         attempt_id = f"{_hex(sealed_id)[:16]}.{j}"
@@ -2680,7 +2680,7 @@ class KeeperState:
 
     def _decide(self, att: dict, full: dict, *, missing: bool = False) -> dict:
         """The gate result at the claim's alpha; missing per-item records (a crash, a kill during scoring) make it
-        MISSING, and so does `missing` (a campaign-owned attempt found open at a restart, K7)."""
+        MISSING, and so does `missing` (a campaign-owned attempt found open at a restart)."""
         alpha = att["grant"]["record"]["alpha"]
         set_rel = self._set_rel(att["sealed_id"])
         evs = full.get("evaluators")
@@ -2707,7 +2707,7 @@ class KeeperState:
     def _settle(self, att: dict, *, crashed: bool = False) -> dict:
         """Gate the open attempt once, sign the gate record, summary and ledger settle, commit them in the attempt
         file, then append the driver-visible ones to the project's records. Returns the settled attempt. A
-        campaign-owned attempt (K7) is committed in its attempt file only; `crashed` settles it as MISSING."""
+        campaign-owned attempt is committed in its attempt file only; `crashed` settles it as MISSING."""
         pid = att.get("project_id")
         full = self._attempt_registration(att)["registration"]
         grant = att["grant"]["record"]
@@ -2808,8 +2808,9 @@ class KeeperState:
         """The enrolled project's round result envelope: the stored (latest) one, else signed now from its settled S
         attempt (an open one settles first, as not passed when its records are missing) and the round's `accepted`
         bit. `accepted` is True only for a round accepted by `_sync_rounds` (S passed and the regression guard waived,
-        or K7's regression sets held); a pass whose regression sets are still to be checked is reported not
-        accepted until K7 signs the final result (`_put_round_result` again). The set is never closed."""
+        or its regression sets held); a pass whose regression sets are still to be checked is reported not
+        accepted until the regression check signs the final result (`_put_round_result` again). The set is never
+        closed."""
         pid = doc["project_id"]
         cid, n = doc["enrolment"]["campaign_id"], doc["enrolment"]["round"]
         done = [r for r in self.campaigns.rounds(cid) if r["n"] == n and r.get("project_id") == pid and
@@ -2837,8 +2838,9 @@ class KeeperState:
     def _put_round_result(self, project_id: str, campaign_id: str, n: int, accepted: bool, settle: dict) -> dict:
         """Sign round n's result (exactly `ROUND_RESULT_KEYS`: the one bit and the S ledger's settle numbers), store
         it as the project's `round_result.json` (the commit point; it replaces an earlier one, so the latest wins),
-        then append it to the project's and the campaign's records. K7 calls this again with the final `accepted`
-        once the regression sets were checked; readers take the last `round_result` of a round in record order."""
+        then append it to the project's and the campaign's records. The regression check calls this again with the
+        final `accepted` once the regression sets were checked; readers take the last `round_result` of a round in
+        record order."""
         record = {"round": n, "accepted": bool(accepted), "alpha_spent": settle["cost"],
                   "alpha_earned": settle["earned"], "wealth_after": settle["wealth_after"], "utc": _utc_now()}
         env = signing.sign(self.key, "round_result", record)
@@ -2849,7 +2851,7 @@ class KeeperState:
         self.campaigns.append_record(campaign_id, env)
         return env
 
-    # ---- the records a round's regression check runs on (K12b) ------------------------------------------------------
+    # ---- the records a round's regression check runs on --------------------------------------------------------------
 
     def _campaign_model_rel(self, campaign_id: str, name: str) -> str:
         return f"{self.campaigns._rel(campaign_id)}/models/{name}.json"
@@ -2940,7 +2942,7 @@ class KeeperState:
                            "step)")
         self.campaign_check_regression(cid, n, model_0, cand, peer_uid=self._peer_uid)    # the report's own peer
 
-    # ---- the regression guard: campaign-owned non-inferiority tests (design section 5.2, 5.6; K7) -----------------
+    # ---- the regression guard: campaign-owned non-inferiority tests (design section 5.2, 5.6) ------------------------
 
     def campaign_check_regression(self, campaign_id: str, n: int, baseline: dict, candidate: dict,
                                   peer_uid: int | None = None) -> dict:
@@ -3072,7 +3074,7 @@ class KeeperState:
     def _regression_test(self, campaign_id: str, reg_set: dict, *, purpose: str, n: int | None, baseline: dict,
                          candidate: dict, candidate_files: list, source: dict,
                          arms: tuple[dict, dict, Path] | None = None) -> dict:
-        """One campaign-owned test of a regression set (round n's check, or the closing test, K8): the campaign's
+        """One campaign-owned test of a regression set (round n's check, or the closing test): the campaign's
         non-inferiority registration, checked and stored under the campaign; at most `max_rounds` round tests and
         `max_rounds + 1` tests in all per set (the last one for the closing test); then `_campaign_test`. Returns
         the settled attempt."""
@@ -3232,7 +3234,7 @@ class KeeperState:
                     if att.get("owner") is not None and att.get("settle") is None:
                         self._settle(att, crashed=True)
 
-    # ---- closing a campaign: the closing test on C and R, the signed report (design section 5.2, 5.4, 5.6; K8) ---
+    # ---- closing a campaign: the closing test on C and R, the signed report (design section 5.2, 5.4, 5.6) -----------
 
     def _campaign_report_rel(self, campaign_id: str) -> str:
         return f"{self.campaigns._rel(campaign_id)}/report.json"
@@ -3354,7 +3356,7 @@ class KeeperState:
             if baseline is not None:
                 self._arm_args("baseline", baseline)
             self._check_set(doc["target_sealed_id"])
-            self._settle_open(doc["target_sealed_id"])          # an open round attempt settles (F6)
+            self._settle_open(doc["target_sealed_id"])          # an open round attempt settles
             doc = self._sync_rounds(campaign_id)
             for r in self.campaigns.rounds(campaign_id):        # a stop before a final round result was signed
                 if isinstance(r.get("regression"), dict) and isinstance(r["regression"].get("held"), bool) and \
@@ -3386,7 +3388,7 @@ class KeeperState:
                                                       doc["chain_head"], copies)
                         self._seal_copies(copies)
                         arms = (runs, files, copies)
-                # D2: the close's own mode for the report and its closing claims; AN-28 only when it will spend
+                # the close's own mode for the report and its closing claims; AN-28 only when it will spend
                 self._campaign_ready(doc, peer_uid, enforce=bool(plan.get("to_test")))
                 for r in rounds:                                 # the person's abandon_pending: final, not accepted
                     if r["n"] in pending:
@@ -3537,7 +3539,7 @@ class KeeperState:
         return c_att, r_atts
 
     def _export_ledger(self, sealed_id: str) -> list[dict]:
-        """A set's attempts in ledger order for the report (K11 verifies and replays them): the signed claim, grant,
+        """A set's attempts in ledger order for the report (`campaign verify` replays them): the signed claim, grant,
         gate summary and settle, and the file-hash sets the keeper recorded. Never a gate record (it stays in the
         keeper, like the per-item records)."""
         out = []
@@ -3558,13 +3560,13 @@ class KeeperState:
 
     def _build_campaign_report(self, campaign_id: str, doc: dict, head: dict | None, plan: dict,
                                c_att: dict | None, r_atts: list[dict | None], *, skipped: str | None = None) -> dict:
-        """The campaign report (design section 5.2, 5.4, 5.5, 5.6, AG2, AG5): the headline (PASS only when the
+        """The campaign report (design section 5.2, 5.4, 5.5, 5.6): the headline (PASS only when the
         closing test on C and every regression set's closing test passed; `closing_test_not_run` when the person
         closed without it, `skipped` its reason class, stated in `closing_test`), every round with its state and reason
         class and its alpha, the closing tests (effect, interval and power of C's: the report is the only place
-        they appear), every set's ledger exported, GPU time from the keeper's signed records, the decoding (K-2: the
+        they appear), every set's ledger exported, GPU time from the keeper's signed records, the decoding (the
         pinned deployment, whether the confirmation or the first round pinned it, and its estimand line) and the known
-        limits. Never a sealed item's text. The keeper mode (D2, AN-27): `keeper_mode` is the campaign's mode for the
+        limits. Never a sealed item's text. The keeper mode (AN-27): `keeper_mode` is the campaign's mode for the
         close's peer (`_campaign_mode`: the weakest of its own record, its sets' records and their signed claims),
         `modes_seen` every mode recorded for the campaign and its sets with the first time it was seen, and the
         guarantee text and the headline's qualifier (`HEADLINE_SUFFIX_SAME_USER`) follow that mode, as a project

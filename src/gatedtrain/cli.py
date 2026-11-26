@@ -800,7 +800,8 @@ def _add_project(sub) -> None:
 def _command_name(args) -> str:
     if args.command == "project":
         return _project_command(args)
-    sub = {"keeper": "keeper_cmd", "setup": "setup_cmd", "campaign": "campaign_cmd", "image": "image_cmd"}.get(args.command)
+    sub = {"keeper": "keeper_cmd", "setup": "setup_cmd", "campaign": "campaign_cmd",
+           "image": "image_cmd"}.get(args.command)
     return f"{args.command} {getattr(args, sub)}" if sub else args.command
 
 
@@ -1140,16 +1141,16 @@ def verify_mode_choices() -> list[str]:
     return list(ACCEPT_MODES)
 
 
-# `--require-keeper-mode` of `project create` and `campaign create` (AN-28; D4): the same flag, named once.
+# `--require-keeper-mode` of `project create` and `campaign create` (AN-28): the same flag, named once.
 REQUIRE_KEEPER_MODE_HELP = ("the weakest keeper mode this {what} accepts, fixed now and signed into its registration "
                             "(AN-28); `separate-user` refuses a same-user keeper")
 
-# `--accept-mode` of `verify` and `campaign verify` (AN-27, AN-28; D3): one value, the same meaning for both.
+# `--accept-mode` of `verify` and `campaign verify` (AN-27, AN-28): one value, the same meaning for both.
 ACCEPT_MODE_HELP = ("accept a same-user result (exit 0, stated in the output); a stricter project or campaign policy "
                     "still refuses it (AN-27, AN-28)")
 
 
-# K10: `gatedtrain campaign ...`, the person's campaign steps and the read-only views (design sections 5.5, 5.10, 5.11).
+# `gatedtrain campaign ...`, the person's campaign steps and the read-only views (design sections 5.5, 5.10, 5.11).
 
 def _campaign_mode(trust, stated: str | None) -> str:
     """The mode a campaign command states: the weakest of what the keeper stated for the campaign (`stated`, from
@@ -1161,7 +1162,7 @@ def _campaign_mode(trust, stated: str | None) -> str:
 
 def _campaign_finish(args, mode: str | None, data: dict, human: str = "", *, warnings: list[str] | None = None,
                      note: str = "", **kw) -> int:
-    """D4: a campaign command's result with the observed keeper mode (AN-27), as the project commands state it: the
+    """A campaign command's result with the observed keeper mode (AN-27), as the project commands state it: the
     mode in `data.keeper_mode`, its line first in the text, and for a same-user mode the line among the JSON warnings
     too (`_same_user_warnings`; the text carries it once). `mode` None (no keeper was asked): unchanged."""
     from .ainative.keeper import texts
@@ -1201,7 +1202,7 @@ DEPLOYMENT_FILE_MAX_BYTES = 64 * 1024
 
 
 def _campaign_deployment(path: str | None) -> dict | None:
-    """`--deployment FILE`: `{sampler, eval_seeds}` (K-1), as a scenario pack documents it for its round decoding; a
+    """`--deployment FILE`: `{sampler, eval_seeds}`, as a scenario pack documents it for its round decoding; a
     pack's deployment record (`gatedtrain.ainative.deployment` at `schema_version` 1, the version the packs write)
     is taken as written, and another schema version is refused. A file above `DEPLOYMENT_FILE_MAX_BYTES` is refused
     unread. The sampler and the seeds are checked here with the keeper's own check
@@ -1525,8 +1526,8 @@ def cmd_campaign_approve(args) -> int:
     data = {"round": plan["round"], "round_gpu_hours": plan["round_gpu_hours"],
             "closing_gpu_hours": plan["closing_gpu_hours"], "gpu_hours_left": plan["gpu_hours_left"],
             "driver_gpu_not_reported": plan["driver_gpu_not_reported"], "sentence": sentence, "envelope_sha256": sha}
-    # under --yes no prompt showed the plan and the sentence the keeper signed, so they are printed here (G3 finding
-    # 5); after a typed yes the prompt showed them once already
+    # under --yes no prompt showed the plan and the sentence the keeper signed, so they are printed here;
+    # after a typed yes the prompt showed them once already
     head = f"{shown}\n" if args.yes else ""
     return _campaign_finish(args, trust.keeper_mode, data, f"{head}round {plan['round']} approved "
                             f"({plan['round_gpu_hours']:g} GPU hours, {plan['gpu_hours_left']:g} left): {sha}\n")
@@ -1584,7 +1585,7 @@ def cmd_campaign_abandon(args) -> int:
 
 
 def _gpu_line(used: float, budget: float, driver: float, keeper: float) -> str:
-    """The campaign's GPU hours with each part labelled (G3 finding 4): the keeper's own from its signed records and
+    """The campaign's GPU hours with each part labelled: the keeper's own from its signed records and
     the driver-reported ones, which the keeper does not check, against the whole budget."""
     return (f"GPU hours: {used:g} used of {budget:g} (driver-reported {driver:g}, not checked by the keeper; keeper "
             f"{keeper:g}, from its signed records)")
@@ -1671,7 +1672,7 @@ def _report_lines(rec: dict, mode: str | None = None) -> list[str]:
     mode = mode if mode is not None else rec.get("keeper_mode")
     suffix = texts.HEADLINE_SUFFIX_SAME_USER if mode == modes.SAME_USER else ""
     lines = [f"headline: {rec['headline']}{suffix}", *rec.get("summary", [])]
-    if isinstance(rec.get("decoding"), dict):                 # K-2: the estimand the scores state
+    if isinstance(rec.get("decoding"), dict):                 # the estimand the scores state
         lines.append(rec["decoding"].get("text"))
     for r in rec.get("rounds", []):
         lines.append(f"round {r['round']}: {r['state']}, {'accepted' if r['accepted'] else 'not accepted'} "
@@ -1769,7 +1770,7 @@ def cmd_campaign_verify(args) -> int:
     report or the records state another guarantee or a same-user mode, or a round project was not found; 3 on a bad
     signature or a mismatch (and on a campaign that is not closed, a policy the evidence does not meet, AN-28, or a
     keeper whose claim the kernel contradicts, AN-29). `--accept-mode same-user` turns exactly a same-user result
-    with every round project verified into exit 0 and says so (D3). A waived regression guard is stated as a
+    with every round project verified into exit 0 and says so. A waived regression guard is stated as a
     warning."""
     from .ainative import verify_mode
     from .ainative.verify_campaign import (campaign_accepted_weaker, campaign_exit_ok, campaign_warnings,

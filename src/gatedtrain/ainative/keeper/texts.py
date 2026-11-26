@@ -184,7 +184,7 @@ def known_limits(guarantee: str, n_attempts: int) -> list[dict]:
 
 # ---- the campaign report (design section 5.2, 5.4, 5.5, 5.6, 6) -------------------------------------------------
 
-# The campaign report's headline (design section 5.4, 5.6; AG2): PASS only when the closing test on C and every
+# The campaign report's headline (design section 5.4, 5.6): PASS only when the closing test on C and every
 # regression set's closing test passed, each run by the keeper.
 HEADLINE_TEXTS = {
     "PASS": "PASS: the final model beats the start model on the closing set by more than the confirmed closing margin, "
@@ -367,7 +367,7 @@ def campaign_known_limits(guarantee: str, *, s_attempts: int, regression: list[d
                           closing_skipped: str | None = None, closing_c_tested: bool = False) -> list[dict]:
     """The known limits of a campaign report. `regression`: `[{name, tests, alphas}]` per regression set, None when
     the person waived the guard; `deployment`: the pinned deployment, None when no round pinned one (the `decoding`
-    limit states its estimand, K-2); `closing_skipped`: the reason class of a close without its closing test;
+    limit states its estimand); `closing_skipped`: the reason class of a close without its closing test;
     `closing_c_tested`: that close shows the C test a stopped close had run."""
     out = [{"id": "sealed_guarantee", "text": guarantee},
            {"id": "round_set_uses", "attempts": s_attempts, "text": round_set_uses_text(s_attempts)},
