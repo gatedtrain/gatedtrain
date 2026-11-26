@@ -83,7 +83,7 @@ from .campaign_rules import HARD_CEILING, RULE as CAMPAIGN_RULE
 from .keeper import modes, protocol
 from .keeper.protocol import KeeperClient
 from .keeper import texts
-from .keeper.state import (CAMPAIGN_REPORT_SCHEMA_VERSION, CAMPAIGN_REPORT_VERSIONS, CLOSING_SKIP_REASONS,
+from .keeper.state import (CAMPAIGN_REPORT_VERSIONS, CLOSING_SKIP_REASONS,
                            DRIVER_REPORTED, ROUND_REASONS, SCHEMA_CAMPAIGN_REPORT, _deployment)
 from .keeper.texts import REGRESSION_WAIVED
 from .keeper_trust import KEEPER_BINDING, load_binding, project_account_uids
@@ -365,33 +365,31 @@ def _check_decoding(rep: dict, opened: Any, regs: dict[str, dict]) -> None:
 
 # ---- the keeper mode (AN-14, AN-27 to AN-29) -------------------------------------------------------------------------
 
-def _check_mode(rep: dict, op: dict, attempts: list[dict], headline: str) -> tuple[str | None, tuple, str, bool]:
+def _check_mode(rep: dict, op: dict, attempts: list[dict], headline: str) -> tuple[str | None, tuple, str]:
     """The report's mode, checked as `verify` checks a project report's (`verify_mode.report_mode`): the report's
     signed `keeper_mode` must be a mode, agree with its guarantee text, and be neither stronger than the
     `keeper_mode` of any signed claim in its ledgers (S, C and every R) nor than its own `modes_seen`, which must not
     omit a weaker mode a claim states. The report also repeats the policy the campaign opened with
     (`require_keeper_mode`) and, in same-user mode, its headline line ends with the qualifier
-    (`HEADLINE_SUFFIX_SAME_USER`). Only `CAMPAIGN_REPORT_VERSIONS` reach this check. Returns (the report's mode, the
-    claims' modes as `verify_mode.receipt_modes` gives them, the campaign's policy, whether the report signs its
-    mode)."""
+    (`HEADLINE_SUFFIX_SAME_USER`). Only `CAMPAIGN_REPORT_VERSIONS` reach this check (`_report` refuses any other
+    version), and each of them signs its mode, so the report is read as a project report of the current version.
+    Returns (the report's mode, the claims' modes as `verify_mode.receipt_modes` gives them, the campaign's policy)."""
     receipts = verify_mode.receipt_modes([{"kind": "claim", "record": a["claim"]} for a in attempts])
-    signed = rep.get("schema_version") == CAMPAIGN_REPORT_SCHEMA_VERSION
-    view = {"schema_version": REPORT_SCHEMA_VERSION if signed else None, "keeper_mode": rep.get("keeper_mode"),
+    view = {"schema_version": REPORT_SCHEMA_VERSION, "keeper_mode": rep.get("keeper_mode"),
             "sealed_guarantee": rep.get("sealed_guarantee"), "attempts": [], "modes_seen": rep.get("modes_seen")}
     mode = verify_mode.report_mode(REPORT, view, receipts)
     require = op.get("require_keeper_mode", modes.REQUIRE_ANY)
     if require not in modes.REQUIREMENTS:
         raise _bad("campaign_open.require_keeper_mode", "the campaign's requirement is not one of "
                    + ", ".join(modes.REQUIREMENTS))
-    if signed:
-        if rep.get("require_keeper_mode") != require:
-            raise _bad(f"{REPORT}.require_keeper_mode", "the report's requirement is not the one the campaign was "
-                       "opened with")
-        line = texts.HEADLINE_TEXTS[headline] + (texts.HEADLINE_SUFFIX_SAME_USER if mode == modes.SAME_USER else "")
-        if _list(rep.get("summary"))[-1:] != [line]:
-            raise _bad(f"{REPORT}.summary", "the report's headline line does not carry the qualifier of its keeper "
-                       "mode (or carries one its mode does not have)")
-    return mode, receipts, require, signed
+    if rep.get("require_keeper_mode") != require:
+        raise _bad(f"{REPORT}.require_keeper_mode", "the report's requirement is not the one the campaign was "
+                   "opened with")
+    line = texts.HEADLINE_TEXTS[headline] + (texts.HEADLINE_SUFFIX_SAME_USER if mode == modes.SAME_USER else "")
+    if _list(rep.get("summary"))[-1:] != [line]:
+        raise _bad(f"{REPORT}.summary", "the report's headline line does not carry the qualifier of its keeper "
+                   "mode (or carries one its mode does not have)")
+    return mode, receipts, require
 
 
 # ---- round projects ------------------------------------------------------------------------------------------------
@@ -706,7 +704,7 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
     if rep.get("headline") != headline:
         raise _bad(f"{REPORT}.headline", f"the headline is not what the signed tests give ({headline})")
     _check_decoding(rep, op.get("deployment"), regs)
-    report_mode, receipts, require, signed_mode = _check_mode(rep, op, [*s_atts, *c_atts, *(
+    report_mode, receipts, require = _check_mode(rep, op, [*s_atts, *c_atts, *(
         a for atts in r_atts.values() for a in atts)], headline)
 
     # (f) nothing after the close; round results bound to their rounds
@@ -781,7 +779,7 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
     verify_mode.check_policy(require, now, whose)
     mode_out = {"keeper_mode": now, "effective_mode": now,
                 "mode_basis": mode_basis(now, anchor=kind, attested=evidence["attested"], receipt_modes=receipts[0],
-                                         signed_report_mode=signed_mode, report_modes=[report_mode, *round_modes]),
+                                         signed_report_mode=True, report_modes=[report_mode, *round_modes]),
                 "mode_sources": {**verify_mode.sources(evidence["claim"], evidence["attested"], [report_mode],
                                                        receipts[0]), "round_projects": round_modes},
                 "mode_unknown": now is None, "receipt_modes": receipts[0], "mode_note": evidence.get("note"),
