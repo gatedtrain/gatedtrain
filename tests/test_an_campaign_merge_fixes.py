@@ -7,11 +7,14 @@
   `campaign_open`, before anything is stored, a start file name that the client's `chain_head` would later refuse (a
   tab, a newline, any control character, a path, `.`/`..`, more than 255 characters), and a round candidate whose file
   name it could not hand on as the chain head, before the grant.
+- Constants named once: the `sha256:` id pattern (`protocol.SHA256_ID`), `ROUND_RESULT_KEYS` (`trust_stages`), the
+  file-name rule and the AN-28 refusal of a requirement that is not one of `modes.REQUIREMENTS`.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +26,11 @@ from gatedtrain.ainative import campaign_rules, keeper_trust
 from gatedtrain.canonical import sha256_bytes
 from gatedtrain.ainative.keeper.state import KeeperState
 from gatedtrain.errors import Refused
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "gatedtrain"
+CAMPAIGN_SOURCES = ("ainative/keeper/state.py", "ainative/keeper/campaigns.py", "ainative/keeper/protocol.py",
+                    "ainative/keeper_trust.py", "ainative/campaign_client.py", "ainative/campaign_rules.py",
+                    "ainative/verify_campaign.py")
 
 
 class StateCase(unittest.TestCase):
@@ -98,6 +106,25 @@ class CandidateFileNameTest(Close, unittest.TestCase):
         p = self.refused(self.st.evaluate, pid, self.reg_hash, arm(self.model0), arm(cand))
         self.assertEqual((p.rule, p.field), (campaign_rules.RULE, "candidate.record.files"))
         self.assertEqual(self.set_attempts(self.s_id), [])                      # nothing granted
+
+
+class NamedOnceTest(unittest.TestCase):
+    def source(self, rel: str) -> str:
+        return (SRC / rel).read_text(encoding="utf-8")
+
+    def test_the_sha256_id_pattern_is_written_once_in_the_campaign_modules(self) -> None:
+        hits = [rel for rel in CAMPAIGN_SOURCES for _ in re.finditer(re.escape('sha256:[0-9a-f]{64}'),
+                                                                     self.source(rel))]
+        self.assertEqual(hits, ["ainative/keeper/protocol.py"])
+
+    def test_round_result_keys_are_defined_once(self) -> None:
+        hits = [str(p.relative_to(SRC)) for p in SRC.rglob("*.py")
+                if re.search(r"^ROUND_RESULT_KEYS\s*=", p.read_text(encoding="utf-8"), re.M)]
+        self.assertEqual(hits, ["ainative/trust_stages.py"])
+
+    def test_the_file_name_rule_and_the_requirement_refusal_are_written_once(self) -> None:
+        self.assertEqual([rel for rel in CAMPAIGN_SOURCES if "<= 255" in self.source(rel)], [])
+        self.assertEqual(self.source("ainative/keeper/state.py").count('"the requirement is not one of "'), 1)
 
 
 if __name__ == "__main__":

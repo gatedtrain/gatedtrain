@@ -166,7 +166,6 @@ SHOWN_ROUND_STATES = {"planned": "planned", "submitted": "submitted", "abandoned
 # A campaign's state as `campaign_status` shows it: `damaged` when its signed confirmation cannot be adopted
 # (`CampaignDamaged`; every other op of the campaign refuses with AN-12).
 CAMPAIGN_STATES = ("awaiting_confirmation", "open", "closing", "closed", "damaged")
-ROUND_RESULT_KEYS = ("round", "accepted", "alpha_spent", "alpha_earned", "wealth_after", "utc")
 # A campaign-owned attempt (a regression set's test, design section 5.2, 5.6): `owner` names the campaign, `purpose`
 # is `round` (the round's regression check, `round` = n) or `closing` (K8), in place of a project id.
 CAMPAIGN_PURPOSES = ("round", "closing")
@@ -200,7 +199,7 @@ ROUND_GPU_ANCHOR = 0.8
 CLOSING_GPU_ANCHOR = 0.5
 DRIVER_REPORTED = "driver-reported"           # the label of the driver's GPU numbers (AN-10: the driver's, not checked)
 
-_SHA = re.compile(r"sha256:[0-9a-f]{64}")
+_SHA = protocol.SHA256_ID
 FILE_NAME_MESSAGE = (f"file name is not a plain name of 1 to {MAX_FILE_NAME_CHARS} characters (no path, no control "
                      "character, not . or ..)")
 
@@ -225,6 +224,23 @@ def _id_taken(field: str, other: str) -> Refused:
     file whose first project is a campaign id belongs to that campaign), so one id names one of them only (AN-36)."""
     return _problem(CAMPAIGN_RULE, field, f"this id is already {other}'s id at this keeper; a project and a campaign "
                     "never share an id", f"use a new id for the {field}")
+
+
+def _check_requirement(require: Any) -> None:
+    """A `require_keeper_mode` sent to `open_project` or `campaign_open` (AN-28): None, or one of
+    `modes.REQUIREMENTS`."""
+    if require is not None and require not in modes.REQUIREMENTS:
+        raise _problem(modes.RULE_POLICY, "args.require_keeper_mode", "the requirement is not one of "
+                       f"{', '.join(modes.REQUIREMENTS)}", f"send one of: {', '.join(modes.REQUIREMENTS)}")
+
+
+def _check_served(mode: str, require: str, what: str) -> None:
+    """AN-28 at the first open of a project or a campaign (`what`): a requirement this keeper cannot meet for the
+    peer is refused before anything is stored."""
+    if not modes.satisfies(mode, require):
+        raise _problem(modes.RULE_POLICY, "args.require_keeper_mode", f"this keeper is {mode}, so it cannot serve a "
+                       f"{what} that requires {require}", f"bind the {what} to a keeper under a separate OS user "
+                       "(`gatedtrain setup keeper --mode separate-user`)")
 
 
 def _num(x: Any) -> bool:
@@ -462,20 +478,14 @@ class KeeperState:
         unchanged for an open one) is fixed by the first open: a later one that names another value is refused, and
         a requirement this keeper cannot meet for this peer is refused before anything is stored."""
         with self._mutex:
-            if require_keeper_mode is not None and require_keeper_mode not in modes.REQUIREMENTS:
-                raise _problem(modes.RULE_POLICY, "args.require_keeper_mode", "the requirement is not one of "
-                               f"{', '.join(modes.REQUIREMENTS)}", f"send one of: {', '.join(modes.REQUIREMENTS)}")
+            _check_requirement(require_keeper_mode)
             rel = self._project_rel(project_id)
             doc = self._read_json(f"{rel}/project.json", SCHEMA_PROJECT)
             if doc is None:
                 if self.campaigns._load(project_id) is not None:       # one namespace of ids (see `_id_taken`)
                     raise _id_taken("project", "a campaign")
                 want = modes.REQUIRE_ANY if require_keeper_mode is None else require_keeper_mode
-                mode = self.observe_mode(peer_uid)["mode"]
-                if not modes.satisfies(mode, want):
-                    raise _problem(modes.RULE_POLICY, "args.require_keeper_mode", f"this keeper is {mode}, so it "
-                                   f"cannot serve a project that requires {want}", "bind the project to a keeper "
-                                   "under a separate OS user (`gatedtrain setup keeper --mode separate-user`)")
+                _check_served(self.observe_mode(peer_uid)["mode"], want, "project")
                 doc = {"schema": SCHEMA_PROJECT, "schema_version": STATE_SCHEMA_VERSION, "project_id": project_id,
                        "opened_utc": _utc_now(), "data_sha256": None, "sealed_id": None, "reused": None,
                        "latest_registration": None, "attempts": [], "require_keeper_mode": want}
@@ -861,15 +871,9 @@ class KeeperState:
             _check_sha(campaign_id, "campaign", CAMPAIGN_RULE)
             if self._read(f"{self._project_rel(campaign_id)}/project.json") is not None:
                 raise _id_taken("campaign", "a project")
+            _check_requirement(require_keeper_mode)
             require = modes.REQUIRE_ANY if require_keeper_mode is None else require_keeper_mode
-            if require not in modes.REQUIREMENTS:
-                raise _problem(modes.RULE_POLICY, "args.require_keeper_mode", "the requirement is not one of "
-                               f"{', '.join(modes.REQUIREMENTS)}", f"send one of: {', '.join(modes.REQUIREMENTS)}")
-            if not modes.satisfies(self.observe_mode(peer_uid)["mode"], require):
-                raise _problem(modes.RULE_POLICY, "args.require_keeper_mode", f"this keeper is "
-                               f"{self.observe_mode(peer_uid)['mode']}, so it cannot serve a campaign that requires "
-                               f"{require}", "bind the campaign to a keeper under a separate OS user (`gatedtrain "
-                               "setup keeper --mode separate-user`)")
+            _check_served(self.observe_mode(peer_uid)["mode"], require, "campaign")
             for key, flag in (("accept_inconclusive", accept_inconclusive),
                               ("no_regression_guard", no_regression_guard)):
                 if not isinstance(flag, bool):

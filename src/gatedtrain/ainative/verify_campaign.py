@@ -70,7 +70,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 from typing import Any
 
@@ -102,7 +101,6 @@ ROUND_PROJECT_NOT_FOUND = ("not verified: the project directory of these submitt
                            "campaign directory (keep each round project in it, as a plain directory, not a link)")
 GPU_KEEPER = "keeper"
 CAMPAIGN_KINDS = ("campaign_open", "campaign_confirmation", "round_open", "round_result", "campaign_report")
-_FP = re.compile(r"sha256:[0-9a-f]{64}")
 _ATTEMPT_KINDS = {"claim": "claim", "grant": "ledger_entry", "summary": "gate_summary", "settle": "ledger_entry"}
 _IDENT = ("attempt_id", "j", "sealed_id", "project_id", "owner", "purpose", "round")
 _ROUND_STATES = ("passed", "failed", "inconclusive", "crashed", "abandoned")
@@ -128,7 +126,7 @@ def _anchor(trust: CampaignTrust, keeper: Path | None,
     """(anchor kind, fingerprint, public key, same_user, root_docker, mode evidence), as `verify._anchor` for a
     project, with the same kernel attestation (AN-29, `verify.keeper_evidence`): the accounts that wrote the campaign
     directory (its owner and `campaign.json`'s) count as the reader's own."""
-    if fingerprint is not None and not _FP.fullmatch(fingerprint):
+    if fingerprint is not None and not protocol.SHA256_ID.fullmatch(fingerprint):
         raise _bad("--fingerprint", "the fingerprint is not sha256:<64 lowercase hex>",
                    "pass the fingerprint `gatedtrain keeper fingerprint` printed at setup")
     copy = trust.public

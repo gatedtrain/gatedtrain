@@ -67,7 +67,9 @@ def sequential_op_timeout_s() -> float:
 MAX_SOCKET_PATH = 107                         # sun_path is 108 bytes including the terminating NUL
 
 RULE = "AN-12"
-_PROJECT_ID = re.compile(r"sha256:[0-9a-f]{64}")
+# A `sha256:` id on the wire (a project, a campaign, a sealed set, a data file, a key fingerprint), named once for the
+# keeper and its clients.
+SHA256_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _REQUEST_KEYS = frozenset({"op", "project", "args"})
 _RESPONSE_KEYS = frozenset({"ok", "result", "problems"})
 _PROBLEM_KEYS = ("rule", "field", "message", "fix")
@@ -177,7 +179,7 @@ def parse_request(line: bytes) -> tuple[str, str | None, dict]:
     op, project, args = doc.get("op"), doc.get("project", ...), doc.get("args")
     if not isinstance(op, str):
         raise refused("op", "op is missing or not a string", "name the operation, for example `hello`")
-    if project is ... or not (project is None or (isinstance(project, str) and _PROJECT_ID.fullmatch(project))):
+    if project is ... or not (project is None or (isinstance(project, str) and SHA256_ID.fullmatch(project))):
         raise refused("project", 'project is missing or is neither null nor "sha256:<64 lowercase hex>"',
                       "send the project id the driver computes, or null for an op outside a project")
     if not isinstance(args, dict):

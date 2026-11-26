@@ -28,7 +28,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -51,7 +50,6 @@ KEEPER_PUB = "trust/keeper.pub"
 RECEIPTS = "trust/keeper/records.jsonl"
 BINDING_SCHEMA = "gatedtrain.ainative.keeper_binding"
 BINDING_SCHEMA_VERSION = 1
-_SHA = re.compile(r"sha256:[0-9a-f]{64}")
 _BINDING_KEYS = frozenset({"schema", "schema_version", "socket", "fingerprint", "project_id"})
 
 DRIVER_NEVER_HOLDS = "the keeper splits and scores; the driver never holds sealed items"
@@ -611,7 +609,7 @@ class KeeperTrust:
         n = out.get("round") if isinstance(out, dict) else None
         if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1 and isinstance(files, list) and files and
                 all(isinstance(f, dict) and set(f) == {"name", "sha256"} and plain_file_name(f["name"]) and
-                    isinstance(f["sha256"], str) and _SHA.fullmatch(f["sha256"]) for f in files) and
+                    isinstance(f["sha256"], str) and protocol.SHA256_ID.fullmatch(f["sha256"]) for f in files) and
                 len({f["name"] for f in files}) == len(files)):
             raise _anchor("campaign_round_base", "the keeper's chain head is malformed", "check the keeper")
         self.sync()
