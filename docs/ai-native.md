@@ -763,8 +763,10 @@ keepers, with its separate-user mode.
   number, alpha numbers and time (`OFFLINE_ROUND_LIMIT`); the keeper's own GPU seconds cannot be recomputed offline.
 - **Crashes.** A crash in the middle of a round leaves an open attempt; the next `campaign approve` or `round-open`
   settles it as `evaluate`, `gate` and `report` do (gated when its per-item records were stored, else not passed), so
-  the crashed project's `report` is not needed before the next round. A round that crashed during the sealed test gets
-  no signed round result; its row says `crashed`.
+  the crashed project's `report` is not needed before the next round. Both settle only after the checks that do not
+  need the settled round (the owner uid, the arguments, the sentence's campaign and round, the round's approval, a new
+  project, the campaign's state and mode policy): an op refused for one of those leaves the attempt open. A round that
+  crashed during the sealed test gets no signed round result; its row says `crashed`.
 - **Decoding mode.** A campaign pins the sampler and the seeds; the confirmation sentence names the decoding mode only
   for a campaign opened with a deployment, and the campaign report always states it. Ordinary projects' reports and
   confirmations do not (a 0.6.0 known limit).

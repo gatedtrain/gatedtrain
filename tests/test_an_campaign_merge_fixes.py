@@ -13,7 +13,8 @@
   0.7.1's host file (`launch.MAX_GPU_CAP_H`): a larger value is refused before anything is stored.
 - `campaign_approve_round` and `campaign_round_open` settle an attempt on S that a crash left open (as `evaluate`,
   `gate` and `report` do), so the crashed round is finished and the next round is approved and opened without the
-  crashed project's `report`.
+  crashed project's `report`. Each settles only after the checks that do not need the settled round, so an op refused
+  for one of those leaves the attempt open.
 - `root_docker_for` of a campaign whose set counts as rootful without a readable record answers rootful with no
   reasons instead of raising `StopIteration` out of `hello`.
 - `campaign verify` surfaces each round project's own `verify` warnings (`round_warnings`, one line per round with a
@@ -31,8 +32,10 @@ from unittest import mock
 
 from test_an_campaign_close import Close
 from test_an_campaign_regression import HOLD
+from test_an_campaign_enrol import approval, approval_sentence
 from test_an_campaign_ops import CID, START, TARGET, raw_open
 from test_an_keeper_attempts import arm
+from test_an_keeper_intake import project_id
 from gatedtrain.ainative import campaign_rules, keeper_trust, signing, verify, verify_campaign
 from gatedtrain.canonical import sha256_bytes
 from gatedtrain.ext import launch
@@ -162,15 +165,71 @@ class CrashedRoundTest(Close, unittest.TestCase):
         self.assertEqual(self.st.campaigns.rounds(CID)[0]["state"], "submitted")
         return pid
 
-    def test_round_open_settles_an_attempt_left_open_by_a_crash(self) -> None:
-        pid = self.crash_round_1()
-        self.round(2, self.model0)                                         # opens: round 1 is settled first
+    def assert_round_1_settled_and_round_2_planned(self, pid: str) -> None:
         (att,) = self.set_attempts(self.s_id)
         self.assertEqual(att["summary"]["record"]["status"], "MISSING")    # settled as not passed
         self.assertEqual([(r["n"], r["state"]) for r in self.st.campaigns.rounds(CID)],
                          [(1, "crashed"), (2, "planned")])
         self.assertIn(signing.envelope_sha256(att["settle"]),
                       {signing.envelope_sha256(e) for e in self.st.records(pid)})    # the crashed project holds it
+
+    def assert_round_1_still_open(self) -> None:
+        (att,) = self.set_attempts(self.s_id)
+        self.assertIsNone(att.get("settle"))
+        self.assertEqual([(r["n"], r["state"]) for r in self.st.campaigns.rounds(CID)], [(1, "submitted")])
+
+    def test_approve_settles_an_attempt_left_open_by_a_crash(self) -> None:
+        pid = self.crash_round_1()
+        self.round(2, self.model0)              # the approval of round 2 settles round 1 first, then round 2 opens
+        self.assert_round_1_settled_and_round_2_planned(pid)
+
+    def test_round_open_itself_settles_an_attempt_left_open_by_a_crash(self) -> None:
+        """Round 2's approval is put on record without `campaign_approve_round` (whose settle would run first), so
+        the settle that finishes round 1 here is `campaign_round_open`'s own."""
+        pid = self.crash_round_1()
+        self.st.campaigns.append_record(CID, approval(self.st.key, CID, 2))
+        self.assert_round_1_still_open()
+        pid2 = project_id("round-2")
+        self.st.open_project(pid2)
+        self.assertEqual(self.st.campaign_round_open(CID, pid2)["round"], 2)
+        self.assert_round_1_settled_and_round_2_planned(pid)
+
+    def test_an_approve_refused_for_a_reason_independent_of_attempts_leaves_the_crashed_attempt_open(self) -> None:
+        """The owner uid, the arguments, the sentence's campaign and round, the round on record, the campaign's state
+        and its mode policy are checked before the settle; a refusal for any of them commits nothing."""
+        self.crash_round_1()
+        good = approval_sentence(self.st.campaign_round_plan(CID))
+        for args, field in (((2, good, os.getuid() + 1), "peer"),            # not the owner uid
+                            ((0, good, os.getuid()), "round"),               # not a round number
+                            ((2, "", os.getuid()), "sentence"),              # no sentence
+                            ((2, good.replace(CID, "x"), os.getuid()), "sentence"),   # names another campaign
+                            ((2, good.replace("round 2", "round x"), os.getuid()), "sentence"),
+                            ((1, good, os.getuid()), "round"),               # round 1 was opened already
+                            ((3, good, os.getuid()), "round")):              # not the next round
+            with self.subTest(args=args[:2]):
+                self.assertEqual(self.refused(self.st.campaign_approve_round, CID, *args).field, field)
+                self.assert_round_1_still_open()
+
+    def test_a_round_open_refused_for_a_reason_independent_of_attempts_leaves_the_crashed_attempt_open(self) -> None:
+        pid = self.crash_round_1()
+        pid2 = project_id("round-2")
+        self.st.open_project(pid2)
+        p = self.refused(self.st.campaign_round_open, CID, pid2)          # round 2 is not approved
+        self.assertEqual(p.field, "approval")
+        self.assert_round_1_still_open()
+        self.st.campaigns.append_record(CID, approval(self.st.key, CID, 2))
+        p = self.refused(self.st.campaign_round_open, CID, pid)           # the crashed round's own project
+        self.assertEqual(p.field, "project")
+        self.assert_round_1_still_open()
+
+    def test_a_refused_campaign_policy_leaves_the_crashed_attempt_open(self) -> None:
+        self.crash_round_1()
+        good = approval_sentence(self.st.campaign_round_plan(CID))
+        with mock.patch.object(KeeperState, "_campaign_mode", return_value="same_user"), \
+                mock.patch.object(KeeperState, "_campaign_require", return_value="separate_user"):
+            p = self.refused(self.st.campaign_approve_round, CID, 2, good, os.getuid())
+        self.assertEqual(p.field, "keeper_mode")
+        self.assert_round_1_still_open()
 
     def test_a_crash_in_the_middle_of_an_abandon_pending_close_is_finished_by_the_next_close(self) -> None:
         """The person's `abandon_pending` close stops after the round's final state was committed and before its

@@ -193,7 +193,9 @@ Known limits (read before running a campaign):
   number and alpha numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both.
 - A crash in the middle of a round's sealed test leaves an open attempt. The next `campaign approve` or `round-open`
   settles it as the keeper's other ops do (gated when its per-item records were stored, else not passed), so the
-  round shows `crashed` and the next round opens without the crashed project's `report`.
+  round shows `crashed` and the next round opens without the crashed project's `report`. Both settle only after the
+  checks that do not need the settled round, so an op refused for the owner uid, its arguments, the sentence's
+  campaign or round, a missing approval, a used project or the mode policy leaves the attempt open.
 - Only the sampler, the seeds and the samples per item are pinned across rounds; the other statistical fields of a
   round registration (alpha, interval, planning effect, bootstrap) may differ between rounds.
 - What the agent sees is not a score but is not nothing: the accepted bit, the alpha numbers, the S and C wealth,

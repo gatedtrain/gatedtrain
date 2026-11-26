@@ -1351,6 +1351,21 @@ class KeeperState:
             raise _problem(CAMPAIGN_RULE, "campaign", "the campaign is not confirmed and open",
                            "confirm the campaign first (the person's step); a closed campaign takes no round")
 
+    def _check_approval_sentence(self, sentence: str, named: tuple[tuple[str, Any], ...]) -> None:
+        """Refused (AN-18) unless the approval sentence names each value of `named` (`(what, value)` pairs)."""
+        for what, value in named:
+            if not self._named(sentence, value):
+                raise _problem("AN-18", "sentence", f"the sentence does not name {what}",
+                               "show the person the campaign, the round number, the round's GPU hours estimate "
+                               "and the GPU hours left (`campaign_round_plan`), and send that sentence")
+
+    def _campaign_policy(self, doc: dict, peer_uid: int | None) -> None:
+        """The campaign's mode policy (AN-28) for `peer_uid`, checked without recording the mode: a round op checks
+        it before it settles a crashed attempt, so a refused peer leaves the attempt as it was; the op's
+        `_campaign_ready` records the mode once nothing else can refuse it."""
+        self._campaign_begin(doc["campaign_id"], self._campaign_sets(doc), peer_uid, self._campaign_require(doc),
+                             record=False)
+
     def _admit_next(self, doc: dict, rounds: list[dict]) -> int:
         """The next round's number when the earlier rounds are finished and `campaign_rules.admit_round` admits it
         (sealed attempts: granted ones only, an abandoned round does not count; the consecutive-fail cap; S and R
@@ -1412,9 +1427,12 @@ class KeeperState:
         `campaign_round_plan` shows them, whole tokens). Signs a `round_open` envelope with step `approval` into the
         campaign's records. One approval per round: the same approval again returns the one on record, another one
         is refused, and an opened round's approval is used up (`campaign_round_open` names it). An attempt on S that
-        a crash left open is settled first (`_settled_rounds`). Returns the envelope."""
+        a crash left open is settled (`_settled_rounds`) after every check that does not need it (the owner uid,
+        the arguments, the sentence's campaign and round, the rounds on record, the campaign's state and its mode
+        policy), so a refusal for any of those settles nothing, and before the checks that read the settled round
+        (`_admit_next`, and the GPU hours the sentence names). Returns the envelope."""
         with self._mutex:
-            doc = self._settled_rounds(campaign_id)
+            doc = self._sync_rounds(campaign_id)
             if peer_uid != self.owner_uid:
                 raise _problem("AN-18", "peer", "the approval did not come from the owner uid",
                                "approve the round as the user the keeper serves")
@@ -1441,15 +1459,13 @@ class KeeperState:
             if n != len(rounds) + 1:
                 raise _problem(CAMPAIGN_RULE, "round", f"round {n} is not the campaign's next round",
                                "approve the next round (`campaign_round_plan` names it)")
-            self._admit_next(doc, rounds)
+            self._check_approval_sentence(sentence, (("the campaign", campaign_id), ("the round number", n)))
+            self._campaign_policy(doc, peer_uid)
+            doc = self._settled_rounds(campaign_id)              # the checks below read the settled round
+            self._admit_next(doc, self.campaigns.rounds(campaign_id))
             plan = self._round_plan(doc, n)
-            for what, value in (("the campaign", campaign_id), ("the round number", n),
-                                ("the round's GPU hours estimate", plan["round_gpu_hours"]),
-                                ("the GPU hours left", plan["gpu_hours_left"])):
-                if not self._named(sentence, value):
-                    raise _problem("AN-18", "sentence", f"the sentence does not name {what}",
-                                   "show the person the campaign, the round number, the round's GPU hours estimate "
-                                   "and the GPU hours left (`campaign_round_plan`), and send that sentence")
+            self._check_approval_sentence(sentence, (("the round's GPU hours estimate", plan["round_gpu_hours"]),
+                                                     ("the GPU hours left", plan["gpu_hours_left"])))
             self._campaign_ready(doc, peer_uid)
             env = signing.sign(self.key, "round_open", {
                 "campaign_id": campaign_id, "round": n, "step": "approval", "sentence": sentence,
@@ -1503,10 +1519,12 @@ class KeeperState:
         consecutive-fail cap, S and R wealth, GPU reserve) and the person approved this round
         (`campaign_approve_round`). Signs the `round_open` envelope (it names the approval it uses up), stores the
         round (`planned`, start files = the chain head) and enrols the project. The same open again returns the
-        stored round. An attempt on S that a crash left open is settled first (`_settled_rounds`).
-        Returns `{round, start_files, round_open}`."""
+        stored round. An attempt on S that a crash left open is settled (`_settled_rounds`) after every check that
+        does not need it (the campaign's state, a fresh project, the person's approval of the next round number and
+        the mode policy), so a refusal for any of those settles nothing, and before `_admit_next`, which reads the
+        settled round. Returns `{round, start_files, round_open}`."""
         with self._mutex:
-            doc = self._settled_rounds(campaign_id)
+            doc = self._sync_rounds(campaign_id)
             project = self._project(project_id)
             rounds = self.campaigns.rounds(campaign_id)
             for r in rounds:
@@ -1520,11 +1538,14 @@ class KeeperState:
                     project.get("data_sha256") is not None:
                 raise _problem(CAMPAIGN_RULE, "project", "a round needs a new project: this one was enrolled before, "
                                "holds a sealed attempt or has taken in data", "open a new project for the round")
-            n = self._admit_next(doc, rounds)
+            n = len(rounds) + 1                          # the number `_admit_next` returns when it admits the round
             approval = self._round_approval(campaign_id, n)
             if approval is None:
                 raise _problem(CAMPAIGN_RULE, "approval", f"the person has not approved round {n}",
                                "ask the person to approve the round (`campaign_approve_round`), then open it")
+            self._campaign_policy(doc, peer_uid)
+            doc = self._settled_rounds(campaign_id)              # `_admit_next` reads the settled round
+            n = self._admit_next(doc, self.campaigns.rounds(campaign_id))
             self._campaign_ready(doc, peer_uid)                    # AN-28: the round project spends on S
             env = signing.sign(self.key, "round_open", {
                 "campaign_id": campaign_id, "round": n, "step": "open", "project_id": project_id,
