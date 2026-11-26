@@ -584,7 +584,9 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
 
 - **Sets.** `campaign create` splits the target file into **S** (gates each round), **C** (the closing test, run once)
   and the released rest, and each regression file into a sealed **R** set and its released rest. A campaign has at most
-  three R sets. The keeper holds every sealed row; the driver sees the released rows only.
+  three R sets. The keeper holds every sealed row; the driver sees the released rows only (through the keeper: in
+  same-user mode anything running as the user can read the keeper's state, see
+  [Campaign keeper mode](#campaign-keeper-mode)).
 - **A round** is a project that the campaign enrols (`campaign round-open`, after the person's `campaign approve`).
   The project's sealed test is on S, with the current best model as baseline. It must live under the campaign root and
   cannot be one that was enrolled before, holds a sealed attempt or took in data. A round that passes S is checked on

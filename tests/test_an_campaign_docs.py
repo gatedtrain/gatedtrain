@@ -43,6 +43,29 @@ class CampaignDocsTest(unittest.TestCase):
         for word in ("per-round approval", "max-rounds", "max-consecutive-fails", "regression"):
             self.assertIn(word, section, word)
 
+    def test_the_campaign_docs_state_the_keeper_mode(self):
+        """Claims match the observed mode (D2-D4): the README's campaign section states the separate-user guarantee
+        only for a separate-user keeper and says what same-user mode gives and how each surface states it; the guide
+        has the campaign keeper mode section; the changelog names the new fields and options."""
+        from gatedtrain.ainative.keeper import texts
+
+        readme = " ".join(_section((ROOT / "README.md").read_text(encoding="utf-8"), "## Campaigns (preview)").split())
+        self.assertNotIn("held and scored by the keeper under its own OS user", readme)
+        for word in ("separate-user mode", "same-user mode", "--accept-mode same-user", "--require-keeper-mode",
+                     "keeper_mode", texts.HEADLINE_SUFFIX_SAME_USER.strip(" ()")):
+            self.assertIn(word, readme, word)
+        guide = (ROOT / "docs" / "ai-native.md").read_text(encoding="utf-8")
+        section = " ".join(_section(guide, "### Campaign keeper mode").split())
+        for word in ("mode_seen", "require_keeper_mode", "keeper_mode", "modes_seen", "--accept-mode same-user",
+                     "--require-keeper-mode", "AN-29"):
+            self.assertIn(word, section, word)
+        self.assertNotIn("the driver sees the released rows only.", " ".join(guide.split()))
+        entry = " ".join(_section((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), "## Changes in 0.8.0").split())
+        for word in ("0.5.0 to 0.7.x", "mode_seen.json", "require_keeper_mode", "schema_version` 2",
+                     "--accept-mode same-user", "--require-keeper-mode separate-user", "report_keeper_mode"):
+            self.assertIn(word, entry, word)
+        self.assertNotIn("0.5.0 and 0.6.0 reports", entry)
+
     def test_changelog_has_a_0_7_0_entry_for_the_campaign_work(self):
         raw = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertLess(raw.index("## Changes in 0.8.0"), raw.index("## Changes in 0.6.0"))

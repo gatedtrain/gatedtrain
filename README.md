@@ -114,7 +114,7 @@ gatedtrain campaign account-gpu ROOT --round N --seconds S   # correct a round's
 gatedtrain campaign status ROOT                              # state, rounds, caps and GPU hours, never a score
 gatedtrain campaign close ROOT                               # the one test on C, then the signed report
 gatedtrain campaign report ROOT                              # print the closed campaign's signed report
-gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint FP
+gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint FP; --accept-mode same-user
 ```
 
 - **Caps and defaults.** `--max-rounds 3` (at most 8) and `--max-consecutive-fails 2`: the campaign stops being open
@@ -150,12 +150,18 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
   model's files are gone, the pack was removed), you can close with `--skip-closing-test`: the headline is then
   `closing_test_not_run`, never a PASS. `--abandon-pending` closes past a round whose regression check cannot
   complete.
-- **What it guarantees.** The sealed sets are held and scored by the keeper under its own OS user. A round set is
-  scored only for the projects the campaign enrolled, C only once, R only by the campaign's own operations and within
-  the caps you confirmed. The agent cannot change the caps, the scorer or the margins after your confirmation. The
-  closing report is signed, lists every attempt on S, C and R, and `campaign verify` replays the alpha ledgers and
-  checks the chain of models, the caps and the counts. With a keeper under another OS user and no rootful Docker
-  access, the guarantee is the one in [AI-native projects](https://github.com/gatedtrain/gatedtrain/blob/main/docs/ai-native.md#guarantee).
+- **What it guarantees.** The sealed sets are held and scored by the keeper. A round set is scored only for the
+  projects the campaign enrolled, C only once, R only by the campaign's own operations and within the caps you
+  confirmed. The agent cannot change the caps, the scorer or the margins after your confirmation through the keeper.
+  The closing report is signed, lists every attempt on S, C and R, and `campaign verify` replays the alpha ledgers and
+  checks the chain of models, the caps and the counts. With a keeper under another OS user (separate-user mode) and
+  no rootful Docker access, the guarantee is the one in [AI-native projects](https://github.com/gatedtrain/gatedtrain/blob/main/docs/ai-native.md#guarantee).
+  With a keeper under your own OS user (same-user mode, the default), the procedure is followed but the sealed sets
+  and the signing key are not protected from anything running as your user. Every `campaign` command prints the
+  keeper mode it observed, the signed report states it (`keeper_mode`; a same-user headline carries "same-user
+  keeper: procedure followed; sealed data not protected from the user's account"), `campaign verify` exits 1 on a
+  same-user result unless you pass `--accept-mode same-user`, and `campaign create --require-keeper-mode
+  separate-user` refuses a same-user keeper.
 - **Limits, stated honestly.**
   - Resolution falls with the data. With 600 sealed rows per set (a target file of about 2,400 rows, which the keeper
     takes only with `--accept-inconclusive` or a larger `--round-mde`) the smallest gain that can be seen is about
