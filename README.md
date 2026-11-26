@@ -180,7 +180,8 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
     show that a round passed S.
   - `verify` run offline cannot detect a deleted round result and binds a round result to its round by number and alpha
     numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both. Attempts exist only in the signed report.
-  - A crash that leaves an open attempt blocks the next `round-open` until the round's `report` runs.
+  - A crash during a round's sealed test leaves an open attempt; the next `campaign approve` or `round-open` settles
+    it (not passed unless its scores were stored), so the next round does not wait for the crashed round's `report`.
   - The first granted round pins the sampler, the evaluation seeds and the samples per item for every later round;
     the other statistical fields of a round's registration (alpha, interval, planning effect, bootstrap) are checked
     per registration only and may differ between rounds. Your confirmation sentence names the decoding mode (sampled
