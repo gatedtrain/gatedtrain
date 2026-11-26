@@ -15,6 +15,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from _keeper import skip_unless_linux, write_host_tree
@@ -31,6 +32,7 @@ from gatedtrain.ainative.keeper import state as state_mod
 from gatedtrain.canonical import canonical_json
 from gatedtrain.ainative.verify_campaign import (campaign_accepted_weaker, campaign_exit_ok, campaign_warnings,
                                                  verify_campaign)
+from gatedtrain.ainative import verify_campaign as vc
 from gatedtrain.errors import Refused
 
 KEEPER = os.getuid()
@@ -275,6 +277,45 @@ class CampaignVerifyModeTest(SeparateUserCampaign, unittest.TestCase):
                 "mode_sources": {**out["mode_sources"], "round_projects": ["same_user"]}}
         self.assertFalse(campaign_exit_ok(weak))
         self.assertFalse(campaign_exit_ok({**out, "effective_mode": None, "keeper_mode": None}))
+
+    def test_the_campaign_directory_writer_counts_as_the_readers_own_account(self) -> None:   # AN-29
+        """A reader under a third account (its euid injected) and a listener of the uid that wrote the campaign
+        directory: that writer is not separate from the records, so its separate-user claim is refused."""
+        self.closed_root()
+        writer = os.lstat(self.root).st_uid
+        with tv.serving(self.st, same_user=False) as sock, keeper_claims(writer, **STRONG_HELLO), \
+                mock.patch("os.geteuid", return_value=writer + 7):
+            p = self.refused_rule(verify_campaign, root=self.root, keeper=sock, fingerprint=None)
+        self.assertEqual(p.rule, modes.RULE_ATTESTATION)
+
+    def round_project(self, **fake) -> dict:
+        """`verify_campaign` of the closed campaign with round 1's project found and verified as `fake` says (its own
+        `verify` result)."""
+        rep = json.loads((self.root / "report.json").read_bytes())["record"]
+        pid = rep["rounds"][0]["project_id"]
+        out = {"fingerprint": self.fp(), "report_guarantees": [], "checked": 0, "same_user": None,
+               "mode_unknown": False, "receipt_modes": [], "effective_mode": "separate_user",
+               "require_keeper_mode": "any", **fake}
+        with mock.patch.object(vc, "_project_dirs", lambda root: {pid: self.root / "round1"}), \
+                mock.patch.object(vc, "verify_project", lambda path, **kw: dict(out)), \
+                mock.patch.object(vc, "_round_result_file", lambda path: None):
+            return self.offline()
+
+    def test_a_round_projects_own_mode_counts_in_the_effective_mode(self) -> None:
+        self.closed_root()
+        self.assertEqual(self.round_project()["effective_mode"], "separate_user")
+        out = self.round_project(effective_mode="same_user")             # the only same-user source
+        self.assertEqual((out["effective_mode"], out["mode_sources"]["round_projects"]),
+                         ("same_user", ["same_user"]))
+        self.assertFalse(campaign_exit_ok(out))
+
+    def test_a_round_projects_own_policy_holds_at_campaign_level(self) -> None:       # AN-28
+        self.closed_root()
+        with self.assertRaises(Refused) as cm:
+            self.round_project(effective_mode="same_user", require_keeper_mode="separate_user")
+        p = cm.exception.problems[0]
+        self.assertEqual(p.rule, modes.RULE_POLICY)
+        self.assertIn("a round project's registration requires", p.message)
 
     def test_a_separate_user_claim_from_the_readers_own_uid_is_refused(self) -> None:   # AN-29
         self.closed_root()

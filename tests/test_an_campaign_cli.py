@@ -461,6 +461,21 @@ class CampaignCliTest(unittest.TestCase):
         code, out, _ = run_text(["campaign", "close", str(root)])               # the keeper was asked
         self.assertEqual(out.splitlines()[0], texts.MODE_LINE["same_user"])
 
+    def test_the_stated_mode_is_weakened_by_this_clients_check(self) -> None:          # AN-29
+        """`campaign status` states the weakest of the keeper's statement and this client's check of its listener:
+        a keeper whose `campaign_status` says separate-user while the check shows the test keeper's same-user mode
+        is stated same-user."""
+        root, _doc = self.make()
+        real = KeeperClient.call
+
+        def call(client, op, project, args):
+            out = real(client, op, project, args)
+            return {**out, "keeper_mode": "separate_user"} if op == "campaign_status" else out
+        with mock.patch.object(KeeperClient, "call", call):
+            code, doc = run(["campaign", "status", str(root)])
+        self.assertEqual(code, 0, doc)
+        self.assert_mode(doc, "same_user")
+
     def test_create_with_a_requirement_the_keeper_cannot_meet_is_refused_before_anything_is_made(self) -> None:
         root, data = self.root(), self.data(6380)
         code, doc = run(self.create_args(root, data, "--no-regression-guard", "--require-keeper-mode", "separate-user"))
