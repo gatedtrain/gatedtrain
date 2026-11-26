@@ -611,7 +611,8 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   (with `--project-id`, the project's first keeper sync does). A project outside a campaign plans locally, as before.
 - **Confirmation.** The keeper signs, and the person's sentence must name, the target's and every regression file's
   sha256 and sealed sizes, the claim's scorer and direction, both margins, `max_rounds` (at most 8),
-  `max_consecutive_fails`, the GPU budget (with a per-round and a closing estimate) and every start file's sha256.
+  `max_consecutive_fails`, the GPU budget (with a per-round and a closing estimate, each above 0 and at most
+  100,000 hours, the ceiling of the host file's `gpu_cap_h`) and every start file's sha256.
   `campaign confirm` builds the sentence from `campaign_confirmation_plan`, the values the keeper will sign, never from
   the driver's `setup.json`. A campaign opened with a `deployment` (`campaign create --deployment FILE`: `{sampler,
   eval_seeds}` as the scenario pack documents it, checked with the registration's sampler and seed rules, refused

@@ -9,6 +9,8 @@
   name it could not hand on as the chain head, before the grant.
 - Constants named once: the `sha256:` id pattern (`protocol.SHA256_ID`), `ROUND_RESULT_KEYS` (`trust_stages`), the
   file-name rule and the AN-28 refusal of a requirement that is not one of `modes.REQUIREMENTS`.
+- `campaign_open` bounds `gpu_hours`, `round_gpu_hours` and `closing_gpu_hours` from above by the GPU-hour ceiling of
+  0.7.1's host file (`launch.MAX_GPU_CAP_H`): a larger value is refused before anything is stored.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from test_an_campaign_ops import CID, START, TARGET, raw_open
 from test_an_keeper_attempts import arm
 from gatedtrain.ainative import campaign_rules, keeper_trust
 from gatedtrain.canonical import sha256_bytes
+from gatedtrain.ext import launch
 from gatedtrain.ainative.keeper.state import KeeperState
 from gatedtrain.errors import Refused
 
@@ -106,6 +109,25 @@ class CandidateFileNameTest(Close, unittest.TestCase):
         p = self.refused(self.st.evaluate, pid, self.reg_hash, arm(self.model0), arm(cand))
         self.assertEqual((p.rule, p.field), (campaign_rules.RULE, "candidate.record.files"))
         self.assertEqual(self.set_attempts(self.s_id), [])                      # nothing granted
+
+
+class GpuBoundTest(StateCase):
+    def test_gpu_hours_above_the_ceiling_are_refused_before_anything_is_stored(self) -> None:
+        top = launch.MAX_GPU_CAP_H
+        for field, kw in (("gpu_hours", {"gpu_hours": top + 1}),
+                          ("gpu_hours", {"gpu_hours": 1e308}),
+                          ("round_gpu_hours", {"gpu_hours": top, "round_gpu_hours": top + 1}),
+                          ("closing_gpu_hours", {"gpu_hours": top, "closing_gpu_hours": top + 1})):
+            p = self.refused(raw_open, self.st, CID, TARGET, **kw)
+            self.assertEqual((p.rule, p.field), (campaign_rules.RULE, field), kw)
+            self.assertIn(f"{top:,}", p.message)
+            self.assertEqual((self.listing("intakes"), self.listing("sets"), self.listing("campaigns")),
+                             ([], [], []), kw)
+
+    def test_the_ceiling_itself_is_taken(self) -> None:
+        self.assertIs(KeeperState.__init__.__globals__["MAX_GPU_CAP_H"], launch.MAX_GPU_CAP_H)    # one constant
+        out = raw_open(self.st, CID, TARGET, gpu_hours=float(launch.MAX_GPU_CAP_H))
+        self.assertEqual(self.st.campaigns.get(out["campaign_id"])["gpu_hours"], launch.MAX_GPU_CAP_H)
 
 
 class NamedOnceTest(unittest.TestCase):

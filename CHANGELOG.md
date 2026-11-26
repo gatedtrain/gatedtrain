@@ -106,6 +106,8 @@ New:
   confirmation, repairs this when it starts.
 - A campaign id that is a project's id at the keeper, or a project id that is a campaign's, is refused (AN-36) before
   anything is stored: the keeper reads both from one namespace of `sha256:` ids.
+- `campaign_open` refuses (AN-36) a `gpu_hours`, `round_gpu_hours` or `closing_gpu_hours` above 100,000 hours, the
+  GPU-hour ceiling of 0.7.1's host file (`gpu_cap_h`), before anything is stored: a budget above it bounds nothing.
 - `campaign_open`, `campaign_add_regression`, `campaign_check_regression` and `campaign_close` are in `LONG_OPS`; the ops
   that may run several sealed tests (`SEQUENTIAL_TEST_OPS`: those two and `report`) wait one long deadline per test.
 - Keeper mode for campaigns (AN-27, AN-28 as for projects): every campaign op takes the mode the keeper observes for

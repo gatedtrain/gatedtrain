@@ -122,6 +122,9 @@ from ...canonical import canonical_json, sha256_bytes
 from ... import gates, imagelock
 from ...errors import Problem, Refused
 from ...registration import check_contents, check_deployment, resolved_evaluator_hash
+# The largest GPU budget or estimate a campaign takes: 0.7.1's ceiling for the host file's `gpu_cap_h` (more than one
+# 8-GPU node can burn in a year), so a campaign budget above it bounds nothing; a larger value is refused (AN-36).
+from ...ext.launch import MAX_GPU_CAP_H
 from .. import alpha_investing as ai, image_provenance, scorers, sealed_eval, signing
 from ..campaign_rules import (DEFAULT_MAX_CONSECUTIVE_FAILS, DEFAULT_MAX_ROUNDS, HARD_CEILING, RULE as CAMPAIGN_RULE,
                               MAX_FILE_NAME_CHARS, Caps, admit_round, plain_file_name, r_can_fund)
@@ -268,17 +271,18 @@ def _gpu_estimates(gpu_hours: float, max_rounds: int, round_hours: Any = None,
                    closing_hours: Any = None) -> tuple[float, float]:
     """(one round's GPU hours, the closing arms' GPU hours) of a campaign: the values given, else the budget's share
     at the plan's anchors (`ROUND_GPU_ANCHOR`, `CLOSING_GPU_ANCHOR`) after the 1.25 margin. A given value must be a
-    finite number above 0, and one round plus the closing arms must fit the budget (AN-36)."""
+    finite number above 0 and at most `MAX_GPU_CAP_H`, and one round plus the closing arms must fit the budget
+    (AN-36)."""
     share = gpu_hours / GPU_BUDGET_FACTOR / (max_rounds * ROUND_GPU_ANCHOR + CLOSING_GPU_ANCHOR)
     out = []
     for field, value, anchor in (("round_gpu_hours", round_hours, ROUND_GPU_ANCHOR),
                                  ("closing_gpu_hours", closing_hours, CLOSING_GPU_ANCHOR)):
         if value is None:
             out.append(share * anchor)
-        elif _num(value) and math.isfinite(value) and value > 0:
+        elif _num(value) and math.isfinite(value) and 0 < value <= MAX_GPU_CAP_H:
             out.append(float(value))
         else:
-            raise _problem(CAMPAIGN_RULE, field, f"{field} is not a positive number",
+            raise _problem(CAMPAIGN_RULE, field, f"{field} is not a number above 0 and at most {MAX_GPU_CAP_H:,}",
                            f"send the GPU hours estimate in hours, or leave {field} out (a share of gpu_hours)")
     if out[0] + out[1] > gpu_hours:
         raise _problem(CAMPAIGN_RULE, "gpu_hours", "the GPU budget does not cover one round plus the closing test",
@@ -886,9 +890,9 @@ class KeeperState:
             if not (_num(round_mde) and 0 < round_mde <= MAX_MARGIN):
                 raise _problem("AN-6", "round_mde", f"round_mde is not a number above 0 and at most {MAX_MARGIN}",
                                f"give the smallest round gain the sets are sized for (default {DEFAULT_ROUND_MDE:g})")
-            if not (_num(gpu_hours) and math.isfinite(gpu_hours) and gpu_hours > 0):
-                raise _problem(CAMPAIGN_RULE, "gpu_hours", "gpu_hours is not a positive number",
-                               "send the campaign's GPU budget in hours")
+            if not (_num(gpu_hours) and math.isfinite(gpu_hours) and 0 < gpu_hours <= MAX_GPU_CAP_H):
+                raise _problem(CAMPAIGN_RULE, "gpu_hours", f"gpu_hours is not a number above 0 and at most "
+                               f"{MAX_GPU_CAP_H:,}", "send the campaign's GPU budget in hours")
             settings.update(round_mde=float(round_mde), gpu_hours=float(gpu_hours))
             settings["round_gpu_hours"], settings["closing_gpu_hours"] = _gpu_estimates(
                 settings["gpu_hours"], settings["caps"]["max_rounds"], round_gpu_hours, closing_gpu_hours)
