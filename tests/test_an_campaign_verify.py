@@ -51,7 +51,7 @@ from gatedtrain.ainative.keeper.protocol import KeeperClient
 from gatedtrain.ainative.keeper.state import KEY_FILE, KeeperState
 from gatedtrain.ainative.keeper_trust import project_id as driver_project_id
 from gatedtrain.ainative.verify import (CONSISTENCY_ONLY, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, OWNER_RUN_REPORT,
-                                       SAME_USER_KEEPER, verify_project)
+                                       SAME_USER_KEEPER, SAME_USER_RECORDS, verify_project)
 from gatedtrain.ainative.verify_campaign import (CAMPAIGN_OFFLINE_LIMIT, ROUND_PROJECT_NOT_FOUND, campaign_exit_ok,
                                                  campaign_warnings, verify_campaign)
 from gatedtrain.canonical import canonical_json, sha256_bytes
@@ -763,7 +763,9 @@ class RoundProjectsVerifyTest(KeeperProject, unittest.TestCase):
         code, doc = cli_json("campaign", "verify", str(root), "--fingerprint", self.fp())
         self.assertEqual((code, doc["problems"]), (1, []), doc)          # the same-user test keeper's report
         self.assertEqual(doc["warnings"], [CAMPAIGN_OFFLINE_LIMIT, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT,
-                                           OWNER_RUN_REPORT, texts.REGRESSION_WAIVED, texts.MODE_STATED_NOTE])
+                                           OWNER_RUN_REPORT, texts.REGRESSION_WAIVED, texts.MODE_STATED_NOTE,
+                                           f"round 1 project: {SAME_USER_RECORDS}"])     # the round's own warning
+        self.assertEqual(doc["data"]["round_warnings"], [{"round": 1, "warnings": [SAME_USER_RECORDS]}])
         self.assertEqual((doc["data"]["keeper_mode"], doc["data"]["mode_sources"]["round_projects"]),
                          ("same_user", ["same_user"]))
         self.assertNotIn("accepted_weaker_mode", doc["data"])

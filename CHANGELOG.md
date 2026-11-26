@@ -141,6 +141,9 @@ New:
   round project verified into exit 0, as `verify --accept-mode same-user` does; without it, exit 0 needs a
   separate-user effective mode (same-user from any source, a round project's own evidence included, or an unknown
   mode exits 1). Without an anchor on the keeper the output warns that the mode is as stated by the holder of the key.
+  Each round project's own `verify` warnings are kept (`round_warnings`: `[{round, warnings}]`) and shown as one line
+  per round ("round N project: ...") when the campaign's own lines do not already state them; such a round keeps the
+  exit at 1.
 - Every `campaign` command that asks the keeper states the observed mode as the project commands do (D4): the mode
   line first in the text, `keeper_mode` in the `--json` data and, in same-user mode, the mode line among the JSON
   warnings. The mode is the weakest of the keeper's statement for the campaign (`hello` and `campaign_status` name the

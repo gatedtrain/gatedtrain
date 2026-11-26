@@ -16,6 +16,8 @@
   crashed project's `report`.
 - `root_docker_for` of a campaign whose set counts as rootful without a readable record answers rootful with no
   reasons instead of raising `StopIteration` out of `hello`.
+- `campaign verify` surfaces each round project's own `verify` warnings (`round_warnings`, one line per round with a
+  warning that the campaign's own lines do not already state, no per-set data), and such a round keeps the exit at 1.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from unittest import mock
 from test_an_campaign_close import Close
 from test_an_campaign_ops import CID, START, TARGET, raw_open
 from test_an_keeper_attempts import arm
-from gatedtrain.ainative import campaign_rules, keeper_trust, signing
+from gatedtrain.ainative import campaign_rules, keeper_trust, signing, verify, verify_campaign
 from gatedtrain.canonical import sha256_bytes
 from gatedtrain.ext import launch
 from gatedtrain.ainative.keeper.state import KeeperState
@@ -175,6 +177,21 @@ class RootDockerForTest(StateCase):
         raw_open(self.st, CID, TARGET)
         with mock.patch.object(KeeperState, "_check_set", return_value=True):
             self.assertEqual(self.st.root_docker_for(CID, []), (True, []))
+
+
+class RoundWarningsTest(unittest.TestCase):
+    CLEAN = {"anchor": "fingerprint", "same_user": None, "root_docker": None, "projects_verified": [1, 2],
+             "projects_not_found": [], "report_guarantees": [], "regression_guard": "checked",
+             "effective_mode": "separate_user", "keeper_mode": "separate_user", "receipt_modes": ["separate_user"],
+             "mode_unknown": False, "round_warnings": []}
+
+    def test_one_line_per_round_with_a_warning_the_campaign_does_not_state(self) -> None:
+        out = {**self.CLEAN, "round_warnings": [{"round": 2, "warnings": [verify.MODE_UNKNOWN, verify.OFFLINE_LIMIT]}]}
+        warnings = verify_campaign.campaign_warnings(out)
+        self.assertEqual([w for w in warnings if w.startswith("round ")], [f"round 2 project: {verify.MODE_UNKNOWN}"])
+        self.assertFalse(verify_campaign.campaign_exit_ok(out))
+        self.assertTrue(verify_campaign.campaign_exit_ok(self.CLEAN))
+        self.assertEqual([w for w in verify_campaign.campaign_warnings(self.CLEAN) if w.startswith("round ")], [])
 
 
 class NamedOnceTest(unittest.TestCase):

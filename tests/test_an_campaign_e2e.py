@@ -367,7 +367,8 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
         doc = self.cli("campaign", "verify", str(root), "--fingerprint", fp, want=1)
         self.assertEqual(doc["problems"], [])
         self.assertEqual(doc["warnings"], [CAMPAIGN_OFFLINE_LIMIT, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT,
-                                           OWNER_RUN_REPORT, texts.MODE_STATED_NOTE])
+                                           OWNER_RUN_REPORT, texts.MODE_STATED_NOTE,
+                                           *(f"round {n} project: {SAME_USER_RECORDS}" for n in (1, 2, 3, 4))])
         doc = self.cli("campaign", "verify", str(root), "--keeper", str(self.kp.socket), want=1)
         self.assertEqual(doc["problems"], [])
         self.assertIn(SAME_USER_KEEPER, doc["warnings"])

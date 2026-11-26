@@ -90,8 +90,9 @@ from .keeper_trust import KEEPER_BINDING, load_binding, project_account_uids
 from .project import Project, _refuse_links
 from .sealed_eval import REPORT_SCHEMA_VERSION
 from .trust_stages import ROUND_RESULT_KEYS, SCHEMA_ROUND_RESULT
-from .verify import (CONSISTENCY_ONLY, NO_KEEPER_EVIDENCE, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, ROOT_DOCKER_KEEPER,
-                     SAME_USER_KEEPER, keeper_evidence, mode_basis, report_warnings, verify_project)
+from .verify import (CONSISTENCY_ONLY, MODE_UNKNOWN, NO_KEEPER_EVIDENCE, OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT,
+                     ROOT_DOCKER_KEEPER, SAME_USER_KEEPER, keeper_evidence, mode_basis, report_warnings,
+                     verify_project)
 
 CAMPAIGN_OFFLINE_LIMIT = ("offline campaign verify cannot detect a record deleted from the campaign directory, and "
                           "binds a round result to its round by its round number, alpha numbers and time only; verify "
@@ -736,6 +737,7 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
     dirs = _project_dirs(root)
     verified, not_found, guarantees = [], [], [rep.get("sealed_guarantee")]
     round_modes: list[str | None] = []
+    round_warnings: list[dict] = []                     # each round project's own `verify` warnings (terse, no sets)
     requirements = [require]
     for r in rows:
         n = r["round"]
@@ -758,6 +760,8 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
         guarantees += out["report_guarantees"]
         round_modes.append(out.get("effective_mode"))        # each round project's own evidence (D3)
         requirements.append(out.get("require_keeper_mode"))
+        if report_warnings(out):
+            round_warnings.append({"round": n, "warnings": report_warnings(out)})
         checked += out["checked"]
         verified.append(n)
 
@@ -785,6 +789,7 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
             "campaign_id": cid, "checked": checked, "headline": headline,
             "regression_guard": "waived" if waived else "checked", "rounds": len(rows),
             "projects_verified": verified, "projects_not_found": not_found, "report_guarantees": guarantees,
+            "round_warnings": round_warnings,
             "gpu": {"keeper": {"label": GPU_KEEPER, "gpu_hours": gpu.get("keeper_gpu_hours"),
                                "source": "the keeper's signed gate records"},
                     "driver_reported": None if driver is None else {
@@ -797,7 +802,8 @@ def campaign_warnings(out: dict) -> list[str]:
     """The warnings `campaign verify` prints for a verified campaign: the anchor's limits (as `gatedtrain verify`),
     the guarantees and modes the reports and records state (`report_warnings`), the rounds whose project was not
     found, the waived regression guard, and (AN-27) without the keeper as the anchor, that the mode is as stated by
-    the holder of the key (`MODE_STATED_NOTE`)."""
+    the holder of the key (`MODE_STATED_NOTE`); then one line per round whose project's own `verify` warnings
+    (`round_warnings`) hold one that the lines before do not state."""
     warnings: list[str] = []
     if out["anchor"] == "none":
         warnings += [CONSISTENCY_ONLY, CAMPAIGN_OFFLINE_LIMIT]
@@ -816,6 +822,10 @@ def campaign_warnings(out: dict) -> list[str]:
         warnings.append(REGRESSION_WAIVED)
     if out["anchor"] != "keeper" and out.get("effective_mode") is not None:
         warnings.append(texts.MODE_STATED_NOTE)
+    for r in out.get("round_warnings") or []:          # a round project's own warnings the lines above do not state
+        extra = [w for w in r["warnings"] if w not in warnings]
+        if extra:
+            warnings.append(f"round {r['round']} project: " + "; ".join(extra))
     return warnings
 
 
@@ -829,10 +839,12 @@ def campaign_exit_ok(out: dict) -> bool:
         return False
     if out.get("effective_mode") != modes.SEPARATE_USER:
         return False
-    return not report_warnings(out) and not out["projects_not_found"]
+    return not report_warnings(out) and not out["projects_not_found"] and not out.get("round_warnings")
 
 
 def campaign_accepted_weaker(out: dict, accept: str | None) -> bool:
     """`--accept-mode same-user` for a campaign (D3), as for a project (`verify_mode.accepted_weaker`): exactly a
-    same-user result, and nothing else unverified (every submitted round's project found and verified)."""
-    return not out["projects_not_found"] and verify_mode.accepted_weaker(out, accept)
+    same-user result, and nothing else unverified (every submitted round's project found and verified, no round
+    project whose mode is unknown)."""
+    unknown = any(MODE_UNKNOWN in r["warnings"] for r in out.get("round_warnings") or [])
+    return not out["projects_not_found"] and not unknown and verify_mode.accepted_weaker(out, accept)

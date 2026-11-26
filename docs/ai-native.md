@@ -703,7 +703,10 @@ anchor, against a same-user or rootful keeper, when a report states another guar
 warning names it), when the effective mode is not separate-user (same-user from any source, a round project's own
 evidence included: the signed records state that the keeper ran as the owner's own OS user; or unknown: no signed
 record or report states a mode), or when a round project was not found; `--accept-mode same-user` turns exactly a
-same-user result with every round project verified into 0. It exits 3 on a bad signature or a mismatch.
+same-user result with every round project verified into 0. A round project's own `verify` warnings (such as its
+signed records stating the same-user mode) are kept in `round_warnings` and shown as one line per round ("round N
+project: ...") unless the campaign's lines already state them; they keep the exit at 1. It exits 3 on a bad signature
+or a mismatch.
 
 The keeper's guarantee (see [Guarantee](#guarantee)) carries a campaign clause: a campaign's round set is scored only for
 the round projects it enrolled, its closing and regression sets only by its own operations within the confirmed caps,
