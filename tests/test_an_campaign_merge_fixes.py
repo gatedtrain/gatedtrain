@@ -299,6 +299,11 @@ class NamedOnceTest(unittest.TestCase):
                 if re.search(r"^ROUND_RESULT_KEYS\s*=", p.read_text(encoding="utf-8"), re.M)]
         self.assertEqual(hits, ["ainative/trust_stages.py"])
 
+    def test_no_review_label_in_the_source(self) -> None:
+        """The source states each rule in words, not by the label of a private review item."""
+        hits = [str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if "Review Focus" in p.read_text(encoding="utf-8")]
+        self.assertEqual(hits, [])
+
     def test_the_file_name_rule_and_the_requirement_refusal_are_written_once(self) -> None:
         self.assertEqual([rel for rel in CAMPAIGN_SOURCES if "<= 255" in self.source(rel)], [])
         self.assertEqual(self.source("ainative/keeper/state.py").count('"the requirement is not one of "'), 1)

@@ -635,8 +635,8 @@ class KeeperState:
         return None
 
     def _intake_guard(self, doc: dict, rec: dict | None) -> None:
-        """Review Focus 1: a campaign's data are taken in only by a project enrolled for one of its rounds, and such a
-        project takes in its campaign's target data (set S) and nothing else (AN-16, before anything is stored)."""
+        """A campaign's data are taken in only by a project enrolled for one of its rounds, and such a project takes in
+        its campaign's target data (set S) and nothing else (AN-16, before anything is stored)."""
         campaign = self._campaign_of(rec)
         enrolment = doc.get("enrolment")
         if enrolment is not None:
@@ -2282,7 +2282,7 @@ class KeeperState:
 
     def _repair_round_results(self) -> None:
         """After a crash between storing a round result and appending it: append it to the project's and the
-        campaign's records. A round result never closes a set (Review Focus 3)."""
+        campaign's records. A round result never closes a set."""
         projects = self.dir / "projects"
         for path in sorted(projects.iterdir()) if projects.is_dir() else []:
             stored = self._read_json(f"projects/{path.name}/round_result.json", SCHEMA_STORED_ROUND_RESULT)
@@ -2484,7 +2484,7 @@ class KeeperState:
             sealed_id = doc["sealed_id"]
             self._begin(project_id, sealed_id, peer_uid, enforce=True)
             self._check_set(sealed_id)
-            rnd = self._enrolled_round(doc, rec)          # Review Focus 1: before anything else on the set
+            rnd = self._enrolled_round(doc, rec)          # enrolled projects only, before anything else on the set
             self._settle_open(sealed_id)
             if self._closed(sealed_id):
                 raise _problem("AN-16", "sealed set", "a report closed this sealed set; no further attempt is allowed "
@@ -2539,7 +2539,7 @@ class KeeperState:
                 runs, files = {}, {}
                 for arm, model_rec in (("baseline", base_rec), ("candidate", cand_rec)):   # before the grant
                     runs[arm], files[arm] = self._model_files(arm, model_rec, copies / arm)
-                if rnd is not None and files["baseline"] != rnd["start_files"]:      # Review Focus 2: the chain head
+                if rnd is not None and files["baseline"] != rnd["start_files"]:      # the baseline is the chain head
                     raise _problem("AN-8", "baseline.record.files", f"the baseline's {len(files['baseline'])} files "
                                    f"are not the {len(rnd['start_files'])} files of round {rnd['n']}'s start model "
                                    "(the campaign's chain head)", "materialise the base from the chain head the "
@@ -3242,7 +3242,7 @@ class KeeperState:
         self._sync_rounds(campaign_id)
 
     def _settle_campaign_attempts(self) -> None:
-        """At start (Review Focus 3): a campaign-owned attempt still open was cut off by a stop while it was tested;
+        """At start: a campaign-owned attempt still open was cut off by a stop while it was tested;
         it settles as not passed (MISSING), whatever records it left, so a resumed check never tests the set again."""
         for campaign_id in self.campaigns.ids():
             doc = self.campaigns.get(campaign_id)              # the store holds whatever document it was given

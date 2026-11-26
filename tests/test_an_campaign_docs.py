@@ -166,7 +166,8 @@ class CampaignReleaseNotesTest(unittest.TestCase):
         self.assertEqual(flat["guide"].count("3,404"), 1)
         for name in ("README", "tests/README"):
             self.assertNotIn("3,404", flat[name], name)
-        generic = "not bitwise reproducible across runs (observed in a repeated sampled evaluation in a second container"
+        generic = ("not bitwise reproducible across runs (observed in a repeated sampled evaluation in a second "
+                   "container")
         for name in ("README", "CHANGELOG", "guide"):
             self.assertIn(generic, flat[name], name)
 
