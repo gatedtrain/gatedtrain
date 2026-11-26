@@ -56,9 +56,10 @@ def approve(client, campaign: str, n: int) -> dict:
     return client.call("campaign_approve_round", campaign, {"round": n, "sentence": approval_sentence(plan)})
 
 
-def approve_in_process(st: KeeperState, campaign: str, n: int) -> dict:
-    """`approve` on a `KeeperState` in this process."""
-    return st.campaign_approve_round(campaign, n, approval_sentence(st.campaign_round_plan(campaign)), os.getuid())
+def approve_in_process(st: KeeperState, campaign: str, n: int, owner: int | None = None) -> dict:
+    """`approve` on a `KeeperState` in this process, as `owner` (default: the test user)."""
+    return st.campaign_approve_round(campaign, n, approval_sentence(st.campaign_round_plan(campaign)),
+                                     os.getuid() if owner is None else owner)
 
 
 def files_of(record: dict) -> list[list[str]]:

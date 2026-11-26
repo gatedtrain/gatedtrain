@@ -128,8 +128,8 @@ def _hello(keeper: Keeper, project: str | None, args: dict, peer: int) -> dict:
             root_docker, reasons = keeper.state.root_docker_for(project, reasons)
     observed = keeper.observe_mode(peer)
     seen = []
-    if keeper.state is not None and project is not None:
-        seen = keeper.state.project_modes(project)
+    if keeper.state is not None and project is not None:     # a project's set, or a campaign's sets (D2)
+        seen = keeper.state.project_modes(project) or keeper.state.campaign_modes(project)
     keeper_mode = modes.weakest(observed["mode"], *seen)
     return {
         "keeper_version": __version__,
@@ -194,13 +194,15 @@ def _campaign_open(state: KeeperState, campaign: str, args: dict, peer: int) -> 
                                no_regression_guard=args.get("no_regression_guard", False),
                                round_gpu_hours=args.get("round_gpu_hours"),
                                closing_gpu_hours=args.get("closing_gpu_hours"),
-                               deployment=args.get("deployment"))
+                               deployment=args.get("deployment"),
+                               require_keeper_mode=args.get("require_keeper_mode"), peer_uid=peer)
 
 
 def _campaign_add_regression(state: KeeperState, campaign: str, args: dict, peer: int) -> dict:
     return state.campaign_add_regression(campaign, _data(args), args["data_sha256"], name=args["name"],
                                          margin=args.get("margin", DEFAULT_REGRESSION_MARGIN),
-                                         scorer=args.get("scorer"), scorer_params=args.get("scorer_params"))
+                                         scorer=args.get("scorer"), scorer_params=args.get("scorer_params"),
+                                         peer_uid=peer)
 
 
 def _confirm(state: KeeperState, project: str, args: dict, peer: int) -> dict:
@@ -230,12 +232,13 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     "campaign_open": _state_op(_campaign_open, ("data_b64", "data_sha256", "claim", "caps", "gpu_hours",
                                                 "start_files"), ("round_mde", "accept_inconclusive",
                                                                 "no_regression_guard", "round_gpu_hours",
-                                                                "closing_gpu_hours", "deployment")),
+                                                                "closing_gpu_hours", "deployment",
+                                                                "require_keeper_mode")),
     "campaign_add_regression": _state_op(_campaign_add_regression, ("name", "data_b64", "data_sha256"),
                                          ("margin", "scorer", "scorer_params")),
     "campaign_confirm": _state_op(lambda st, pr, a, peer: st.campaign_confirm(pr, a["sentence"], peer),
                                   ("sentence",)),
-    "campaign_status": _state_op(lambda st, pr, a, peer: st.campaign_status(pr)),
+    "campaign_status": _state_op(lambda st, pr, a, peer: st.campaign_status(pr, peer)),
     "campaign_confirmation_plan": _state_op(lambda st, pr, a, peer: st.campaign_confirmation_plan(pr)),
     "campaign_records": _state_op(lambda st, pr, a, peer: st.campaign_records(pr)),
     "campaign_round_plan": _state_op(lambda st, pr, a, peer: st.campaign_round_plan(pr)),
@@ -243,17 +246,17 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     "campaign_approve_round": _state_op(lambda st, pr, a, peer: st.campaign_approve_round(
         pr, a["round"], a["sentence"], peer), ("round", "sentence")),
     "campaign_account_gpu": _state_op(lambda st, pr, a, peer: st.campaign_account_gpu(pr, a["round"],
-                                                                                    a["gpu_seconds"]),
+                                                                                    a["gpu_seconds"], peer),
                                       ("round", "gpu_seconds")),
-    "campaign_round_open": _state_op(lambda st, pr, a, peer: st.campaign_round_open(pr, a["project_id"]),
+    "campaign_round_open": _state_op(lambda st, pr, a, peer: st.campaign_round_open(pr, a["project_id"], peer),
                                      ("project_id",)),
-    "campaign_round_abandon": _state_op(lambda st, pr, a, peer: st.campaign_round_abandon(pr, a["round"]),
+    "campaign_round_abandon": _state_op(lambda st, pr, a, peer: st.campaign_round_abandon(pr, a["round"], peer),
                                         ("round",)),
     # addressed by the round's enrolled project (the `project` field is its project id), not by the campaign
     "campaign_round_base": _state_op(lambda st, pr, a, peer: st.campaign_round_base(pr)),
     "campaign_round_sizes": _state_op(lambda st, pr, a, peer: st.campaign_round_sizes(pr)),
     "campaign_check_regression": _state_op(lambda st, pr, a, peer: st.campaign_check_regression(
-        pr, a["round"], a["baseline"], a["candidate"]), ("round", "baseline", "candidate")),
+        pr, a["round"], a["baseline"], a["candidate"], peer), ("round", "baseline", "candidate")),
     "campaign_close": _state_op(lambda st, pr, a, peer: st.campaign_close(
         pr, a.get("final"), a.get("baseline"), abandon_pending=a.get("abandon_pending", False),
         skip_closing_test=a.get("skip_closing_test", False), peer_uid=peer),

@@ -823,7 +823,8 @@ class KeeperState:
                       gpu_hours: float, start_files: list, round_mde: float = DEFAULT_ROUND_MDE,
                       accept_inconclusive: bool = False, no_regression_guard: bool = False,
                       round_gpu_hours: float | None = None, closing_gpu_hours: float | None = None,
-                      deployment: dict | None = None) -> dict:
+                      deployment: dict | None = None, require_keeper_mode: str | None = None,
+                      peer_uid: int | None = None) -> dict:
         """Open a campaign on a target data file: seal S (round gates) and C (closing test), release the rest as
         training rows and store the campaign with its claim, caps, GPU budget and start files (chain head). A
         `deployment` `{sampler, eval_seeds}` (K-1) is checked with the registration's sampler and seed rules and
@@ -835,9 +836,22 @@ class KeeperState:
         argument is checked and the data are sized before anything is stored (AN-6, AN-16, AN-36). The same open
         again returns the stored result; one campaign runs per target set, whatever its id. `no_regression_guard`
         (the person's waiver, design section 5.6) records `regression: "waived"`: no regression set can be added.
+        `require_keeper_mode` (AN-28, one of `modes.REQUIREMENTS`; None: `any`) is the campaign's policy, fixed and
+        signed at the open with the mode observed for `peer_uid` (`keeper_mode`, D2): a requirement this keeper cannot
+        meet for this peer is refused before anything is stored, and every later op on the campaign's sets, its round
+        projects' included (`_require`), is held to it.
         Returns `{campaign_id, s_sealed_id, c_sealed_id, train_rows, sealed_summary, power, reused}`."""
         with self._mutex:
             _check_sha(campaign_id, "campaign", CAMPAIGN_RULE)
+            require = modes.REQUIRE_ANY if require_keeper_mode is None else require_keeper_mode
+            if require not in modes.REQUIREMENTS:
+                raise _problem(modes.RULE_POLICY, "args.require_keeper_mode", "the requirement is not one of "
+                               f"{', '.join(modes.REQUIREMENTS)}", f"send one of: {', '.join(modes.REQUIREMENTS)}")
+            if not modes.satisfies(self.observe_mode(peer_uid)["mode"], require):
+                raise _problem(modes.RULE_POLICY, "args.require_keeper_mode", f"this keeper is "
+                               f"{self.observe_mode(peer_uid)['mode']}, so it cannot serve a campaign that requires "
+                               f"{require}", "bind the campaign to a keeper under a separate OS user (`gatedtrain "
+                               "setup keeper --mode separate-user`)")
             for key, flag in (("accept_inconclusive", accept_inconclusive),
                               ("no_regression_guard", no_regression_guard)):
                 if not isinstance(flag, bool):
@@ -862,9 +876,11 @@ class KeeperState:
             if existing is not None:
                 if {k: existing.get(k) for k in settings if k != "deployment"} != \
                         {k: v for k, v in settings.items() if k != "deployment"} or \
-                        self._created_deployment(existing) != settings.get("deployment"):
+                        self._created_deployment(existing) != settings.get("deployment") or \
+                        self._campaign_require(existing) != require:
                     raise _problem(CAMPAIGN_RULE, "campaign", "this campaign is already open with other settings",
                                    "use the stored campaign (`campaign_status`), or open a new one on new data")
+                self._campaign_ready(existing, peer_uid)
                 self.campaigns.append_record(campaign_id, existing["open_envelope"])
                 return self._campaign_result(existing)
             rec = self._intake_record(data_sha256)
@@ -880,16 +896,19 @@ class KeeperState:
                 rec = self._seal_campaign(campaign_id, raw, data_sha256, settings["round_mde"],
                                           settings["claim"]["closing_margin"], accept_inconclusive)
             heads = settings["start_files"]
+            sets = [rec["sealed_id"], rec["closing_sealed_id"]]
+            mode = self._campaign_begin(campaign_id, sets, peer_uid, require)        # AN-28 before it is stored
             body = {"campaign_id": campaign_id, "target_sealed_id": rec["sealed_id"],
                     "closing_sealed_id": rec["closing_sealed_id"], **settings, "approval": "per_round",
-                    "utc": _utc_now()}
+                    "require_keeper_mode": require, "keeper_mode": mode, "utc": _utc_now()}
             env = signing.sign(self.key, "campaign_open", body)
             doc = {**body, "created_utc": body["utc"], "n_unique": rec["power"]["n_unique"],
                    "n_sealed_each": rec["power"]["n_sealed"], "train_rows": len(rec["train_rows"]),
                    "regression": "waived" if no_regression_guard else [], "status": "open", "confirmation": None,
                    "chain_head": heads, "gpu_hours_used": 0.0, "open_envelope": env}
-            del doc["utc"]
+            del doc["utc"], doc["keeper_mode"]                  # the mode at the open is the envelope's, not a state
             self.campaigns.open(campaign_id, doc)
+            self._record_campaign_mode(campaign_id, self.observe_mode(peer_uid)["mode"])    # now that it is stored
             self.campaigns.append_record(campaign_id, env)
             return self._campaign_result(doc)
 
@@ -929,7 +948,7 @@ class KeeperState:
 
     def campaign_add_regression(self, campaign_id: str, raw: bytes, data_sha256: str, *, name: str,
                                 margin: float = DEFAULT_REGRESSION_MARGIN, scorer: str | None = None,
-                                scorer_params: dict | None = None) -> dict:
+                                scorer_params: dict | None = None, peer_uid: int | None = None) -> dict:
         """Seal a regression set R from a regression file (non-inferiority plan at `margin`, design section 5.6)
         with its own scorer (default: the claim's scorer, and its parameters when `scorer` is left out); at most
         `MAX_REGRESSION_SETS` per campaign, each name once, only before the confirmation and not after the waiver.
@@ -960,6 +979,7 @@ class KeeperState:
                             (data_sha256, margin, found["scorer"], found["scorer_params"]):
                         raise _problem(CAMPAIGN_RULE, "name", "the campaign has a regression set of this name",
                                        "give each regression set its own name")
+                    self._campaign_ready(doc, peer_uid)
                     return self._regression_result(reg)
             if doc["confirmation"] is not None or doc["status"] != "open":
                 raise _problem(CAMPAIGN_RULE, "regression", "the campaign's regression sets were fixed at its confirmation",
@@ -967,6 +987,8 @@ class KeeperState:
             if len(doc["regression"]) >= MAX_REGRESSION_SETS:
                 raise _problem(CAMPAIGN_RULE, "regression", f"the campaign has {MAX_REGRESSION_SETS} regression sets, "
                                "the most it takes", "drop a regression set from the plan")
+            self._campaign_begin(campaign_id, self._campaign_sets(doc), peer_uid, self._campaign_require(doc),
+                                 record=False)                  # AN-28 before the new set is sealed
             rec = self._intake_record(data_sha256)
             if rec is not None:
                 if rec["first_project_id"] != campaign_id or rec.get("closing_sealed_id") is not None or \
@@ -980,7 +1002,9 @@ class KeeperState:
                 rec = self._seal_regression(campaign_id, raw, data_sha256, margin)
             reg = {"name": name, "data_sha256": data_sha256, "n_unique": rec["power"]["n_unique"],
                    "sealed_id": rec["sealed_id"], "n_sealed": rec["power"]["n_sealed"], "margin": margin, **found}
-            self.campaigns.update(campaign_id, {**doc, "regression": [*doc["regression"], reg]})
+            doc = {**doc, "regression": [*doc["regression"], reg]}
+            self._campaign_ready(doc, peer_uid)
+            self.campaigns.update(campaign_id, doc)
             return self._regression_result(reg)
 
     def _regression_result(self, reg: dict) -> dict:
@@ -1108,6 +1132,7 @@ class KeeperState:
             record = {**self._confirmation_values(doc), "sentence": sentence, "peer_uid": peer_uid}
             signed = [env for env in self.campaigns.records(campaign_id) if env.get("kind") == "campaign_confirmation"]
             same = [env for env in signed if {k: v for k, v in env["record"].items() if k != "utc"} == record]
+            env = None
             if same:                                      # the same confirmation again (or after a crash): adopt it
                 env = same[0]
             elif signed or doc["confirmation"] is not None:
@@ -1121,6 +1146,8 @@ class KeeperState:
                                        "claim's scorer and direction, the margins, the caps, the GPU budget, the start "
                                        "files' sha256, each regression set's name and scorer, the decoding mode and "
                                        "the options used (`campaign_confirmation_plan`), and send that sentence")
+            self._campaign_ready(doc, peer_uid)
+            if env is None:
                 env = signing.sign(self.key, "campaign_confirmation", {**record, "utc": _utc_now()})
                 self.campaigns.append_record(campaign_id, env)          # the commit point
             digest = signing.envelope_sha256(env)
@@ -1137,7 +1164,7 @@ class KeeperState:
         are not among them (they reach the driver only in the signed campaign report)."""
         return self.campaigns.records(campaign_id)
 
-    def campaign_status(self, campaign_id: str) -> dict:
+    def campaign_status(self, campaign_id: str, peer_uid: int | None = None) -> dict:
         """What the agent may see of a campaign (design section 5.5): its state, chain head, each round's shown state
         (`SHOWN_ROUND_STATES`: planned, submitted, settled or abandoned; never FAIL versus INCONCLUSIVE) and one
         `accepted` bit, the caps, the alpha wealth of S and of C, `r_can_fund` (whether every regression set's ledger
@@ -1145,7 +1172,9 @@ class KeeperState:
         was waived: one bit, so no set's wealth or which set ran low is shown) and the GPU hours used (the
         driver-reported ones plus the keeper's own, two decimals); never a score, effect, interval or status
         reason. `state` is one of `CAMPAIGN_STATES`: a campaign whose signed confirmation cannot be adopted
-        (`CampaignDamaged`) shows `damaged`, and its other ops refuse (AN-12)."""
+        (`CampaignDamaged`) shows `damaged`, and its other ops refuse (AN-12). `keeper_mode` is the campaign's mode
+        for this peer (`_campaign_mode`, AN-27) and `modes_seen` the modes recorded for it (`campaign_modes`), as
+        `hello` states them for a project; a read records nothing."""
         with self._mutex:
             try:
                 doc, damaged = self._sync_rounds(campaign_id), False
@@ -1162,7 +1191,9 @@ class KeeperState:
                 doc["confirmation"] is not None else "awaiting_confirmation"
             return {"state": shown,
                     "chain_head": doc["chain_head"], "rounds": rounds, "caps": doc["caps"], "wealth": wealth,
-                    "gpu_hours_used": _shown_hours(sum(self._gpu_seconds(doc)) / 3600.0)}
+                    "gpu_hours_used": _shown_hours(sum(self._gpu_seconds(doc)) / 3600.0),
+                    "keeper_mode": self._campaign_mode(campaign_id, self._campaign_sets(doc), peer_uid),
+                    "modes_seen": self.campaign_modes(campaign_id)}
 
     @staticmethod
     def _shown_state(r: dict) -> str:
@@ -1359,6 +1390,7 @@ class KeeperState:
             if stored is not None:
                 rec = signing.verify(stored, self.key.public_key(), kind="round_open")
                 if rec.get("sentence") == sentence:                 # the same approval again (or after a stop)
+                    self._campaign_ready(doc, peer_uid)
                     return stored
                 raise _problem(CAMPAIGN_RULE, "approval", f"round {n} was approved already",
                                "open the round with the approval on record; each round is approved once")
@@ -1375,6 +1407,7 @@ class KeeperState:
                     raise _problem("AN-18", "sentence", f"the sentence does not name {what}",
                                    "show the person the campaign, the round number, the round's GPU hours estimate "
                                    "and the GPU hours left (`campaign_round_plan`), and send that sentence")
+            self._campaign_ready(doc, peer_uid)
             env = signing.sign(self.key, "round_open", {
                 "campaign_id": campaign_id, "round": n, "step": "approval", "sentence": sentence,
                 "peer_uid": peer_uid, "round_gpu_hours": plan["round_gpu_hours"],
@@ -1383,7 +1416,7 @@ class KeeperState:
             self.campaigns.append_record(campaign_id, env)
             return env
 
-    def campaign_account_gpu(self, campaign_id: str, n: int, gpu_seconds: int) -> dict:
+    def campaign_account_gpu(self, campaign_id: str, n: int, gpu_seconds: int, peer_uid: int | None = None) -> dict:
         """The driver's GPU seconds of round n so far (AN-10: the driver's numbers, cooperative, not checked by the
         keeper), a running total from its backend's job records: the same total again changes nothing, a larger one
         replaces it, a smaller one is refused. Any round the campaign opened counts, an abandoned one too; nothing
@@ -1412,13 +1445,14 @@ class KeeperState:
             if gpu_seconds < before:
                 raise _problem("AN-10", "gpu_seconds", "gpu_seconds is below the round's total reported before",
                                "send the round's running total, not the time since the last report")
+            self._campaign_ready(doc, peer_uid, enforce=False)     # the driver's own numbers: never refused for mode
             if gpu_seconds > before or r.get("driver_gpu_seconds") is None:     # a first 0 is reported too
                 self.campaigns.put_round(campaign_id, n, {**r, "driver_gpu_seconds": gpu_seconds})
             plan = self._round_plan(doc, n)
             return {"round": n, "gpu_seconds": gpu_seconds, "source": DRIVER_REPORTED,
                     "gpu_hours_used": plan["gpu_hours_used"], "gpu_hours_left": plan["gpu_hours_left"]}
 
-    def campaign_round_open(self, campaign_id: str, project_id: str) -> dict:
+    def campaign_round_open(self, campaign_id: str, project_id: str, peer_uid: int | None = None) -> dict:
         """Open the next round of a confirmed, open campaign for a project that has taken in nothing else and held
         no attempt: the earlier rounds are finished, `campaign_rules.admit_round` admits it (sealed attempts, the
         consecutive-fail cap, S and R wealth, GPU reserve) and the person approved this round
@@ -1431,6 +1465,7 @@ class KeeperState:
             rounds = self.campaigns.rounds(campaign_id)
             for r in rounds:
                 if r["project_id"] == project_id and r["state"] == "planned":       # the same open again
+                    self._campaign_ready(doc, peer_uid)
                     self.campaigns.append_record(campaign_id, r["open_envelope"])   # lost by a stop, if so
                     self._enrol(project_id, campaign_id, r["n"], r["open_envelope"])
                     return {"round": r["n"], "start_files": r["start_files"], "round_open": r["open_envelope"]}
@@ -1444,6 +1479,7 @@ class KeeperState:
             if approval is None:
                 raise _problem(CAMPAIGN_RULE, "approval", f"the person has not approved round {n}",
                                "ask the person to approve the round (`campaign_approve_round`), then open it")
+            self._campaign_ready(doc, peer_uid)                    # AN-28: the round project spends on S
             env = signing.sign(self.key, "round_open", {
                 "campaign_id": campaign_id, "round": n, "step": "open", "project_id": project_id,
                 "start_files": doc["chain_head"], "approval_sha256": signing.envelope_sha256(approval),
@@ -1475,18 +1511,20 @@ class KeeperState:
             self._append(rel, env)
             self._signed.add(digest)
 
-    def campaign_round_abandon(self, campaign_id: str, n: int) -> dict:
+    def campaign_round_abandon(self, campaign_id: str, n: int, peer_uid: int | None = None) -> dict:
         """Abandon round n before it is submitted (no sealed attempt was granted): it spends no alpha and does not
         count as a sealed attempt. After the grant the round runs to its result (AN-36)."""
         if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
             raise _problem(CAMPAIGN_RULE, "round", "the round is not a positive whole number",
                            "send a round number it opened")
         with self._mutex:
-            self._sync_rounds(campaign_id)
+            doc = self._sync_rounds(campaign_id)
             found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
             if not found:
                 raise _problem(CAMPAIGN_RULE, "round", "the campaign has no such round", "send a round number it opened")
             r = found[0]
+            if r["state"] in ("planned", "abandoned"):         # spends nothing: never refused for mode
+                self._campaign_ready(doc, peer_uid, enforce=False)
             if r["state"] == "planned":
                 r = {**r, "state": "abandoned", "accepted": False}
                 self.campaigns.put_round(campaign_id, n, r)
@@ -1608,17 +1646,20 @@ class KeeperState:
     def root_docker_for(self, project_id: str, reasons: list[str]) -> tuple[bool, list[str]]:
         """`hello` for a project: (rootful access now or recorded on the project's set, the
         reasons: the current ones, else the recorded ones with their first time). A project the keeper does not know,
-        or one without a sealed set yet, reports the current state."""
+        or one without a sealed set yet, reports the current state. For a campaign id (D2), the campaign's sets
+        (S, C and every R) are the project's set: any of them recorded counts."""
         with self._mutex:
             doc = self._read_json(f"{self._project_rel(project_id)}/project.json", SCHEMA_PROJECT)
             sealed_id = doc.get("sealed_id") if doc is not None else None
-            if not sealed_id:
+            campaign = self.campaigns._load(project_id) if doc is None else None
+            sets = [sealed_id] if sealed_id else self._campaign_sets(campaign) if campaign is not None else []
+            if not sets:
                 return bool(reasons), list(reasons)
-            if not self._check_set(sealed_id, reasons):
+            if not any([self._check_set(x, reasons) for x in sets]):
                 return False, []
             if reasons:
                 return True, list(reasons)
-            seen = self.root_docker_seen(sealed_id) or {}
+            seen = next(r for r in (self.root_docker_seen(x) for x in sets) if r is not None)
             return True, [f"recorded on this sealed set at {seen.get('first_utc')}: {r}"
                           for r in seen.get("reasons", [])]
 
@@ -1634,19 +1675,26 @@ class KeeperState:
 
     def modes_seen(self, sealed_id: str) -> list[dict]:
         """The modes recorded on the set, `[{mode, first_utc, fingerprint}]` in first-seen order."""
-        doc = self.mode_seen(sealed_id)
+        return self._modes_in(f"{self._set_rel(sealed_id)}/mode_seen.json")
+
+    def _modes_in(self, rel: str) -> list[dict]:
+        doc = self._read_json(rel, SCHEMA_MODE_SEEN)
         return list(doc["modes"]) if doc is not None else []
+
+    def _add_mode(self, rel: str, ident: dict, mode: str) -> None:
+        """Append `mode` to the `mode_seen` record at `rel` (`ident`: whose record it is) once."""
+        if any(m["mode"] == mode for m in self._modes_in(rel)):
+            return
+        entries = [*self._modes_in(rel), {"mode": mode, "first_utc": _utc_now(),
+                                          "fingerprint": signing.fingerprint(self.key)}]
+        self._write_json(rel, {"schema": SCHEMA_MODE_SEEN, "schema_version": STATE_SCHEMA_VERSION, **ident,
+                               "modes": entries})
 
     def record_mode(self, sealed_id: str, mode: str) -> None:
         """Append `mode` to the set's `mode_seen` once (never changed or removed; a closed set is left as it is)."""
         with self._mutex:
-            if self._closed(sealed_id) or any(m["mode"] == mode for m in self.modes_seen(sealed_id)):
-                return
-            entries = [*self.modes_seen(sealed_id), {"mode": mode, "first_utc": _utc_now(),
-                                                      "fingerprint": signing.fingerprint(self.key)}]
-            self._write_json(f"{self._set_rel(sealed_id)}/mode_seen.json", {
-                "schema": SCHEMA_MODE_SEEN, "schema_version": STATE_SCHEMA_VERSION, "sealed_id": sealed_id,
-                "modes": entries})
+            if not self._closed(sealed_id):
+                self._add_mode(f"{self._set_rel(sealed_id)}/mode_seen.json", {"sealed_id": sealed_id}, mode)
 
     def _signed_modes(self, sealed_id: str) -> list[str]:
         """The `keeper_mode` of every signed claim on the set and every signed registration of a project on it, read
@@ -1688,7 +1736,15 @@ class KeeperState:
             return [m for i, m in enumerate(found) if m not in found[:i]]
 
     def _require(self, project_id: str) -> str:
-        return self._project(project_id).get("require_keeper_mode", modes.REQUIRE_ANY)
+        """The project's policy (AN-28); an enrolled round project also holds its campaign's (the stronger one wins),
+        since its ops spend on the campaign's round set."""
+        doc = self._project(project_id)
+        own = doc.get("require_keeper_mode", modes.REQUIRE_ANY)
+        enrolment = doc.get("enrolment")
+        if enrolment is None:
+            return own
+        campaign = self._campaign_require(self.campaigns.get(enrolment["campaign_id"]))
+        return modes.SEPARATE_USER if modes.SEPARATE_USER in (own, campaign) else modes.REQUIRE_ANY
 
     def _begin(self, project_id: str, sealed_id: str, peer_uid: int | None, *, enforce: bool = False) -> str:
         """Start of an op that grants, settles or states something on the set: the mode observed for this peer is
@@ -1705,6 +1761,75 @@ class KeeperState:
             self.record_mode(sealed_id, self.observe_mode(peer_uid)["mode"])
             self._peer_uid, self._mode_now = peer_uid, mode
             return mode
+
+    # ---- the keeper mode of a campaign (AN-27, AN-28; owner decision D2) -------------------------------------------
+
+    def _campaign_mode_rel(self, campaign_id: str) -> str:
+        return f"{self.campaigns._rel(campaign_id)}/mode_seen.json"
+
+    def campaign_modes_seen(self, campaign_id: str) -> list[dict]:
+        """The modes the campaign's own ops were served in (`campaigns/<hex>/mode_seen.json`), `[{mode, first_utc,
+        fingerprint}]` in first-seen order, appended once per mode and never removed."""
+        return self._modes_in(self._campaign_mode_rel(campaign_id))
+
+    @staticmethod
+    def _campaign_require(doc: dict) -> str:
+        """The campaign's policy `require_keeper_mode` (AN-28), fixed and signed at the open; `any` for a campaign
+        opened before campaigns had one."""
+        return doc.get("require_keeper_mode", modes.REQUIRE_ANY)
+
+    def _campaign_mode(self, campaign_id: str, sets: list[str], peer_uid: int | None) -> str:
+        """The campaign's mode for `peer_uid`: the weakest of this observation, the campaign's own `mode_seen` and
+        `set_mode` of each of its sets (S, whose round projects record on it too, C and every R)."""
+        seen = [m["mode"] for m in self.campaign_modes_seen(campaign_id)]
+        return modes.weakest(self.observe_mode(peer_uid)["mode"], *seen,
+                             *(self.set_mode(s, peer_uid) for s in sets))
+
+    def campaign_modes(self, campaign_id: str) -> list[str]:
+        """The modes recorded for the campaign (for `hello` and `campaign_status`, as `project_modes` for a project):
+        its own `mode_seen`, then each set's `mode_seen` and signed claims and registrations, each mode once."""
+        with self._mutex:
+            doc = self.campaigns._load(campaign_id)
+            if doc is None:
+                return []
+            found = [m["mode"] for m in self.campaign_modes_seen(campaign_id)]
+            for sealed_id in self._campaign_sets(doc):
+                found += [m["mode"] for m in self.modes_seen(sealed_id)] + self._signed_modes(sealed_id)
+            return [m for i, m in enumerate(found) if m not in found[:i]]
+
+    def _campaign_begin(self, campaign_id: str, sets: list[str], peer_uid: int | None, require: str, *,
+                        enforce: bool = True, record: bool = True) -> str:
+        """`_begin` for a campaign op (D2): the campaign's mode for this peer (`_campaign_mode`) is checked against
+        the campaign's policy `require` first when `enforce` (AN-28: a refused peer records nothing); then, when
+        `record`, the observed mode is recorded on each of `sets` and, once the campaign is stored, in the campaign's
+        own `mode_seen` (a closed campaign is left as it is); the mode is kept for the signed records and texts of
+        this op, so no campaign op states the mode of the op before it."""
+        with self._mutex:
+            mode = self._campaign_mode(campaign_id, sets, peer_uid)
+            if enforce and not modes.satisfies(mode, require):
+                raise _problem(modes.RULE_POLICY, "keeper_mode", f"this campaign requires a {require} keeper but its "
+                               f"sealed sets, as served to this peer, are {mode}",
+                               "use a keeper under a separate OS user (`gatedtrain setup keeper --mode "
+                               "separate-user`) and a new campaign, or create the campaign without "
+                               "`--require-keeper-mode`")
+            if record:
+                now = self.observe_mode(peer_uid)["mode"]
+                for sealed_id in sets:
+                    self.record_mode(sealed_id, now)
+                self._record_campaign_mode(campaign_id, now)
+            self._peer_uid, self._mode_now = peer_uid, mode
+            return mode
+
+    def _record_campaign_mode(self, campaign_id: str, mode: str) -> None:
+        """Append `mode` to the campaign's own `mode_seen` once, when the campaign is stored and not closed."""
+        doc = self.campaigns._load(campaign_id)
+        if doc is not None and doc.get("status") != "closed":
+            self._add_mode(self._campaign_mode_rel(campaign_id), {"campaign_id": campaign_id}, mode)
+
+    def _campaign_ready(self, doc: dict, peer_uid: int | None, *, enforce: bool = True) -> str:
+        """`_campaign_begin` over every set of the stored campaign `doc` under its own policy."""
+        return self._campaign_begin(doc["campaign_id"], self._campaign_sets(doc), peer_uid,
+                                    self._campaign_require(doc), enforce=enforce)
 
     # ---- signed records -------------------------------------------------------------------------------------------
 
@@ -2746,11 +2871,12 @@ class KeeperState:
                            "record round 1's sealed attempt used as its baseline, unchanged; candidate: the round's "
                            "candidate), then report again; or close the campaign with abandon_pending (the person's "
                            "step)")
-        self.campaign_check_regression(cid, n, model_0, cand)
+        self.campaign_check_regression(cid, n, model_0, cand, peer_uid=self._peer_uid)    # the report's own peer
 
     # ---- the regression guard: campaign-owned non-inferiority tests (design section 5.2, 5.6; K7) -----------------
 
-    def campaign_check_regression(self, campaign_id: str, n: int, baseline: dict, candidate: dict) -> dict:
+    def campaign_check_regression(self, campaign_id: str, n: int, baseline: dict, candidate: dict,
+                                  peer_uid: int | None = None) -> dict:
         """Round n's regression check, after its sealed attempt on S settled as passed: each regression set R is
         tested once, by the campaign (`_regression_test`: non-inferiority at the set's confirmed margin, the bid of
         the set's own ledger, the candidate against model_0, the campaign's start files). The round is accepted
@@ -2780,6 +2906,7 @@ class KeeperState:
                                "read the campaign report (`campaign_close` returns the stored one)")
             done = rnd.get("regression")
             if isinstance(done, dict) and isinstance(done.get("held"), bool):      # finished: its stored result
+                self._campaign_ready(doc, peer_uid, enforce=False)
                 self._finish_regression(campaign_id, rnd)
                 return {"held": done["held"]}
             if doc["status"] != "open" or rnd["state"] != "passed" or rnd.get("accepted") is not None:
@@ -2804,6 +2931,7 @@ class KeeperState:
                     self._check_registration(*self._regression_check_args(doc, reg_set),
                                              self._regression_registration(doc, reg_set, source, base_sha),
                                              regression=(doc, reg_set))
+            self._campaign_ready(doc, peer_uid)                    # AN-28 before the first spend; the claims' mode
             attempts, held = [], True
             for reg_set in regs:
                 mine = self._round_tests(campaign_id, reg_set, n)
@@ -3186,6 +3314,8 @@ class KeeperState:
                                                       doc["chain_head"], copies)
                         self._seal_copies(copies)
                         arms = (runs, files, copies)
+                # D2: the close's own mode for the report and its closing claims; AN-28 only when it will spend
+                self._campaign_ready(doc, peer_uid, enforce=bool(plan.get("to_test")))
                 for r in rounds:                                 # the person's abandon_pending: final, not accepted
                     if r["n"] in pending:
                         r = {**r, "accepted": False, "regression": {"held": False, "attempts": [None] * len(regs),

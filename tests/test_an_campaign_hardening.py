@@ -400,7 +400,8 @@ class DamagedCampaignTest(Close, unittest.TestCase):
         pid = self.damage(how)
         status = self.status()
         self.assertEqual(status["state"], "damaged")
-        self.assertEqual(set(status), {"state", "chain_head", "rounds", "caps", "wealth", "gpu_hours_used"})
+        self.assertEqual(set(status), {"state", "chain_head", "rounds", "caps", "wealth", "gpu_hours_used",
+                                       "keeper_mode", "modes_seen"})
         s_before = len(self.set_attempts(self.s_id))
         self.assert_damaged(self.refused(self.st.campaign_round_plan, CID))
         self.assert_damaged(self.refused(approve_in_process, self.st, CID, 2))

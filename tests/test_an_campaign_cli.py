@@ -295,7 +295,8 @@ class CampaignCliTest(unittest.TestCase):
         code, doc = run(["campaign", "status", str(root)])
         self.assertEqual(code, 0)
         data = doc["data"]
-        self.assertEqual(set(data), {"state", "chain_head", "rounds", "caps", "wealth", "gpu_hours_used", "gpu"})
+        self.assertEqual(set(data), {"state", "chain_head", "rounds", "caps", "wealth", "gpu_hours_used", "gpu",
+                                     "keeper_mode", "modes_seen"})
         self.assertEqual(set(data["gpu"]), {"budget", "used", "driver_reported", "keeper", "left",
                                             "driver_not_reported"})
 

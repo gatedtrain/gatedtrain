@@ -475,7 +475,8 @@ class CampaignOpsTest(unittest.TestCase):
         raw_regression(self.st, CID, "math", REGRESSION)
         raw_regression(self.st, CID, "other", data(3190, "o"))
         s = self.st.campaign_status(CID)
-        self.assertEqual(set(s), {"state", "chain_head", "rounds", "caps", "wealth", "gpu_hours_used"})
+        self.assertEqual(set(s), {"state", "chain_head", "rounds", "caps", "wealth", "gpu_hours_used", "keeper_mode",
+                                  "modes_seen"})                     # the mode (AN-27, D2): no score
         self.assertEqual(s["state"], "awaiting_confirmation")
         self.assertEqual(s["chain_head"], sorted([f["name"], f["sha256"]] for f in START))
         self.assertEqual(s["rounds"], [])

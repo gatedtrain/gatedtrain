@@ -647,6 +647,17 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
 - **Ordinary projects cannot register a non-inferiority or an equivalence clause** (`AN-7`, `registration.clause.type`):
   only a campaign's regression sets, which the keeper builds itself, use them.
 
+### Campaign keeper mode
+
+A campaign states the keeper mode the way a project does (AN-27 to AN-29). Every campaign op takes the mode the keeper
+observes for its own connection; an op that signs, grants or changes the campaign records it on S, C and every R set
+and in the campaign's own `mode_seen` (once per mode, never removed; a refused op records nothing), so the campaign's
+mode, the weakest of those records and of the signed claims on its sets, only gets weaker. The claims of the
+campaign's own tests on C and R state it, and `campaign_open` signs it with the campaign's policy
+`require_keeper_mode` (`any`, or `separate_user`: then every op that leads to a sealed test, on the campaign or in one
+of its round projects, is refused (AN-28) when the mode does not meet it). `campaign_status` and `hello` for the
+campaign id state `keeper_mode` and `modes_seen`.
+
 ### The signed report and `campaign verify`
 
 The report lists every round (state, reason, alpha spent and earned), the closing test on C with its effect, interval and

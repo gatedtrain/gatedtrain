@@ -104,6 +104,18 @@ New:
   confirmation, repairs this when it starts.
 - `campaign_open`, `campaign_add_regression`, `campaign_check_regression` and `campaign_close` are in `LONG_OPS`; the ops
   that may run several sealed tests (`SEQUENTIAL_TEST_OPS`: those two and `report`) wait one long deadline per test.
+- Keeper mode for campaigns (AN-27, AN-28 as for projects): every campaign op takes the mode the keeper observes for
+  its own connection, never the mode of the op before it. An op that signs, grants or changes the campaign records
+  the observed mode on every set of the campaign (S, C and each R) and in the campaign's own
+  `campaigns/<id>/mode_seen.json` (once per mode, never removed); a refused op records nothing. The campaign's mode
+  is the weakest of that record, its sets' records and the signed claims on them, so it only gets weaker. The claims
+  of the campaign's own tests on C and R state that mode. `campaign_open` signs `keeper_mode` and
+  `require_keeper_mode` (`any` or `separate_user`, fixed at the open; a requirement the keeper cannot meet for the
+  peer is refused before anything is stored); from then on every op on the campaign that leads to a sealed test, and
+  every op of its round projects (their registrations sign the stronger of the two policies), is refused (AN-28)
+  when the campaign's mode does not meet it. `campaign_status` and `hello` for a campaign id state `keeper_mode` and
+  `modes_seen` (a read records nothing); `hello` for a campaign id also states rootful access recorded on any of its
+  sets (AN-21).
 
 Changes for existing users:
 

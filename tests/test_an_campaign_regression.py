@@ -79,7 +79,15 @@ def inject(case: unittest.TestCase) -> None:
 
 
 class Campaign:
-    """A campaign over one `KeeperState` in this process; a test case mixes it in."""
+    """A campaign over one `KeeperState` in this process; a test case mixes it in. `OWNER`: the owner uid the keeper
+    serves (None: the test user's own, a same-user keeper; another uid makes the state a separate-user keeper for
+    calls that name no peer, AN-27), the uid the person's steps come from."""
+
+    OWNER: int | None = None
+
+    @property
+    def owner(self) -> int:
+        return os.getuid() if self.OWNER is None else self.OWNER
 
     def setUp_campaign(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -88,13 +96,13 @@ class Campaign:
         self.dir = self.tmp / "state"
         self.dir.mkdir(mode=0o700)
         inject(self)
-        self.st = KeeperState(self.dir, owner_uid=os.getuid())
+        self.st = KeeperState(self.dir, owner_uid=self.owner)
         self.addCleanup(lambda: self.st.close())
         self.models = 0
 
     def restart(self) -> None:
         self.st.close()
-        self.st = KeeperState(self.dir, owner_uid=os.getuid())
+        self.st = KeeperState(self.dir, owner_uid=self.owner)
 
     def refused(self, fn, *a, **kw):
         with self.assertRaises(Refused) as cm:
@@ -126,8 +134,9 @@ class Campaign:
 
     # the campaign
     def campaign(self, prefixes=PREFIXES, max_rounds: int = 3, max_fails: int = 2, deployment: dict | None = None,
-                 dep: dict | None = None) -> None:
-        """`deployment`: given at the open (K-1); `dep`: the deployment the rounds register (default `DEP`)."""
+                 dep: dict | None = None, require: str | None = None) -> None:
+        """`deployment`: given at the open (K-1); `dep`: the deployment the rounds register (default `DEP`);
+        `require`: the campaign's `require_keeper_mode` (AN-28)."""
         self.prefixes = prefixes
         self.dep = dep
         table = {}
@@ -140,19 +149,20 @@ class Campaign:
                    "round_margin": ROUND_MARGIN, "closing_margin": 0.0},
             caps={"max_rounds": max_rounds, "max_consecutive_fails": max_fails}, gpu_hours=4.0,
             start_files=[{"name": os.path.basename(f["path"]), "sha256": f["sha256"]} for f in self.model0["files"]],
-            accept_inconclusive=True, **({} if deployment is None else {"deployment": deployment}))
+            accept_inconclusive=True, **({} if deployment is None else {"deployment": deployment}),
+            **({} if require is None else {"require_keeper_mode": require}))
         self.s_id, self.train = opened["s_sealed_id"], opened["train_rows"]
         self.r_ids = {}
         for prefix in prefixes:
             raw = regression_data(prefix)
             self.r_ids[prefix] = self.st.campaign_add_regression(CID, raw, sha256_bytes(raw), name=NAMES[prefix],
                                                                  margin=R_MARGIN)["regression_sealed_id"]
-        self.st.campaign_confirm(CID, sentence_for(self.st.campaigns.get(CID)), os.getuid())
+        self.st.campaign_confirm(CID, sentence_for(self.st.campaigns.get(CID)), self.owner)
 
     def round(self, n: int, base: dict) -> str:
         pid = project_id(f"round-{n}")
         self.st.open_project(pid)
-        approve_in_process(self.st, CID, n)
+        approve_in_process(self.st, CID, n, self.owner)
         self.st.campaign_round_open(CID, pid)
         a = intake_args(TOY)
         self.st.intake(pid, base64.b64decode(a["data_b64"]), a["data_sha256"])
