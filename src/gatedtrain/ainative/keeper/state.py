@@ -17,6 +17,11 @@ Layout under the state directory (every file mode 0600, every directory 0700, ne
   `campaigns/<hex>/registrations/<hash hex>.json`: the campaign's own registrations (a regression set's
   non-inferiority test, `campaign_check_regression`) with their envelopes. A round's document notes its regression
   check as `regression` `{held, attempts, round_result_sha256}` once the check finished.
+  `campaigns/<hex>/mode_seen.json`: each keeper mode (AN-27) an op on the campaign was served in, with the first time
+  and the key fingerprint, appended once per mode and never removed (`_record_campaign_mode`; written once the
+  campaign document exists, never for a closed campaign). `campaigns/<hex>/models/<name>.json`: the model records the
+  keeper kept at `evaluate` for the campaign's own tests (`_keep_round_models`: `model_0`, the start model, and
+  `round-<n>`, each round's candidate), which every regression and closing test runs on.
   `campaigns/<hex>/report.json`: the signed campaign report (`campaign_close`, K8), the commit point of the close; its
   sets are closed before it is written, and a start finishes a close that stopped after it (status `closed`, the
   report in the campaign's records). From the first closing test on, the campaign's status is `closing`: no round
@@ -728,8 +733,8 @@ class KeeperState:
                            f"many released), plus {per_set:,} for each regression set at the default margin; short "
                            f"by {s['more']:,}. With these rows S and C get {each:,} sealed "
                            f"items each, which can see a gain of about {points} points (accept_inconclusive)",
-                           f"add {s['more']:,} labelled rows, or send accept_inconclusive true, which plans S and C for "
-                           f"the largest effect these rows support (about {points} points) and says so in every "
+                           f"add {s['more']:,} labelled rows, or send accept_inconclusive true, which plans S and C "
+                           f"for the largest effect these rows support (about {points} points) and says so in every "
                            "report")
         s_id, c_id = self._store_set(s["s"]), self._store_set(s["c"])
         sealed_hashes = set(s["s_input_hashes"]) | set(s["c_input_hashes"])
@@ -798,14 +803,16 @@ class KeeperState:
     def _campaign_caps(caps: Any) -> dict:
         if not isinstance(caps, dict) or set(caps) != {"max_rounds", "max_consecutive_fails"} or \
                 not all(isinstance(v, int) and not isinstance(v, bool) for v in caps.values()):
-            raise _problem(CAMPAIGN_RULE, "caps", "the caps are not {max_rounds, max_consecutive_fails} as whole numbers",
+            raise _problem(CAMPAIGN_RULE, "caps",
+                           "the caps are not {max_rounds, max_consecutive_fails} as whole numbers",
                            f"send max_rounds (default {DEFAULT_MAX_ROUNDS}) and max_consecutive_fails (default "
                            f"{DEFAULT_MAX_CONSECUTIVE_FAILS})")
         if not 1 <= caps["max_rounds"] <= HARD_CEILING:
             raise _problem(CAMPAIGN_RULE, "caps.max_rounds", f"max_rounds is not from 1 to {HARD_CEILING}",
                            f"choose at most {HARD_CEILING} rounds (default {DEFAULT_MAX_ROUNDS})")
         if not 1 <= caps["max_consecutive_fails"] <= caps["max_rounds"]:
-            raise _problem(CAMPAIGN_RULE, "caps.max_consecutive_fails", "max_consecutive_fails is not from 1 to max_rounds",
+            raise _problem(CAMPAIGN_RULE, "caps.max_consecutive_fails",
+                           "max_consecutive_fails is not from 1 to max_rounds",
                            f"choose a number from 1 to max_rounds (default {DEFAULT_MAX_CONSECUTIVE_FAILS})")
         return {"max_rounds": caps["max_rounds"], "max_consecutive_fails": caps["max_consecutive_fails"]}
 
@@ -1008,7 +1015,8 @@ class KeeperState:
                     self._campaign_ready(doc, peer_uid)
                     return self._regression_result(reg)
             if doc["confirmation"] is not None or doc["status"] != "open":
-                raise _problem(CAMPAIGN_RULE, "regression", "the campaign's regression sets were fixed at its confirmation",
+                raise _problem(CAMPAIGN_RULE, "regression",
+                               "the campaign's regression sets were fixed at its confirmation",
                                "open a new campaign on new data for other regression sets")
             if len(doc["regression"]) >= MAX_REGRESSION_SETS:
                 raise _problem(CAMPAIGN_RULE, "regression", f"the campaign has {MAX_REGRESSION_SETS} regression sets, "
@@ -1419,7 +1427,8 @@ class KeeperState:
                                "characters", "send the plain sentence that was shown to the user")
             rounds = self.campaigns.rounds(campaign_id)
             if any(r["n"] == n for r in rounds):
-                raise _problem(CAMPAIGN_RULE, "round", f"round {n} was opened already; an approval serves one round once",
+                raise _problem(CAMPAIGN_RULE, "round",
+                               f"round {n} was opened already; an approval serves one round once",
                                "approve the next round (`campaign_round_plan` names it)")
             stored = self._round_approval(campaign_id, n)
             if stored is not None:
@@ -1468,11 +1477,13 @@ class KeeperState:
         with self._mutex:
             doc = self._sync_rounds(campaign_id)
             if doc["status"] != "open":
-                raise _problem(CAMPAIGN_RULE, "campaign", "the campaign is closing or closed, so it takes no more GPU time",
+                raise _problem(CAMPAIGN_RULE, "campaign",
+                               "the campaign is closing or closed, so it takes no more GPU time",
                                "report GPU time before the campaign is closed")
             found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
             if not found:
-                raise _problem(CAMPAIGN_RULE, "round", "the campaign has no such round", "send a round number it opened")
+                raise _problem(CAMPAIGN_RULE, "round",
+                               "the campaign has no such round", "send a round number it opened")
             r = found[0]
             if self._project(r["project_id"]).get("enrolment") != {"campaign_id": campaign_id, "round": n}:
                 raise _damaged(f"{self._project_rel(r['project_id'])}/project.json")
@@ -1557,7 +1568,8 @@ class KeeperState:
             doc = self._sync_rounds(campaign_id)
             found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
             if not found:
-                raise _problem(CAMPAIGN_RULE, "round", "the campaign has no such round", "send a round number it opened")
+                raise _problem(CAMPAIGN_RULE, "round",
+                               "the campaign has no such round", "send a round number it opened")
             r = found[0]
             if r["state"] in ("planned", "abandoned"):         # spends nothing: never refused for mode
                 self._campaign_ready(doc, peer_uid, enforce=False)
@@ -1565,7 +1577,8 @@ class KeeperState:
                 r = {**r, "state": "abandoned", "accepted": False}
                 self.campaigns.put_round(campaign_id, n, r)
             if r["state"] != "abandoned":
-                raise _problem(CAMPAIGN_RULE, "round", f"round {n} was submitted (a sealed attempt was granted), so it can "
+                raise _problem(CAMPAIGN_RULE, "round",
+                               f"round {n} was submitted (a sealed attempt was granted), so it can "
                                "no longer be abandoned", "gate the attempt; its result settles the round")
             return {"round": n, "state": "abandoned"}
 
@@ -1589,7 +1602,8 @@ class KeeperState:
                 raise _damaged(f"{self._project_rel(project_id)}/project.json")
             rnd = found[0]
             if doc["status"] != "open" or rnd["state"] != "planned":
-                raise _problem(CAMPAIGN_RULE, "round", f"round {rnd['n']} is not a planned round of an open campaign, so "
+                raise _problem(CAMPAIGN_RULE, "round",
+                               f"round {rnd['n']} is not a planned round of an open campaign, so "
                                "it has no base to train from", "open the next round for a new project")
             return {"round": rnd["n"], "files": [{"name": name, "sha256": sha} for name, sha in rnd["start_files"]]}
 
@@ -1695,7 +1709,9 @@ class KeeperState:
                 return False, []
             if reasons:
                 return True, list(reasons)
-            seen = next(r for r in (self.root_docker_seen(x) for x in sets) if r is not None)
+            seen = next((r for r in (self.root_docker_seen(x) for x in sets) if r is not None), None)
+            if seen is None:                     # a set counted as rootful without its record: no reasons to show
+                return True, []
             return True, [f"recorded on this sealed set at {seen.get('first_utc')}: {r}"
                           for r in seen.get("reasons", [])]
 
@@ -2870,7 +2886,8 @@ class KeeperState:
             self._write_json(self._campaign_model_rel(campaign_id, "model_0"), {
                 "schema": SCHEMA_CAMPAIGN_MODEL, "schema_version": STATE_SCHEMA_VERSION, "arm": arm_})
             return arm_
-        raise _problem(CAMPAIGN_RULE, "regression", "the keeper holds no record of the campaign's start model (model_0), "
+        raise _problem(CAMPAIGN_RULE, "regression",
+                       "the keeper holds no record of the campaign's start model (model_0), "
                        "so it cannot run the campaign's tests", "send baseline: the record a round's sealed attempt "
                        "on the start files used as its baseline, unchanged (`campaign_check_regression`); or close "
                        "the campaign with abandon_pending or skip_closing_test (the person's step)")
@@ -2935,15 +2952,18 @@ class KeeperState:
             doc = self._sync_rounds(campaign_id)
             regs = doc["regression"] if isinstance(doc["regression"], list) else []
             if not regs:
-                raise _problem(CAMPAIGN_RULE, "regression", "the campaign has no regression sets (the person waived the "
+                raise _problem(CAMPAIGN_RULE, "regression",
+                               "the campaign has no regression sets (the person waived the "
                                "guard), so a round's result is final at its round test",
                                "write the round result (`report`)")
             found = [r for r in self.campaigns.rounds(campaign_id) if r["n"] == n]
             if not found:
-                raise _problem(CAMPAIGN_RULE, "round", "the campaign has no such round", "send a round number it opened")
+                raise _problem(CAMPAIGN_RULE, "round",
+                               "the campaign has no such round", "send a round number it opened")
             rnd = found[0]
             if doc["status"] != "open":
-                raise _problem(CAMPAIGN_RULE, "campaign", "the campaign is closing or closed; its sets take no further test",
+                raise _problem(CAMPAIGN_RULE, "campaign",
+                               "the campaign is closing or closed; its sets take no further test",
                                "read the campaign report (`campaign_close` returns the stored one)")
             done = rnd.get("regression")
             if isinstance(done, dict) and isinstance(done.get("held"), bool):      # finished: its stored result
@@ -2951,7 +2971,8 @@ class KeeperState:
                 self._finish_regression(campaign_id, rnd)
                 return {"held": done["held"]}
             if doc["status"] != "open" or rnd["state"] != "passed" or rnd.get("accepted") is not None:
-                raise _problem(CAMPAIGN_RULE, "round", f"round {n} has no sealed attempt that settled as passed and waits "
+                raise _problem(CAMPAIGN_RULE, "round",
+                               f"round {n} has no sealed attempt that settled as passed and waits "
                                "for its regression check; regression sets are tested only after a round test passed",
                                "evaluate and gate the round's attempt first; a round whose test did not pass is final")
             s_att = [a for a in self._attempts(doc["target_sealed_id"]) if a["attempt_id"] == rnd["attempt_id"]]
@@ -3062,7 +3083,8 @@ class KeeperState:
         cap = doc["caps"]["max_rounds"]
         if len(mine) >= cap + 1 or sum(a.get("purpose") == purpose for a in mine) >= \
                 (cap if purpose == "round" else 1):
-            raise _problem(CAMPAIGN_RULE, "regression", f"a regression set takes at most {cap + 1} tests in this campaign "
+            raise _problem(CAMPAIGN_RULE, "regression",
+                           f"a regression set takes at most {cap + 1} tests in this campaign "
                            f"(one per round, max_rounds {cap}, and one closing test), and its tests of this kind "
                            "are used up", "nothing more can be tested on the regression sets; close the campaign")
         reg = self._regression_registration(doc, reg_set, source, base_sha)
@@ -3625,7 +3647,8 @@ class KeeperState:
             if m["mode"] not in first or m["first_utc"] < first[m["mode"]]:
                 first[m["mode"]] = m["first_utc"]
         mode_rows = [{"mode": m, "first_utc": t} for m, t in sorted(first.items(), key=lambda kv: kv[1])]
-        ledgers = {"s": {"sealed_id": doc["target_sealed_id"], "attempts": self._export_ledger(doc["target_sealed_id"])},
+        ledgers = {"s": {"sealed_id": doc["target_sealed_id"],
+                         "attempts": self._export_ledger(doc["target_sealed_id"])},
                    "c": {"sealed_id": doc["closing_sealed_id"],
                          "attempts": self._export_ledger(doc["closing_sealed_id"])},
                    "regression": [{"name": x["name"], "sealed_id": x["sealed_id"], "margin": x["margin"],

@@ -14,6 +14,8 @@
 - `campaign_approve_round` and `campaign_round_open` settle an attempt on S that a crash left open (as `evaluate`,
   `gate` and `report` do), so the crashed round is finished and the next round is approved and opened without the
   crashed project's `report`.
+- `root_docker_for` of a campaign whose set counts as rootful without a readable record answers rootful with no
+  reasons instead of raising `StopIteration` out of `hello`.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from test_an_campaign_close import Close
 from test_an_campaign_ops import CID, START, TARGET, raw_open
@@ -165,6 +168,13 @@ class CrashedRoundTest(Close, unittest.TestCase):
                          [(1, "crashed"), (2, "planned")])
         self.assertIn(signing.envelope_sha256(att["settle"]),
                       {signing.envelope_sha256(e) for e in self.st.records(pid)})    # the crashed project holds it
+
+
+class RootDockerForTest(StateCase):
+    def test_a_rootful_set_without_its_record_answers_rootful_with_no_reasons(self) -> None:
+        raw_open(self.st, CID, TARGET)
+        with mock.patch.object(KeeperState, "_check_set", return_value=True):
+            self.assertEqual(self.st.root_docker_for(CID, []), (True, []))
 
 
 class NamedOnceTest(unittest.TestCase):
