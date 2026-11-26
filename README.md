@@ -138,10 +138,13 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
     grows further. Tests on such sets most likely end INCONCLUSIVE.
   - A candidate whose answers on R equal the start model's exactly gets a zero-width interval, which is INCONCLUSIVE,
     and counts as not held; its test also costs R's alpha wealth.
-  - Approvals and confirmations are cooperative: they are only as strong as your OS account. GPU hours are
-    driver-reported (the keeper adds the hours it saw itself); the per-round project cap (1.5 times the estimate) and
-    the backend budget setting are the driver's job and are not wired yet. The hours the agent sees include the
-    keeper's own, which grow when it tests the regression sets, so they also show that a round passed S.
+  - Approvals and confirmations are cooperative: they are only as strong as your OS account. The driver's GPU hours
+    are driver-reported: a round project's `report` stage sends the seconds its backend recorded for its jobs, and
+    `gatedtrain campaign account-gpu ROOT --round N --seconds S` corrects a round's running total (the keeper adds
+    the hours it saw itself and does not check the driver's). `campaign status` and the report show both parts and
+    their sum against the budget. The per-round project cap (1.5 times the estimate) and the backend budget setting
+    are the driver's job and are not wired yet. The hours the agent sees include the keeper's own, which grow when it
+    tests the regression sets, so they also show that a round passed S.
   - `verify` run offline cannot detect a deleted round result and binds a round result to its round by number and alpha
     numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both. Attempts exist only in the signed report.
   - A crash that leaves an open attempt blocks the next `round-open` until the round's `report` runs.

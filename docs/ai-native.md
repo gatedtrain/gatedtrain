@@ -435,8 +435,13 @@ and the closing set at most once. `verify` still accepts the revision 25 text of
   other statistical fields of a round registration (alpha, interval, planning effect, bootstrap) are checked per
   registration and may differ between rounds.
 - **Cooperative parts.** The person's confirmation and approvals are only as strong as the user's account.
-  `campaign_account_gpu` takes driver-reported GPU seconds; the per-round GPU cap (1.5 times the estimate) and the
-  backend budget setting are the driver's job and not wired yet. The GPU hours that `campaign_status` and
+  `campaign_account_gpu` takes driver-reported GPU seconds as a round's running total: an enrolled round project's
+  `report` stage sends the seconds its backend recorded for its jobs (`KeeperTrust.account_round_gpu`, before it
+  asks for the round result; a refusal, such as a larger total on record, is a warning on stderr and does not block
+  the round result), and `gatedtrain campaign account-gpu ROOT --round N --seconds S` is the person's correction.
+  `campaign status` and the report text label the keeper's own hours and the driver-reported ones and add both
+  against the budget. The per-round GPU cap (1.5 times the estimate) and the backend budget setting
+  are the driver's job and not wired yet. The GPU hours that `campaign_status` and
   `campaign_round_plan` show include the keeper's own inference time, which grows when it tests the regression sets,
   so they reveal that a round passed S (as the alpha numbers do). The GPU budget is fixed at the confirmation; a
   larger budget needs a new campaign.

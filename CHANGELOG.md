@@ -13,8 +13,8 @@ than 0.8.0 does not serve the campaign ops.
 
 New:
 
-- `gatedtrain campaign create | add-regression | confirm | approve | round-open | abandon | status | close | report |
-  verify`: several rounds of improving one model against sealed sets that the keeper holds (S for the rounds, C once at
+- `gatedtrain campaign create | add-regression | confirm | approve | round-open | abandon | status | account-gpu |
+  close | report | verify`: several rounds of improving one model against sealed sets that the keeper holds (S for the rounds, C once at
   the close, R regression sets), with per-round approval, signed caps, a signed closing report and a verifier.
 - Keeper ops `campaign_open`, `campaign_add_regression`, `campaign_confirmation_plan`, `campaign_confirm`,
   `campaign_round_plan`, `campaign_approve_round`, `campaign_round_open`, `campaign_round_abandon`,
@@ -41,6 +41,13 @@ New:
   round, round 1 too, must register that deployment (AN-8). Without `--deployment` the sentence says "decoding mode
   not pinned until round 1", and the first granted round pins the sampler, the evaluation seeds and the samples per
   item for every later round, as before. gatedtrain itself knows no pack's sampler: the file comes from the pack.
+- An enrolled round project's `report` stage sends the round's driver GPU seconds (the sum its backend recorded for
+  its jobs, `KeeperTrust.account_round_gpu`) to `campaign_account_gpu` as the round's running total before it asks
+  for the round result, so the keeper's GPU reserve sees them (the G3 dry run reported them by hand); a refusal is a
+  warning on stderr, never a blocked round result. `gatedtrain campaign account-gpu ROOT --round N --seconds S` is
+  the person's correction, labelled driver-reported. `campaign status` (text and a `gpu` block in `--json`) and the
+  report text show the driver-reported and the keeper's own hours, labelled, and their sum against the budget (the
+  report text used to show the keeper's hours alone against the whole budget).
 - The campaign report states the estimand: `decoding` holds the pinned deployment, `pinned_by` (`confirmation`,
   `first_round`, or null when no round was granted) and the line "decoding: sampled, temperature 0.7, top_p 1,
   max_new_tokens 1024, 4 samples per item (seeds 11, 12, 13, 14); scores estimate the expected score under this
@@ -100,8 +107,9 @@ Known limits (read before running a campaign):
 - What the agent sees is not a score but is not nothing: the accepted bit, the alpha numbers, the S and C wealth,
   `r_can_fund` and the GPU hours (which include the keeper's own time on the regression sets) tell a round that
   failed on S from one that failed on R.
-- GPU hours are driver-reported; the per-round project GPU cap (1.5 times the estimate) and the backend budget setting
-  are the driver's job and not yet wired. The GPU budget is fixed at the confirmation.
+- GPU hours are driver-reported: the keeper does not check the seconds a round project's report sends; the per-round
+  project GPU cap (1.5 times the estimate) and the backend budget setting are the driver's job and not yet wired. The
+  GPU budget is fixed at the confirmation.
 - The confirmation names the decoding mode only for a campaign created with `--deployment`; otherwise it says that
   the mode is not pinned until round 1, and only the report states it. Ordinary projects' reports and confirmations
   do not state the decoding mode (the 0.6.0 known limit stays).

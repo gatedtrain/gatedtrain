@@ -464,6 +464,23 @@ class KeeperTrust:
         self.sync()
         return record
 
+    def account_round_gpu(self) -> dict | None:
+        """For a project enrolled in a campaign round: send the driver's GPU seconds of this round project so far to
+        the keeper as the round's running total (`campaign_account_gpu`; AN-10: driver-reported, cooperative, not
+        checked by the keeper). The seconds are the sum the project's backend recorded for its jobs
+        (`backend_compute`), never the driver's wall clock. The round and the campaign come from the project's signed
+        `round_open` receipt (brought in by `sync`). Returns the keeper's answer, None for a project that is not
+        enrolled. The same total again changes nothing; the keeper refuses a total below the one it holds."""
+        self.sync()
+        opened = self.receipt("round_open", step="open", project_id=self.binding.project_id)
+        if opened is None:
+            return None
+        rec = opened["record"]
+        gpu_seconds = backend_compute(self.project)["gpu_seconds"]
+        self.check()
+        return self.client.call("campaign_account_gpu", rec["campaign_id"],
+                                {"round": rec["round"], "gpu_seconds": gpu_seconds})
+
     def chain_head(self) -> list[dict]:
         """The files `[{name, sha256}]` this round project's baseline must list (`campaign_round_base`, K15): the
         campaign's chain head when the round was opened (round 1: the start files). Refused (AN-35) by the keeper when

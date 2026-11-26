@@ -1156,18 +1156,34 @@ def cmd_campaign_abandon(args) -> int:
     return _kfinish(args, result, f"round {result['round']} abandoned\n")
 
 
+def _gpu_line(used: float, budget: float, driver: float, keeper: float) -> str:
+    """The campaign's GPU hours with each part labelled (G3 finding 4): the keeper's own from its signed records and
+    the driver-reported ones, which the keeper does not check, against the whole budget."""
+    return (f"GPU hours: {used:g} used of {budget:g} (driver-reported {driver:g}, not checked by the keeper; keeper "
+            f"{keeper:g}, from its signed records)")
+
+
 def cmd_campaign_status(args) -> int:
-    """The agent-visible view only (design section 5.5): states, caps, wealth and GPU hours, never a score."""
+    """The agent-visible view only (design section 5.5): states, caps, wealth and GPU hours, never a score. The GPU
+    hours are split into the driver-reported and the keeper's own (`campaign_round_plan`), against the budget; a
+    damaged campaign shows its state without them."""
     from .ainative.campaign_client import CampaignTrust
 
     try:
-        status = CampaignTrust(Path(args.root)).status()
+        trust = CampaignTrust(Path(args.root))
+        status = trust.status()
+        plan = trust.round_plan() if status["state"] != "damaged" else None
     except Refused as exc:
         return _krefuse(args, exc.problems)
     except OSError as exc:
         return _krefuse(args, [_campaign_os_problem(exc)])
+    gpu = None if plan is None else {"budget": plan["gpu_hours"], "used": plan["gpu_hours_used"],
+                                     "driver_reported": plan["driver_gpu_hours"], "keeper": plan["keeper_gpu_hours"],
+                                     "left": plan["gpu_hours_left"]}
     lines = [f"state: {status['state']}",
-             f"GPU hours used (driver-reported plus the keeper's own): {status['gpu_hours_used']:g}",
+             f"GPU hours used (driver-reported plus the keeper's own): {status['gpu_hours_used']:g}" if gpu is None
+             else _gpu_line(gpu["used"], gpu["budget"], gpu["driver_reported"], gpu["keeper"])
+             + f"; {gpu['left']:g} left",
              f"caps: {status['caps']['max_rounds']} rounds, stop after {status['caps']['max_consecutive_fails']} "
              "that did not pass in a row"]
     for r in status["rounds"]:
@@ -1177,7 +1193,25 @@ def cmd_campaign_status(args) -> int:
         "" if w["r_can_fund"] is None else
         f"; regression sets {'can' if w['r_can_fund'] else 'cannot'} fund another round and the closing test"))
     lines.append("chain head: " + ", ".join(f"{n} {s}" for n, s in status["chain_head"]))
-    return _kfinish(args, status, "\n".join(lines) + "\n")
+    return _kfinish(args, {**status, "gpu": gpu}, "\n".join(lines) + "\n")
+
+
+def cmd_campaign_account_gpu(args) -> int:
+    """The driver's GPU seconds of round N so far, as a running total from its backend's job records (AN-10:
+    driver-reported, cooperative, not checked by the keeper). A round project's `report` stage sends this itself;
+    the command is for a correction or a round whose project did not reach its report. A total below the one on
+    record is refused."""
+    from .ainative.campaign_client import CampaignTrust
+
+    try:
+        out = CampaignTrust(Path(args.root)).account_gpu(args.round, args.seconds)
+    except Refused as exc:
+        return _krefuse(args, exc.problems)
+    except OSError as exc:
+        return _krefuse(args, [_campaign_os_problem(exc)])
+    return _kfinish(args, out, f"round {out['round']}: {out['gpu_seconds']} GPU seconds, {out['source']} (not checked by "
+                               f"the keeper); the campaign has used {out['gpu_hours_used']:g} GPU hours, "
+                               f"{out['gpu_hours_left']:g} left\n")
 
 
 def _campaign_arm(path: str | None, field: str) -> dict | None:
@@ -1215,7 +1249,11 @@ def _report_lines(rec: dict) -> list[str]:
             lines.append(f"regression set {reg.get('name')}: not tested ({reg.get('not_tested')})")
     gpu = rec.get("gpu") or {}
     if gpu.get("keeper_gpu_hours") is not None:
-        lines.append(f"keeper GPU hours: {gpu['keeper_gpu_hours']:.2f} of {gpu.get('budget_gpu_hours')}")
+        from .ainative.keeper.state import _shown_hours
+
+        keeper, driver = gpu["keeper_gpu_hours"], (gpu.get("driver_reported") or {}).get("gpu_hours", 0.0)
+        lines.append(_gpu_line(_shown_hours(keeper + driver), gpu.get("budget_gpu_hours"), _shown_hours(driver),
+                               _shown_hours(keeper)))
     return lines
 
 
@@ -1372,6 +1410,14 @@ def _add_campaign(sub) -> None:
     c = cs.add_parser("status", help="the campaign's state, rounds, caps and GPU hours (never a score)")
     c.add_argument("root")
     c.set_defaults(func=cmd_campaign_status)
+
+    c = cs.add_parser("account-gpu", help="report the driver's GPU seconds of a round so far (driver-reported, not "
+                      "checked by the keeper)")
+    c.add_argument("root")
+    c.add_argument("--round", required=True, type=int, metavar="N")
+    c.add_argument("--seconds", required=True, type=int, metavar="S",
+                   help="the round's GPU seconds so far from the backend's job records (a running total)")
+    c.set_defaults(func=cmd_campaign_account_gpu)
 
     c = cs.add_parser("close", help="close the campaign and print its signed report")
     c.add_argument("root")

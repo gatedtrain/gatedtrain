@@ -13,7 +13,7 @@ linked pages explain each group, and `gatedtrain <command> --help` shows all fla
 | `ext-from-nel`, `ext-merge-eval`, `ext-arm-fill` | Build and verify the per-item results for each side of the evaluation. |
 | `ext-collect` | Compare the candidate and baseline on the same evaluation items, then write the gate report, consumption ledger and checkpoint lineage. |
 | `project` | AI-native projects (preview): `create`, `plan`, `run`, `status`, `report`, and `job list`, `job logs`, `job cancel` for the jobs of the local backend. See [AI-native projects](ai-native.md). |
-| `campaign` | AI-native campaigns (preview, Linux only): `create`, `add-regression`, `confirm`, `approve`, `round-open`, `abandon`, `status`, `close`, `report`, `verify`. See [Campaigns](ai-native.md#campaigns). |
+| `campaign` | AI-native campaigns (preview, Linux only): `create`, `add-regression`, `confirm`, `approve`, `round-open`, `abandon`, `status`, `account-gpu`, `close`, `report`, `verify`. See [Campaigns](ai-native.md#campaigns). |
 | `keeper`, `setup keeper`, `setup host`, `verify` | AI-native keeper (preview, Linux only): `keeper serve`, `keeper fingerprint`, `keeper confirm`; print the install commands of the keeper and of the rootless Docker host; check a keeper project's signed records. See [the keeper](ai-native.md#the-keeper-step-2) and [rootless containers](ai-native.md#rootless-containers-the-local-backend-and-the-keepers-container-step-3a). |
 | `impact` | Look up a shard across recorded runs. Each answer reports its precision as `row`, `iteration` or `stage`. |
 

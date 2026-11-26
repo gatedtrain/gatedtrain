@@ -35,12 +35,15 @@ unchanged.
 A project enrolled in a campaign round (design section 5.2 change 2, 5.5) runs the same stages in the same order, but
 no status reaches it: `gate` writes a round gate record (`ROUND_GATE_KEYS`: the attempt, the round number and the
 `envelope_sha256` of the keeper's signed ledger settle) and `report` writes the keeper's signed round result
-(`SCHEMA_ROUND_RESULT`, its record keys `ROUND_RESULT_KEYS`) as `report.json`, and no `report.md`.
+(`SCHEMA_ROUND_RESULT`, its record keys `ROUND_RESULT_KEYS`) as `report.json`, and no `report.md`; before it asks for
+the round result, `report` sends the round project's driver GPU seconds (its backend's recorded job seconds) to the
+campaign's budget as a running total.
 """
 
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping
 from importlib import metadata
 from pathlib import Path
@@ -1188,6 +1191,19 @@ def render_markdown(report: dict) -> str:
     return "\n".join(lines)
 
 
+def _account_round_gpu(ctx: StageContext) -> None:
+    """An enrolled round project's driver GPU seconds, sent to the keeper before its round result
+    (`KeeperTrust.account_round_gpu`: the backend's recorded job seconds as the round's running total). The round
+    result does not rest on them, so a keeper refusal (a larger total on record, a campaign no longer open) or job
+    records that cannot be read never block it: stderr says so and names the person's command."""
+    try:
+        ctx.trust.account_round_gpu()
+    except (Refused, OSError, ValueError) as exc:
+        why = exc.problems[0].message if isinstance(exc, Refused) and exc.problems else type(exc).__name__
+        print(f"warning: the round's GPU seconds were not reported to the campaign ({why}); report the round's "
+              "running total with `gatedtrain campaign account-gpu ROOT --round N --seconds S`", file=sys.stderr)
+
+
 class Report:
     """AN-10: `report.json` is built from records only (the registration, the power plan, the gate result, the ledger,
     the attempt log and the backend's `sealed_guarantee`); `report.md` is rendered from `report.json` and nothing
@@ -1242,6 +1258,8 @@ class Report:
             raise _refuse("AN-10", "inputs.gate_result", "the gate result is not for the latest registration",
                           "rerun report with the gate result of the latest registration")
         ctx.trust.receipts()
+        if "round" in gate:                 # an enrolled round project: its GPU seconds count against the campaign
+            _account_round_gpu(ctx)
         report = ctx.trust.report()
         if "round" in gate:                 # an enrolled round project: the keeper's signed round result
             env = ctx.trust.receipt("round_result", round=gate["round"])
