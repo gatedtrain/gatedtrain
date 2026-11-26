@@ -124,7 +124,7 @@ from ...errors import Problem, Refused
 from ...registration import check_contents, check_deployment, resolved_evaluator_hash
 from .. import alpha_investing as ai, image_provenance, scorers, sealed_eval, signing
 from ..campaign_rules import (DEFAULT_MAX_CONSECUTIVE_FAILS, DEFAULT_MAX_ROUNDS, HARD_CEILING, RULE as CAMPAIGN_RULE,
-                              Caps, admit_round, r_can_fund)
+                              MAX_FILE_NAME_CHARS, Caps, admit_round, plain_file_name, r_can_fund)
 from ..batch import BatchGenerator, BatchRunner
 from ..alpha_investing import PLANNING_ALPHA
 from ..project import _utc_now, _write_atomic
@@ -201,6 +201,8 @@ CLOSING_GPU_ANCHOR = 0.5
 DRIVER_REPORTED = "driver-reported"           # the label of the driver's GPU numbers (AN-10: the driver's, not checked)
 
 _SHA = re.compile(r"sha256:[0-9a-f]{64}")
+FILE_NAME_MESSAGE = (f"file name is not a plain name of 1 to {MAX_FILE_NAME_CHARS} characters (no path, no control "
+                     "character, not . or ..)")
 
 
 def _problem(rule: str, field: str, message: str, fix: str) -> Refused:
@@ -795,18 +797,18 @@ class KeeperState:
 
     @staticmethod
     def _start_files(files: Any) -> list[list[str]]:
-        """The start model's files as sorted `[name, sha256]` pairs (the chain head's form)."""
+        """The start model's files as sorted `[name, sha256]` pairs (the chain head's form); each name passes
+        `campaign_rules.plain_file_name`, the client's check of the chain head."""
         if not (isinstance(files, list) and files and all(isinstance(f, dict) and set(f) == {"name", "sha256"}
                                                           for f in files)):
             raise _problem(CAMPAIGN_RULE, "start_files", "start_files is not a non-empty list of {name, sha256}",
                            "send each file of the start model with its sha256")
         pairs = []
         for f in files:
-            name = f["name"]
-            if not (isinstance(name, str) and 0 < len(name) <= 255 and "/" not in name and "\0" not in name
-                    and name not in (".", "..")):
-                raise _problem(CAMPAIGN_RULE, "start_files.name", "a file name is not a plain name of 1 to 255 characters",
+            if not plain_file_name(f["name"]):                   # the client's check of the chain head too
+                raise _problem(CAMPAIGN_RULE, "start_files.name", FILE_NAME_MESSAGE,
                                "send the file names of the model directory, without a path")
+            name = f["name"]
             pairs.append([name, _check_sha(f["sha256"], "start_files.sha256", CAMPAIGN_RULE)])
         if len({p[0] for p in pairs}) != len(pairs):
             raise _problem(CAMPAIGN_RULE, "start_files.name", "a file name appears twice", "send each file once")
@@ -2523,6 +2525,11 @@ class KeeperState:
             raise _problem("AN-8", "candidate.record.files", "a round's candidate must list its model files (they "
                            "become the chain head when the round is accepted)",
                            "list each model file with its sha256 under `files`")
+        for f in files:                                 # the chain head's names: the client checks them the same way
+            if isinstance(f, dict) and isinstance(f.get("path"), str) and \
+                    not plain_file_name(os.path.basename(f["path"])):
+                raise _problem(CAMPAIGN_RULE, "candidate.record.files", f"a candidate's {FILE_NAME_MESSAGE} (it "
+                               "would become the chain head's name)", "give the model files plain names")
 
     def _check_batch(self, base_rec: dict, cand_rec: dict) -> None:
         """AN-8 (revision 25), before the grant: a batch generator runs only in the keeper's inference container, on

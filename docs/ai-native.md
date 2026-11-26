@@ -599,7 +599,10 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   These numbers are not scores, but they tell a round that failed on S from one that passed S and failed on R.
   A round project's pipeline asks its own round's base with `campaign_round_base` (`KeeperTrust.chain_head()`,
   addressed by the enrolled project): the file names and sha256 its baseline must list, while the round is planned
-  in an open campaign (AN-36 otherwise), checked against the project's signed `round_open`. `campaign create` notes
+  in an open campaign (AN-36 otherwise), checked against the project's signed `round_open`. The keeper and the client
+  check its file names with one rule (1 to 255 characters, no path, not `.` or `..`, no control character): a start
+  file that breaks it is refused at `campaign_open` before anything is stored, a round candidate's before the grant
+  (AN-36). `campaign create` notes
   `--start-model DIR` in `setup.json` as `start_model_dir`, a hint where the start model's bytes are; the stage that
   reads them checks every file's sha256 against that list. The round project's `intake_seal` plan shows the
   campaign's sets, not the generic split (`campaign_round_sizes`, addressed by the enrolled project: S's and C's

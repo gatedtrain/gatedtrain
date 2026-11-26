@@ -38,7 +38,7 @@ from ..errors import Problem, Refused
 from ..output import notice
 from . import sealed_eval, signing
 from .alpha_investing import PLANNING_ALPHA
-from .campaign_rules import RULE as CAMPAIGN_RULE
+from .campaign_rules import RULE as CAMPAIGN_RULE, plain_file_name
 from .keeper import modes, protocol
 from .keeper.protocol import KeeperClient, RefusedAfterSpend
 from .project import Project, _refuse_links, _write_atomic
@@ -65,12 +65,6 @@ def _refuse(rule: str, field: str, message: str, fix: str) -> Refused:
 def _anchor(field: str, message: str, fix: str = "check the keeper; a project stays bound to the key it was "
             "bound to (`gatedtrain verify` checks the records)") -> Refused:
     return _refuse("AN-14", field, message, fix)
-
-
-def _plain_name(name: Any) -> bool:
-    """A file name of 1 to 255 characters without a path, `.`/`..` or a control character."""
-    return isinstance(name, str) and 0 < len(name) <= 255 and "/" not in name and name not in (".", "..") and \
-        not any(ord(c) < 32 or ord(c) == 127 for c in name)
 
 
 # The message of a keeper that predates `images`: its exact-key check of `compute` (state._backend_compute).
@@ -601,7 +595,7 @@ class KeeperTrust:
         if not (isinstance(out, dict) and all(count(out.get(k)) for k in ("round", "n_unique", "n_sealed_each",
                                                                           "train_rows"))
                 and isinstance(regs, list) and all(isinstance(r, dict) and set(r) == {"name", "n_sealed"} and
-                                                   _plain_name(r["name"]) and count(r["n_sealed"]) for r in regs)):
+                                                   plain_file_name(r["name"]) and count(r["n_sealed"]) for r in regs)):
             raise _anchor("campaign_round_sizes", "the keeper's campaign sizes are malformed", "check the keeper")
         return out
 
@@ -616,7 +610,7 @@ class KeeperTrust:
         files = out.get("files") if isinstance(out, dict) else None
         n = out.get("round") if isinstance(out, dict) else None
         if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1 and isinstance(files, list) and files and
-                all(isinstance(f, dict) and set(f) == {"name", "sha256"} and _plain_name(f["name"]) and
+                all(isinstance(f, dict) and set(f) == {"name", "sha256"} and plain_file_name(f["name"]) and
                     isinstance(f["sha256"], str) and _SHA.fullmatch(f["sha256"]) for f in files) and
                 len({f["name"] for f in files}) == len(files)):
             raise _anchor("campaign_round_base", "the keeper's chain head is malformed", "check the keeper")

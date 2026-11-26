@@ -1,4 +1,6 @@
-"""AN-36 (campaign): pure admission rules for the next round of a self-rewriting campaign (design section 5.4).
+"""AN-36 (campaign): pure admission rules for the next round of a self-rewriting campaign (design section 5.4), and
+the one predicate for the file names of a campaign's chain head (`plain_file_name`), which the keeper and the client
+both apply.
 
 No I/O. Refusals carry the rule, the field and a fix; they never quote sealed-derived values (wealth, scores).
 """
@@ -20,6 +22,19 @@ HARD_CEILING = 8
 # Configuration defaults (the person may confirm other caps within 1..HARD_CEILING; design section 5.4).
 DEFAULT_MAX_ROUNDS = 3
 DEFAULT_MAX_CONSECUTIVE_FAILS = 2
+# The longest file name of a start file or a chain-head file, in characters: the usual file-name limit of Linux file
+# systems (NAME_MAX, 255), so every name the keeper takes can be the name of a file in the model directory.
+MAX_FILE_NAME_CHARS = 255
+
+
+def plain_file_name(name: object) -> bool:
+    """A file name of 1 to `MAX_FILE_NAME_CHARS` characters without a path separator, not `.` or `..`, and without a
+    control character (NUL, tab, newline and the rest of 0-31, and DEL). The keeper checks the start files at
+    `campaign_open` and a round candidate's files before the grant with it (they become the chain head), and the
+    client's `KeeperTrust.chain_head` checks the keeper's answer with it, so the keeper never stores a name the client
+    would refuse later."""
+    return isinstance(name, str) and 0 < len(name) <= MAX_FILE_NAME_CHARS and "/" not in name and \
+        name not in (".", "..") and not any(ord(c) < 32 or ord(c) == 127 for c in name)
 
 
 @dataclass(frozen=True)

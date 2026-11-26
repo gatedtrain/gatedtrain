@@ -26,7 +26,9 @@ New:
   later: the last accepted round's candidate), refused (AN-36) for a project that is not enrolled or a round that is
   no longer planned. A pipeline stage that only knows its project gets the chain head without a path from the agent;
   the client checks it against the project's own signed `round_open` record (AN-14 on a mismatch), and the
-  in-process trust backend refuses it.
+  in-process trust backend refuses it. The keeper and the client check the chain head's file names with one rule (1
+  to 255 characters, no path, not `.` or `..`, no control character such as a tab or a newline): the keeper refuses
+  such a start file at `campaign_open`, before anything is stored, and such a round candidate's file before the grant.
 - `campaign create` notes the absolute path of `--start-model DIR` in the campaign's `setup.json`
   (`CampaignTrust.start_model_dir()`, None for an older root): a hint where the start model's bytes are, never a
   trust anchor; a stage that reads them checks each file's sha256 against the keeper's chain head.

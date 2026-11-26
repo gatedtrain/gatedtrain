@@ -3,6 +3,10 @@
 - A campaign id and a project id share one namespace (the `sha256:` ids of the keeper): a campaign whose id is an
   open project's id is refused at `campaign_open`, and a project whose id is a campaign's at `open_project`, both
   before anything is stored (AN-36).
+- One predicate for the file names of a chain head (`campaign_rules.plain_file_name`): the keeper refuses at
+  `campaign_open`, before anything is stored, a start file name that the client's `chain_head` would later refuse (a
+  tab, a newline, any control character, a path, `.`/`..`, more than 255 characters), and a round candidate whose file
+  name it could not hand on as the chain head, before the grant.
 """
 
 from __future__ import annotations
@@ -12,8 +16,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_an_campaign_ops import CID, TARGET, raw_open
-from gatedtrain.ainative import campaign_rules
+from test_an_campaign_close import Close
+from test_an_campaign_ops import CID, START, TARGET, raw_open
+from test_an_keeper_attempts import arm
+from gatedtrain.ainative import campaign_rules, keeper_trust
+from gatedtrain.canonical import sha256_bytes
 from gatedtrain.ainative.keeper.state import KeeperState
 from gatedtrain.errors import Refused
 
@@ -53,6 +60,44 @@ class IdNamespaceTest(StateCase):
         self.assertIn("campaign", p.message)
         self.assertEqual(self.listing("projects"), [])
         self.assertEqual(raw_open(self.st, CID, TARGET)["campaign_id"], CID)       # the campaign itself still opens
+
+
+BAD_NAMES = ("conf\tig.json", "conf\nig.json", "conf\x00ig.json", "conf\x1fig.json", "conf\x7fig.json", "a/b.json",
+             ".", "..", "", "x" * (campaign_rules.MAX_FILE_NAME_CHARS + 1))
+
+
+class FileNameTest(StateCase):
+    def test_the_keeper_and_the_client_share_one_predicate(self) -> None:
+        self.assertIs(keeper_trust.plain_file_name, campaign_rules.plain_file_name)
+        for name in BAD_NAMES:
+            self.assertFalse(campaign_rules.plain_file_name(name), repr(name))
+        for name in ("model.safetensors", "x" * campaign_rules.MAX_FILE_NAME_CHARS, "tokenizer config.json"):
+            self.assertTrue(campaign_rules.plain_file_name(name), name)
+
+    def test_a_start_file_the_client_would_refuse_is_refused_at_the_open_before_anything_is_stored(self) -> None:
+        for name in BAD_NAMES:
+            start = [{**START[0], "name": name}, START[1]]
+            p = self.refused(raw_open, self.st, CID, TARGET, start_files=start)
+            self.assertEqual((p.rule, p.field), (campaign_rules.RULE, "start_files.name"), repr(name))
+            self.assertEqual((self.listing("intakes"), self.listing("sets"), self.listing("campaigns")),
+                             ([], [], []), repr(name))
+
+
+class CandidateFileNameTest(Close, unittest.TestCase):
+    def setUp(self) -> None:
+        self.setUp_campaign()
+
+    def test_a_candidate_whose_file_name_cannot_be_a_chain_head_is_refused_before_the_grant(self) -> None:
+        self.campaign(prefixes=("q",))
+        pid = self.round(1, self.model0)
+        cand = self.candidate()
+        d = Path(cand["files"][1]["path"]).parent
+        bad = d / "conf\tig.json"
+        bad.write_bytes(b"tabbed")
+        cand = {**cand, "files": [cand["files"][0], {"path": str(bad), "sha256": sha256_bytes(b"tabbed")}]}
+        p = self.refused(self.st.evaluate, pid, self.reg_hash, arm(self.model0), arm(cand))
+        self.assertEqual((p.rule, p.field), (campaign_rules.RULE, "candidate.record.files"))
+        self.assertEqual(self.set_attempts(self.s_id), [])                      # nothing granted
 
 
 if __name__ == "__main__":
