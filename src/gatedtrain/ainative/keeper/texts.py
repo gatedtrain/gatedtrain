@@ -10,7 +10,8 @@ but `verify` still accepts it (`ACCEPTED_GUARANTEES`), since it was true of ever
 
 The campaign report's texts (design section 5.2, 5.4, 5.5, 5.6, 6) are at the end: `campaign_known_limits` and
 `REGRESSION_WAIVED`, and the campaign's decoding texts (SAMPLED-CAMPAIGN-DESIGN section 2.2): the confirmation clause
-and the phrases the sentence must name (`decoding_confirmation_clause`, `decoding_tokens`).
+and the phrases the sentence must name (`decoding_confirmation_clause`, `decoding_tokens`), the report line and the
+known limit that state the estimand (`decoding_report_line`, `decoding_limit_text`).
 """
 
 from __future__ import annotations
@@ -161,9 +162,9 @@ LIMIT_CAMPAIGN_GPU = ("the keeper's own inference time comes from its signed rec
                       "its round test, as the alpha numbers do")
 
 LIMIT_CAMPAIGN_STATISTICS = ("across a campaign's rounds the keeper pins the sampler, the evaluation seeds and the "
-                             "samples per item (from the first granted round); the other statistical fields of a round "
-                             "registration (alpha, interval, planning effect, bootstrap settings) are checked per "
-                             "registration only and may differ between rounds")
+                             "samples per item (the deployment confirmed at the open, else the first granted round's); "
+                             "the other statistical fields of a round registration (alpha, interval, planning effect, "
+                             "bootstrap settings) are checked per registration only and may differ between rounds")
 
 
 # The campaign's decoding mode (SAMPLED-CAMPAIGN-DESIGN section 2.2): built from a pinned deployment `{sampler,
@@ -207,6 +208,41 @@ def decoding_confirmation_clause(dep: dict | None) -> str:
             "sampler, not a greedy score")
 
 
+def decoding_report_line(dep: dict | None) -> str:
+    """The campaign report's `decoding.text` (SAMPLED-CAMPAIGN-DESIGN section 2.2 for sampled, GREEDY-FOLLOWUPS-0.6
+    section 1 for greedy): the pinned deployment `dep`, or that no round pinned one."""
+    if dep is None:
+        return "decoding: not pinned (no round registered a deployment)"
+    sampler = dep["sampler"]
+    if is_greedy(sampler):
+        return f"decoding: greedy, temperature {sampler['temperature']:g}, one sample per item"
+    seeds = dep["eval_seeds"]
+    top_p = f", top_p {sampler['top_p']:g}" if "top_p" in sampler else ""
+    return (f"decoding: sampled, temperature {sampler['temperature']:g}{top_p}, max_new_tokens "
+            f"{sampler['max_new_tokens']}, {_samples(dep['samples_per_item'])} (seed{'' if len(seeds) == 1 else 's'} "
+            f"{', '.join(str(s) for s in seeds)}); scores estimate the expected score under this sampler")
+
+
+def decoding_limit_text(dep: dict | None) -> str:
+    """The campaign known limit `decoding`: the estimand of the pinned deployment `dep` (SAMPLED-CAMPAIGN-DESIGN
+    section 2.2 for sampled; GREEDY-FOLLOWUPS-0.6 section 1 item 3 for greedy), or that no mode was pinned."""
+    if dep is None:
+        return ("no decoding mode was pinned: no round registered a deployment and none was confirmed, so no sealed "
+                "test was scored under one")
+    sampler = dep["sampler"]
+    if is_greedy(sampler):
+        return ("greedy decoding: the score is the greedy decoder's score on the sealed items, not comparable with a "
+                "sampled score; determinism was checked by one control seed in the same container (AN-26), not across "
+                "processes")
+    k = dep["samples_per_item"]
+    each = f"the mean of {_samples(k)}" if k != 1 else f"from {_samples(k)}"
+    return (f"sampled decoding: each score is {each} at temperature {sampler['temperature']:g} and estimates the "
+            "expected score under that sampler as the keeper's inference engine runs it; it is not a greedy score and "
+            "must not be compared with one; the samples are not bitwise reproducible (the engine batches requests), so "
+            "another run draws a different sample of the same quantity; the interval includes this sampling noise "
+            "because each item's score already contains it")
+
+
 def closing_skipped_text(reason: str, c_tested: bool = False) -> str:
     """`c_tested`: a close that stopped had already run the closing test on C (its result is in `closing.c`)."""
     if c_tested:
@@ -245,10 +281,11 @@ def regression_tests_text(sets: list[dict]) -> str:
             "sized for (" + "; ".join(parts) + ")")
 
 
-def campaign_known_limits(guarantee: str, *, s_attempts: int, regression: list[dict] | None,
+def campaign_known_limits(guarantee: str, *, s_attempts: int, regression: list[dict] | None, deployment: dict | None,
                           closing_skipped: str | None = None, closing_c_tested: bool = False) -> list[dict]:
     """The known limits of a campaign report. `regression`: `[{name, tests, alphas}]` per regression set, None when
-    the person waived the guard; `closing_skipped`: the reason class of a close without its closing test;
+    the person waived the guard; `deployment`: the pinned deployment, None when no round pinned one (the `decoding`
+    limit states its estimand, K-2); `closing_skipped`: the reason class of a close without its closing test;
     `closing_c_tested`: that close shows the C test a stopped close had run."""
     out = [{"id": "sealed_guarantee", "text": guarantee},
            {"id": "round_set_uses", "attempts": s_attempts, "text": round_set_uses_text(s_attempts)},
@@ -256,6 +293,7 @@ def campaign_known_limits(guarantee: str, *, s_attempts: int, regression: list[d
            {"id": "approvals", "text": LIMIT_CAMPAIGN_APPROVALS},
            {"id": "gpu_hours", "text": LIMIT_CAMPAIGN_GPU},
            {"id": "round_statistics", "text": LIMIT_CAMPAIGN_STATISTICS},
+           {"id": "decoding", "text": decoding_limit_text(deployment)},
            {"id": "start_model", "text": LIMIT_START_MODEL},
            {"id": "alpha_rule", "text": LIMIT_CAMPAIGN_ALPHA},
            {"id": "agent", "text": LIMIT_AGENT_STILL_CAN},

@@ -28,7 +28,9 @@ from test_an_keeper_intake import intake_args, project_id
 from gatedtrain.ainative import campaign_rules, signing
 from gatedtrain.ainative.campaign_client import confirmation_sentence
 from gatedtrain.ainative.keeper import texts
-from gatedtrain.ainative.keeper.state import KeeperState
+from gatedtrain import cli
+from gatedtrain.ainative.keeper.state import KeeperState, _deployment as state_deployment
+from test_an_campaign_close import Close
 from gatedtrain.errors import Refused
 
 # the text pack's round deployment (test data only: gatedtrain itself knows no pack's sampler)
@@ -282,6 +284,87 @@ class DeploymentCliTest(unittest.TestCase):
                 self.assertEqual(code, 3, doc)
                 self.assertEqual(doc["problems"][0]["rule"], campaign_rules.RULE)
                 self.assertFalse((root / "campaign.json").exists())
+
+
+# ---- K-2: the campaign report and its known limits state the estimand ----------------------------------------------
+
+# SAMPLED-CAMPAIGN-DESIGN section 2.2 (report line and known limit, sampled) and GREEDY-FOLLOWUPS-0.6 section 1 (the
+# greedy report line and known limit), verbatim
+SAMPLED_LINE = ("decoding: sampled, temperature 0.7, top_p 1, max_new_tokens 1024, 4 samples per item (seeds 11, 12, "
+                "13, 14); scores estimate the expected score under this sampler")
+GREEDY_LINE = "decoding: greedy, temperature 0, one sample per item"
+SAMPLED_LIMIT = ("sampled decoding: each score is the mean of 4 samples per item at temperature 0.7 and estimates the "
+                 "expected score under that sampler as the keeper's inference engine runs it; it is not a greedy score "
+                 "and must not be compared with one; the samples are not bitwise reproducible (the engine batches "
+                 "requests), so another run draws a different sample of the same quantity; the interval includes this "
+                 "sampling noise because each item's score already contains it")
+GREEDY_LIMIT = ("greedy decoding: the score is the greedy decoder's score on the sealed items, not comparable with a "
+                "sampled score; determinism was checked by one control seed in the same container (AN-26), not across "
+                "processes")
+# the synthetic pack's greedy deployment (one seed, temperature 0)
+SYN_GREEDY = {"sampler": {"name": "greedy", "decoding": "greedy", "temperature": 0, "max_new_tokens": 1},
+              "eval_seeds": [11]}
+
+
+class DecodingReportTextTest(unittest.TestCase):
+    def test_report_line_and_limit_are_the_design_wording(self) -> None:
+        self.assertEqual(texts.decoding_report_line(pinned(SAMPLED)), SAMPLED_LINE)
+        self.assertEqual(texts.decoding_report_line(pinned(GREEDY)), GREEDY_LINE)
+        self.assertEqual(texts.decoding_limit_text(pinned(SAMPLED)), SAMPLED_LIMIT)
+        self.assertEqual(texts.decoding_limit_text(pinned(GREEDY)), GREEDY_LIMIT)
+        self.assertIn("not pinned", texts.decoding_report_line(None))
+        self.assertIn("no decoding mode was pinned", texts.decoding_limit_text(None))
+
+    def test_campaign_known_limits_state_the_decoding_in_both_modes(self) -> None:
+        for dep, text in ((pinned(SAMPLED), SAMPLED_LIMIT), (pinned(GREEDY), GREEDY_LIMIT),
+                          (None, texts.decoding_limit_text(None))):
+            limits = texts.campaign_known_limits("g", s_attempts=1, regression=None, deployment=dep)
+            self.assertEqual([x for x in limits if x["id"] == "decoding"], [{"id": "decoding", "text": text}])
+
+
+class DecodingReportTest(Close, unittest.TestCase):
+    def setUp(self) -> None:
+        self.setUp_campaign()
+
+    def decoding(self, rep: dict) -> tuple[dict, str]:
+        (limit,) = [x for x in rep["known_limits"] if x["id"] == "decoding"]
+        return rep["decoding"], limit["text"]
+
+    def test_report_states_the_confirmed_sampled_deployment(self) -> None:
+        self.campaign(deployment=DEP)
+        rep = self.report(self.close(self.accepted_round()))
+        line = ("decoding: sampled, temperature 1, max_new_tokens 1, 2 samples per item (seeds 11, 12); scores estimate "
+                "the expected score under this sampler")
+        self.assertEqual(self.decoding(rep), ({"deployment": pinned(DEP), "pinned_by": "confirmation", "text": line},
+                                              texts.decoding_limit_text(pinned(DEP))))
+        self.assertIn("the mean of 2 samples per item at temperature 1 ", self.decoding(rep)[1])
+        # the regression and closing tests ran under the confirmed deployment
+        self.assertEqual(len(rep["registrations"]), 3)
+        for env in rep["registrations"]:
+            self.assertEqual(state_deployment(env["record"]["registration"]), pinned(DEP))
+        self.assertIn(line, cli._report_lines(rep))
+
+    def test_an_old_campaign_states_the_deployment_round_one_pinned(self) -> None:
+        self.campaign()
+        rep = self.report(self.close(self.accepted_round()))
+        dec, limit = self.decoding(rep)
+        self.assertEqual((dec["deployment"], dec["pinned_by"]), (pinned(DEP), "first_round"))
+        self.assertEqual(limit, texts.decoding_limit_text(pinned(DEP)))
+
+    def test_greedy_campaign_states_the_greedy_estimand(self) -> None:
+        self.campaign(deployment=SYN_GREEDY, dep=SYN_GREEDY)
+        rep = self.report(self.close(self.accepted_round()))
+        self.assertEqual(rep["headline"], "PASS")
+        self.assertEqual(self.decoding(rep), ({"deployment": pinned(SYN_GREEDY), "pinned_by": "confirmation",
+                                               "text": GREEDY_LINE}, GREEDY_LIMIT))
+
+    def test_nothing_pinned_when_no_round_was_granted(self) -> None:
+        self.campaign()
+        rep = self.report(self.close())
+        self.assertEqual(rep["headline"], "no_gain_found")
+        self.assertEqual(self.decoding(rep), ({"deployment": None, "pinned_by": None,
+                                               "text": texts.decoding_report_line(None)},
+                                              texts.decoding_limit_text(None)))
 
 
 if __name__ == "__main__":

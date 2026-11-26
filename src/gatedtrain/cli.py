@@ -1194,6 +1194,8 @@ def _campaign_arm(path: str | None, field: str) -> dict | None:
 
 def _report_lines(rec: dict) -> list[str]:
     lines = [f"headline: {rec['headline']}", *rec.get("summary", [])]
+    if isinstance(rec.get("decoding"), dict):                 # K-2: the estimand the scores state
+        lines.append(rec["decoding"].get("text"))
     for r in rec.get("rounds", []):
         lines.append(f"round {r['round']}: {r['state']}, {'accepted' if r['accepted'] else 'not accepted'} "
                      f"({r['reason']})")

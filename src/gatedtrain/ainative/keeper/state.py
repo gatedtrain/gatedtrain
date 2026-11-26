@@ -3214,8 +3214,9 @@ class KeeperState:
         closing test on C and every regression set's closing test passed; `closing_test_not_run` when the person
         closed without it, `skipped` its reason class, stated in `closing_test`), every round with its state and reason
         class and its alpha, the closing tests (effect, interval and power of C's: the report is the only place
-        they appear), every set's ledger exported, GPU time from the keeper's signed records, the known limits.
-        Never a sealed item's text."""
+        they appear), every set's ledger exported, GPU time from the keeper's signed records, the decoding (K-2: the
+        pinned deployment, whether the confirmation or the first round pinned it, and its estimand line) and the known
+        limits. Never a sealed item's text."""
         regs = doc["regression"] if isinstance(doc["regression"], list) else []
         waived = doc["regression"] == "waived"
         s_atts = {a["attempt_id"]: a for a in self._attempts(doc["target_sealed_id"])}
@@ -3320,11 +3321,15 @@ class KeeperState:
             for lg in ledgers["regression"]]
         summary = ([texts.REGRESSION_WAIVED] if waived else []) + [texts.HEADLINE_TEXTS[headline]]
         closing_test = None if skipped is None else {"run": False, "skipped_by": "person", "reason": skipped}
+        dep = doc.get("deployment")
+        decoding = {"deployment": dep, "text": texts.decoding_report_line(dep),
+                    "pinned_by": "confirmation" if self._created_deployment(doc) is not None else
+                    "first_round" if dep is not None else None}
         return {"schema": SCHEMA_CAMPAIGN_REPORT, "schema_version": CAMPAIGN_REPORT_SCHEMA_VERSION,
                 "campaign_id": campaign_id, "headline": headline, "summary": summary,
                 "regression_guard": "waived" if waived else "checked",
                 "claim": doc["claim"], "caps": doc["caps"], "round_mde": doc["round_mde"],
-                "accept_inconclusive": doc["accept_inconclusive"],
+                "accept_inconclusive": doc["accept_inconclusive"], "decoding": decoding,
                 "model_0": {"files": doc["start_files"], "model_ref_sha256": plan.get("base_sha")},
                 "final": None if head is None else {"files": doc["chain_head"],
                                                     "model_ref_sha256": plan.get("final_sha")},
@@ -3335,7 +3340,7 @@ class KeeperState:
                         "driver_reported": self._driver_reported(campaign_id), "budget_gpu_hours": doc["gpu_hours"]},
                 "sealed_guarantee": guarantee,
                 "known_limits": texts.campaign_known_limits(guarantee, s_attempts=s_count, regression=limits_r,
-                                                            closing_skipped=skipped,
+                                                            deployment=dep, closing_skipped=skipped,
                                                             closing_c_tested=c_att is not None),
                 "alpha_rule": {"rule": ai.RULE, "initial_wealth": ai.INITIAL_WEALTH, "payout": ai.PAYOUT,
                                "min_bid": ai.MIN_BID, "planning_alpha": PLANNING_ALPHA, "guarantee": ai.GUARANTEE},

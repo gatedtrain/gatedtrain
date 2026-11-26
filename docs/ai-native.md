@@ -403,11 +403,18 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
 The report lists every round (state, reason, alpha spent and earned), the closing test on C with its effect, interval and
 power, every R set's closing test, every attempt on S, C and R with its signed claim, grant, summary and settle
 envelopes (never the gate records or any item text), every campaign registration, the GPU hours (the keeper's own and the
-driver-reported ones, labelled) and the known-limit texts. `campaign verify` checks, against the keeper (`--keeper`) or a
+driver-reported ones, labelled), the decoding (`decoding`: the pinned deployment, `pinned_by` `confirmation` or
+`first_round`, and the line "decoding: sampled, temperature 0.7, top_p 1, max_new_tokens 1024, 4 samples per item
+(seeds 11, 12, 13, 14); scores estimate the expected score under this sampler", or "decoding: greedy, temperature 0,
+one sample per item") and the known-limit texts, among them `decoding`, which states the estimand: a sampled score
+estimates the expected score under the registered sampler as the keeper's inference engine runs it, is not a greedy
+score and is not bitwise reproducible; a greedy score's determinism was checked by one control seed in the same
+container (AN-26), not across processes. `campaign verify` checks, against the keeper (`--keeper`) or a
 fingerprint, that every record is signed and names this campaign, the confirmation equals the open, one approval and one
 open exist per round, the chain of models is unbroken by file hash, every ledger replays and every grant equals the
 bid, the counts are within the caps, each held round has exactly one R test per set against the start model, the
-headline is recomputed, and every round project verifies. It exits 0 when every check passes against an anchor: a
+headline is recomputed, the decoding is the deployment every C and R test registered (and the confirmed one) with its
+line and known limit recomputed, and every round project verifies. It exits 0 when every check passes against an anchor: a
 keeper under another OS user without rootful Docker access, or a fingerprint held out of band (`--fingerprint`, which
 cannot see a deleted record and says so). It exits 1 with no anchor, against a same-user or rootful keeper, when a
 report states another guarantee than the separate-user one (a warning names it), or when a round project was not
@@ -439,8 +446,8 @@ and the closing set at most once. `verify` still accepts the revision 25 text of
   `report` (or `gate`) settles it. A round that crashed during the sealed test gets no signed round result; its row says
   `crashed`.
 - **Decoding mode.** A campaign pins the sampler and the seeds; the confirmation sentence names the decoding mode only
-  for a campaign opened with a deployment, and the campaign report does not yet state it. Ordinary projects' reports
-  and confirmations do not state it either (a 0.6.0 known limit).
+  for a campaign opened with a deployment, and the campaign report always states it. Ordinary projects' reports and
+  confirmations do not (a 0.6.0 known limit).
 - **Round project ids.** Round projects made in one second with the same goal, data and pipeline share an id, so put
   the round number in the goal. (The enrolled project's `report` runs the round's regression check itself, so the
   round result it writes is final.)

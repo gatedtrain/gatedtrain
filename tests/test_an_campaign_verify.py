@@ -256,6 +256,51 @@ class InProcessVerifyTest(Close, unittest.TestCase):
         p = self.refused()
         self.assertEqual((p.rule, p.field), ("AN-14", "campaign_confirmation"))
 
+    def test_report_decoding_is_recomputed(self) -> None:                          # K-2
+        self.run_campaign()
+        self.assertEqual(self.offline()["headline"], "PASS")
+        saved = {name: (self.root / name).read_bytes() for name in ("report.json", "records.jsonl")}
+        greedy = {"sampler": {"name": "greedy", "decoding": "greedy", "temperature": 0, "max_new_tokens": 1},
+                  "eval_seeds": [11], "samples_per_item": 1}
+
+        def limit(rec: dict, text: str) -> None:
+            for x in rec["known_limits"]:
+                if x["id"] == "decoding":
+                    x["text"] = text
+
+        def other_text(rec: dict) -> None:
+            rec["decoding"]["text"] = texts.decoding_report_line(greedy)
+
+        def other_limit(rec: dict) -> None:
+            limit(rec, texts.decoding_limit_text(greedy))
+
+        def other_deployment(rec: dict) -> None:               # stated consistently, but not what the tests ran
+            dep = rec["decoding"]["deployment"]
+            dep["sampler"]["temperature"] = 0.5
+            rec["decoding"]["text"] = texts.decoding_report_line(dep)
+            limit(rec, texts.decoding_limit_text(dep))
+
+        def nothing_pinned(rec: dict) -> None:
+            rec["decoding"] = {"deployment": None, "pinned_by": None, "text": texts.decoding_report_line(None)}
+            limit(rec, texts.decoding_limit_text(None))
+
+        def confirmed(rec: dict) -> None:                      # the open carried no deployment
+            rec["decoding"]["pinned_by"] = "confirmation"
+
+        def dropped(rec: dict) -> None:
+            del rec["decoding"]
+
+        def no_limit(rec: dict) -> None:
+            rec["known_limits"] = [x for x in rec["known_limits"] if x["id"] != "decoding"]
+
+        for edit in (other_text, other_limit, other_deployment, nothing_pinned, confirmed, dropped, no_limit):
+            with self.subTest(edit=edit.__name__):
+                p = self.refused_after(edit, "decoding")
+                self.assertEqual(p.rule, "AN-14")
+                for name, raw in saved.items():
+                    (self.root / name).write_bytes(raw)
+        self.assertEqual(self.offline()["headline"], "PASS")
+
     def test_deleted_record_detected_with_keeper(self) -> None:
         self.run_campaign()
         records = lines_of(self.root / "records.jsonl")

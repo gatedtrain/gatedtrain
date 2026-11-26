@@ -46,7 +46,8 @@ band (`fingerprint`), or none (the directory's own key copy: consistency only). 
     closing test per set; C takes one test, purpose closing, only when a round was accepted, its baseline the start
     files; nothing is tested on a set after its closing test, no S attempt after the closing test, and nothing is
     signed after the report. GPU hours are reported with their source: the keeper's own (signed gate records) and the
-    driver-reported ones (cooperative, not checked).
+    driver-reported ones (cooperative, not checked). The report's decoding (K-2) is the open's deployment, if any, and
+    the one every C and R test registered, and its report line and `decoding` known limit are recomputed from it.
 
 Failure is refused (AN-14; AN-15 for a ledger that does not replay; AN-35 for a campaign that is not closed yet).
 Returning without a refusal does not mean verified: a caller decides with `campaign_exit_ok(out)` (no anchor, a
@@ -73,7 +74,8 @@ from .campaign_client import PUBLIC_KEY, RECORDS, REPORT, CampaignTrust, read_pr
 from .campaign_rules import HARD_CEILING, RULE as CAMPAIGN_RULE
 from .keeper import protocol
 from .keeper.protocol import KeeperClient
-from .keeper.state import CLOSING_SKIP_REASONS, DRIVER_REPORTED, ROUND_REASONS, SCHEMA_CAMPAIGN_REPORT
+from .keeper import texts
+from .keeper.state import CLOSING_SKIP_REASONS, DRIVER_REPORTED, ROUND_REASONS, SCHEMA_CAMPAIGN_REPORT, _deployment
 from .keeper.texts import REGRESSION_WAIVED
 from .keeper_trust import KEEPER_BINDING, _hello_key, load_binding
 from .project import Project, _refuse_links
@@ -325,6 +327,29 @@ def _check_registration(regs: dict[str, dict], att: dict, where: str, *, clause_
         raise _bad(where, f"the test does not run under a {clause_type} registration of the campaign at its "
                    "confirmed margin and scorer")
     return claim["registration_hash"]
+
+
+def _check_decoding(rep: dict, opened: Any, regs: dict[str, dict]) -> None:
+    """(a) The decoding the report states (K-2): the deployment the campaign was opened with, if any, else the one
+    the first round pinned (`pinned_by`); every campaign test ran under it; the report line and the `decoding` known
+    limit are the texts recomputed from it."""
+    dec = rep.get("decoding")
+    dep = _dict(dec).get("deployment")
+    shaped = dep is None or (isinstance(dep, dict) and set(dep) == {"sampler", "eval_seeds", "samples_per_item"} and
+                             isinstance(dep["sampler"], dict) and isinstance(dep["eval_seeds"], list))
+    pinned_by = "confirmation" if opened is not None else "first_round" if dep is not None else None
+    limits = [x for x in _list(rep.get("known_limits")) if _dict(x).get("id") == "decoding"]
+    try:
+        stated = shaped and isinstance(dec, dict) and set(dec) == {"deployment", "pinned_by", "text"} and \
+            dec["pinned_by"] == pinned_by and (opened is None or dep == opened) and \
+            all(_deployment(_dict(r.get("registration"))) == dep for r in regs.values()) and \
+            dec["text"] == texts.decoding_report_line(dep) and \
+            limits == [{"id": "decoding", "text": texts.decoding_limit_text(dep)}]
+    except (KeyError, TypeError, ValueError):            # a deployment the texts cannot be built from
+        stated = False
+    if not stated:
+        raise _bad(f"{REPORT}.decoding", "the report's decoding is not the deployment the campaign's tests ran under, "
+                   "with its estimand line and known limit")
 
 
 # ---- round projects ------------------------------------------------------------------------------------------------
@@ -635,6 +660,7 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
         "regression_not_held" if not all_held else "PASS"
     if rep.get("headline") != headline:
         raise _bad(f"{REPORT}.headline", f"the headline is not what the signed tests give ({headline})")
+    _check_decoding(rep, op.get("deployment"), regs)
 
     # (f) nothing after the close; round results bound to their rounds
     rep_utc = str(rep.get("utc"))

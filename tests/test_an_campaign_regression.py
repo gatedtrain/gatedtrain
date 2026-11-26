@@ -125,8 +125,11 @@ class Campaign:
         return {**rec, "label": "base"}
 
     # the campaign
-    def campaign(self, prefixes=PREFIXES, max_rounds: int = 3, max_fails: int = 2) -> None:
+    def campaign(self, prefixes=PREFIXES, max_rounds: int = 3, max_fails: int = 2, deployment: dict | None = None,
+                 dep: dict | None = None) -> None:
+        """`deployment`: given at the open (K-1); `dep`: the deployment the rounds register (default `DEP`)."""
         self.prefixes = prefixes
+        self.dep = dep
         table = {}
         for prefix in prefixes:
             table.update(r_table(prefix, SAME))
@@ -137,7 +140,7 @@ class Campaign:
                    "round_margin": ROUND_MARGIN, "closing_margin": 0.0},
             caps={"max_rounds": max_rounds, "max_consecutive_fails": max_fails}, gpu_hours=4.0,
             start_files=[{"name": os.path.basename(f["path"]), "sha256": f["sha256"]} for f in self.model0["files"]],
-            accept_inconclusive=True)
+            accept_inconclusive=True, **({} if deployment is None else {"deployment": deployment}))
         self.s_id, self.train = opened["s_sealed_id"], opened["train_rows"]
         self.r_ids = {}
         for prefix in prefixes:
@@ -153,7 +156,8 @@ class Campaign:
         self.st.campaign_round_open(CID, pid)
         a = intake_args(TOY)
         self.st.intake(pid, base64.b64decode(a["data_b64"]), a["data_sha256"])
-        self.reg_hash = self.st.register(pid, Rounds.registration(self.s_id, base))["hash"]
+        reg = Rounds.registration(self.s_id, base, dep=getattr(self, "dep", None))
+        self.reg_hash = self.st.register(pid, reg)["hash"]
         return pid
 
     def submit(self, n: int, base: dict, cand: dict) -> tuple[str, bool]:
