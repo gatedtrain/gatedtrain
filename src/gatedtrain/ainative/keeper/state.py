@@ -218,6 +218,13 @@ def _check_sha(value: Any, field: str, rule: str = "AN-12") -> str:
     return value
 
 
+def _id_taken(field: str, other: str) -> Refused:
+    """A project id and a campaign id are both `sha256:` ids that the keeper reads as either (`_campaign_of`: a data
+    file whose first project is a campaign id belongs to that campaign), so one id names one of them only (AN-36)."""
+    return _problem(CAMPAIGN_RULE, field, f"this id is already {other}'s id at this keeper; a project and a campaign "
+                    "never share an id", f"use a new id for the {field}")
+
+
 def _num(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
@@ -459,6 +466,8 @@ class KeeperState:
             rel = self._project_rel(project_id)
             doc = self._read_json(f"{rel}/project.json", SCHEMA_PROJECT)
             if doc is None:
+                if self.campaigns._load(project_id) is not None:       # one namespace of ids (see `_id_taken`)
+                    raise _id_taken("project", "a campaign")
                 want = modes.REQUIRE_ANY if require_keeper_mode is None else require_keeper_mode
                 mode = self.observe_mode(peer_uid)["mode"]
                 if not modes.satisfies(mode, want):
@@ -848,6 +857,8 @@ class KeeperState:
         Returns `{campaign_id, s_sealed_id, c_sealed_id, train_rows, sealed_summary, power, reused}`."""
         with self._mutex:
             _check_sha(campaign_id, "campaign", CAMPAIGN_RULE)
+            if self._read(f"{self._project_rel(campaign_id)}/project.json") is not None:
+                raise _id_taken("campaign", "a project")
             require = modes.REQUIRE_ANY if require_keeper_mode is None else require_keeper_mode
             if require not in modes.REQUIREMENTS:
                 raise _problem(modes.RULE_POLICY, "args.require_keeper_mode", "the requirement is not one of "

@@ -648,6 +648,8 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   restored from a backup. The keeper keeps no log, so nothing is printed at start; `campaign status` shows it.
 - **Ordinary projects cannot register a non-inferiority or an equivalence clause** (`AN-7`, `registration.clause.type`):
   only a campaign's regression sets, which the keeper builds itself, use them.
+- **One namespace of ids.** A campaign id that is a project's id at the keeper, or a project id that is a campaign's,
+  is refused (AN-36) before anything is stored.
 
 ### Campaign keeper mode
 
