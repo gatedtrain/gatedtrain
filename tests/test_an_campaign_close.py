@@ -157,7 +157,8 @@ class CloseTest(Close, unittest.TestCase):
         self.assertEqual(c["power"]["closing_margin"], 0.0)
         self.assertEqual([(r["name"], r["tested"], r["held"]) for r in rep["closing"]["regression"]],
                          [("math", True, True), ("code", True, True)])
-        self.assertEqual(rep["summary"][0], texts.HEADLINE_TEXTS["PASS"])
+        # this keeper serves its own uid (same-user mode): the headline carries the qualifier (AN-27, D2)
+        self.assertEqual(rep["summary"][0], texts.HEADLINE_TEXTS["PASS"] + texts.HEADLINE_SUFFIX_SAME_USER)
         # the exported ledgers (K11): every envelope verifies; each set's ledger replays
         pub = self.st.key.public_key()
         ledgers = [rep["ledgers"]["s"], rep["ledgers"]["c"], *rep["ledgers"]["regression"]]

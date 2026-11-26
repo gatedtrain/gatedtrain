@@ -656,7 +656,10 @@ mode, the weakest of those records and of the signed claims on its sets, only ge
 campaign's own tests on C and R state it, and `campaign_open` signs it with the campaign's policy
 `require_keeper_mode` (`any`, or `separate_user`: then every op that leads to a sealed test, on the campaign or in one
 of its round projects, is refused (AN-28) when the mode does not meet it). `campaign_status` and `hello` for the
-campaign id state `keeper_mode` and `modes_seen`.
+campaign id state `keeper_mode` and `modes_seen`. The signed campaign report (`schema_version` 2) states the mode of
+its close (`keeper_mode`), every mode recorded for the campaign or its sets (`modes_seen`) and the policy
+(`require_keeper_mode`); its guarantee text is that mode's, and in same-user mode its headline line ends with the
+qualifier a project report's headline carries.
 
 ### The signed report and `campaign verify`
 

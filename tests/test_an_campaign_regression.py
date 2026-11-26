@@ -96,6 +96,8 @@ class Campaign:
         self.dir = self.tmp / "state"
         self.dir.mkdir(mode=0o700)
         inject(self)
+        if self.OWNER is not None:              # the model files must be reachable by the owner uid (AN-13)
+            os.chmod(self.tmp, 0o755)
         self.st = KeeperState(self.dir, owner_uid=self.owner)
         self.addCleanup(lambda: self.st.close())
         self.models = 0

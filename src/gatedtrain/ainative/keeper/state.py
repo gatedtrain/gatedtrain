@@ -173,7 +173,12 @@ CAMPAIGN_PURPOSES = ("round", "closing")
 # The signed campaign report (`campaign_report`, K8, design section 5.2, 5.4, 5.5) and its stored copy.
 SCHEMA_CAMPAIGN_REPORT = "gatedtrain.ainative.campaign_report"
 SCHEMA_STORED_CAMPAIGN_REPORT = "gatedtrain.ainative.keeper_campaign_report"
-CAMPAIGN_REPORT_SCHEMA_VERSION = 1
+# 2: the report states the keeper mode of the close (`keeper_mode`, `modes_seen`, `require_keeper_mode`; D2), and a
+# same-user headline carries the qualifier. A version 1 report (the 0.8.0 candidates before the merge with 0.7.1)
+# states its mode only by its guarantee text; `campaign verify` reads it from there, as `verify` reads a version 2
+# project report.
+CAMPAIGN_REPORT_SCHEMA_VERSION = 2
+CAMPAIGN_REPORT_VERSIONS = (1, CAMPAIGN_REPORT_SCHEMA_VERSION)
 # A round's reason class in the report (AG5): never a statistic.
 ROUND_REASONS = ("accepted", "not_accepted", "abandoned", "crashed", "regression_not_checked")
 # Why the person closed a campaign without its closing test (`campaign_close` with `skip_closing_test`, owner uid
@@ -3492,7 +3497,11 @@ class KeeperState:
         class and its alpha, the closing tests (effect, interval and power of C's: the report is the only place
         they appear), every set's ledger exported, GPU time from the keeper's signed records, the decoding (K-2: the
         pinned deployment, whether the confirmation or the first round pinned it, and its estimand line) and the known
-        limits. Never a sealed item's text."""
+        limits. Never a sealed item's text. The keeper mode (D2, AN-27): `keeper_mode` is the campaign's mode for the
+        close's peer (`_campaign_mode`: the weakest of its own record, its sets' records and their signed claims),
+        `modes_seen` every mode recorded for the campaign and its sets with the first time it was seen, and the
+        guarantee text and the headline's qualifier (`HEADLINE_SUFFIX_SAME_USER`) follow that mode, as a project
+        report's do."""
         regs = doc["regression"] if isinstance(doc["regression"], list) else []
         waived = doc["regression"] == "waived"
         s_atts = {a["attempt_id"]: a for a in self._attempts(doc["target_sealed_id"])}
@@ -3571,8 +3580,15 @@ class KeeperState:
         else:
             headline = "PASS"
         sets = self._campaign_sets(doc)
+        keeper_mode = self._campaign_mode(campaign_id, sets, self._peer_uid)
         guarantee = texts.sealed_guarantee(self.keeper_uid, self.owner_uid,
-                                           root_docker=any(self.root_docker_seen(x) is not None for x in sets))
+                                           root_docker=any(self.root_docker_seen(x) is not None for x in sets),
+                                           mode=keeper_mode)
+        first: dict[str, str] = {}                  # each mode once, with the first time any record saw it
+        for m in [*self.campaign_modes_seen(campaign_id), *(m for x in sets for m in self.modes_seen(x))]:
+            if m["mode"] not in first or m["first_utc"] < first[m["mode"]]:
+                first[m["mode"]] = m["first_utc"]
+        mode_rows = [{"mode": m, "first_utc": t} for m, t in sorted(first.items(), key=lambda kv: kv[1])]
         ledgers = {"s": {"sealed_id": doc["target_sealed_id"], "attempts": self._export_ledger(doc["target_sealed_id"])},
                    "c": {"sealed_id": doc["closing_sealed_id"],
                          "attempts": self._export_ledger(doc["closing_sealed_id"])},
@@ -3595,7 +3611,9 @@ class KeeperState:
             {"name": lg["name"], "tests": len(lg["attempts"]),
              "alphas": [a["envelopes"]["grant"]["record"]["alpha"] for a in lg["attempts"]]}
             for lg in ledgers["regression"]]
-        summary = ([texts.REGRESSION_WAIVED] if waived else []) + [texts.HEADLINE_TEXTS[headline]]
+        summary = ([texts.REGRESSION_WAIVED] if waived else []) + [
+            texts.HEADLINE_TEXTS[headline] + (texts.HEADLINE_SUFFIX_SAME_USER if keeper_mode == modes.SAME_USER
+                                              else "")]
         closing_test = None if skipped is None else {"run": False, "skipped_by": "person", "reason": skipped}
         dep = doc.get("deployment")
         decoding = {"deployment": dep, "text": texts.decoding_report_line(dep),
@@ -3615,6 +3633,7 @@ class KeeperState:
                 "gpu": {"keeper": keeper, "keeper_gpu_hours": keeper["gpu_seconds"] / 3600.0,
                         "driver_reported": self._driver_reported(campaign_id), "budget_gpu_hours": doc["gpu_hours"]},
                 "sealed_guarantee": guarantee,
+                "keeper_mode": keeper_mode, "modes_seen": mode_rows, "require_keeper_mode": self._campaign_require(doc),
                 "known_limits": texts.campaign_known_limits(guarantee, s_attempts=s_count, regression=limits_r,
                                                             deployment=dep, closing_skipped=skipped,
                                                             closing_c_tested=c_att is not None),

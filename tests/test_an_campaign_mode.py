@@ -40,10 +40,6 @@ WEAK = KEEPER                    # a peer with the keeper's own uid: same-user m
 class SeparateUserCampaign(Close):
     OWNER = OWNER
 
-    def setUp_campaign(self) -> None:
-        super().setUp_campaign()
-        os.chmod(self.tmp, 0o755)              # the model files must be reachable by the owner uid (AN-13)
-
     def set_modes(self, sealed_id: str) -> list[str]:
         return [m["mode"] for m in self.st.modes_seen(sealed_id)]
 
@@ -156,6 +152,69 @@ class KeeperModeTest(SeparateUserCampaign, unittest.TestCase):
         self.assertEqual((hello["owner_has_root_docker"], hello["sealed_guarantee"]),
                          (True, texts.KEEPER_ROOT_DOCKER_GUARANTEE))
         self.assertIn("a check while the campaign's sets were in use", hello["root_docker_reasons"][0])
+
+
+@skip_unless_linux
+class CampaignReportModeTest(SeparateUserCampaign, unittest.TestCase):
+    """D2, report side: the signed campaign report states the mode of the close (`keeper_mode`, `modes_seen`,
+    `require_keeper_mode`), its guarantee text is the one of that mode, and a same-user headline carries the
+    qualifier the 0.7 project reports use (`HEADLINE_SUFFIX_SAME_USER`)."""
+
+    def setUp(self) -> None:
+        self.setUp_campaign()
+
+    def closed_report(self, peer: int | None = None, require: str | None = None) -> dict:
+        self.campaign(require=require)
+        cand = self.accepted_round(1)
+        return self.report(self.st.campaign_close(CID, arm(cand), arm(self.model0), peer_uid=peer)["report"])
+
+    def test_a_separate_user_close_states_its_mode(self) -> None:
+        rep = self.closed_report()
+        self.assertEqual(rep["schema_version"], 2)
+        self.assertEqual((rep["headline"], rep["keeper_mode"], rep["require_keeper_mode"]),
+                         ("PASS", "separate_user", "any"))
+        self.assertEqual([m["mode"] for m in rep["modes_seen"]], ["separate_user"])
+        self.assertEqual(set(rep["modes_seen"][0]), {"mode", "first_utc"})
+        self.assertEqual(rep["sealed_guarantee"], texts.KEEPER_GUARANTEE)
+        self.assertEqual(rep["summary"], [texts.HEADLINE_TEXTS["PASS"]])
+
+    def test_a_same_user_close_states_same_user_and_qualifies_the_headline(self) -> None:
+        rep = self.closed_report(peer=WEAK)
+        self.assertEqual((rep["headline"], rep["keeper_mode"]), ("PASS", "same_user"))
+        self.assertEqual([m["mode"] for m in rep["modes_seen"]], ["separate_user", "same_user"])
+        self.assertEqual(rep["sealed_guarantee"], texts.KEEPER_OWNER_RUN_GUARANTEE)
+        self.assertEqual(rep["known_limits"][0], {"id": "sealed_guarantee", "text": texts.KEEPER_OWNER_RUN_GUARANTEE})
+        self.assertEqual(rep["summary"], [texts.HEADLINE_TEXTS["PASS"] + texts.HEADLINE_SUFFIX_SAME_USER])
+
+    def test_a_round_project_op_in_same_user_mode_weakens_the_report(self) -> None:
+        """S's own record counts: a round project's op from a same-user peer (recorded on S only) makes the
+        campaign report same-user, though the close itself came from a strong peer."""
+        self.campaign()
+        cand = self.accepted_round(1)
+        (pid,) = [r["project_id"] for r in self.st.campaigns.rounds(CID)]
+        self.st.sealed_summary(pid, WEAK)
+        rep = self.report(self.st.campaign_close(CID, arm(cand), arm(self.model0), peer_uid=STRONG)["report"])
+        self.assertEqual((rep["keeper_mode"], rep["sealed_guarantee"]),
+                         ("same_user", texts.KEEPER_OWNER_RUN_GUARANTEE))
+
+    def test_the_policy_is_in_the_report(self) -> None:
+        self.assertEqual(self.closed_report(require="separate_user")["require_keeper_mode"], "separate_user")
+
+
+@skip_unless_linux
+class SameUserCampaignReportTest(Close, unittest.TestCase):
+    """A keeper that serves its own uid (the default fixture: a test or development setup) states same-user."""
+
+    def setUp(self) -> None:
+        self.setUp_campaign()
+
+    def test_a_same_user_keeper_states_same_user(self) -> None:
+        self.campaign()
+        cand = self.accepted_round(1)
+        rep = self.report(self.st.campaign_close(CID, arm(cand), arm(self.model0))["report"])
+        self.assertEqual((rep["keeper_mode"], rep["sealed_guarantee"]),
+                         ("same_user", texts.KEEPER_OWNER_RUN_GUARANTEE))
+        self.assertTrue(rep["summary"][-1].endswith(texts.HEADLINE_SUFFIX_SAME_USER))
 
 
 @skip_unless_linux

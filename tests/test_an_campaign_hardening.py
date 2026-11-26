@@ -107,9 +107,10 @@ class SkipAfterCTest(Close, unittest.TestCase):
     offline = tv.InProcessVerifyTest.offline
     forge_report = tv.InProcessVerifyTest.forge_report
 
+    OWNER = os.getuid() + 1          # a separate-user keeper: its report states the separate-user mode (AN-27)
+
     def setUp(self) -> None:
         self.setUp_campaign()
-        self.st.keeper_uid = os.getuid() + 1          # the report states the separate-user guarantee (an anchor)
 
     def stopped_after_c(self) -> dict:
         self.campaign(prefixes=("q",))
@@ -127,14 +128,13 @@ class SkipAfterCTest(Close, unittest.TestCase):
         finally:
             KeeperState._regression_test = real
         self.restart()
-        self.st.keeper_uid = os.getuid() + 1
         return cand
 
     def test_skip_after_c_ran_shows_the_c_result_and_verifies(self) -> None:
         self.stopped_after_c()
         (c_att,) = self.set_attempts(self.c_id())
         self.assertEqual(self.r_attempts("q")[-1]["purpose"], "round")             # R's closing test never ran
-        env = self.st.campaign_close(CID, skip_closing_test=True, peer_uid=os.getuid())["report"]
+        env = self.st.campaign_close(CID, skip_closing_test=True, peer_uid=self.owner)["report"]
         rep = self.report(env)
         self.assertEqual(rep["headline"], "closing_test_not_run")
         self.assertEqual(rep["closing_test"], {"run": False, "skipped_by": "person", "reason": "person_choice"})
@@ -181,8 +181,7 @@ class SkipAfterCTest(Close, unittest.TestCase):
         (open_att,) = self.set_attempts(c_id)
         self.assertIsNone(open_att.get("settle"))                   # left open by the stop
         self.restart()
-        self.st.keeper_uid = os.getuid() + 1
-        env = self.st.campaign_close(CID, skip_closing_test=True, peer_uid=os.getuid())["report"]
+        env = self.st.campaign_close(CID, skip_closing_test=True, peer_uid=self.owner)["report"]
         rep = self.report(env)
         (c_att,) = self.set_attempts(c_id)
         self.assertIs(c_att["settle"]["record"]["passed"], False)
@@ -195,7 +194,7 @@ class SkipAfterCTest(Close, unittest.TestCase):
     def test_skip_without_c_keeps_no_closing_row(self) -> None:       # unchanged: nothing tested, no row
         self.campaign(prefixes=("q",))
         self.accepted_round()
-        rep = self.report(self.st.campaign_close(CID, skip_closing_test=True, peer_uid=os.getuid())["report"])
+        rep = self.report(self.st.campaign_close(CID, skip_closing_test=True, peer_uid=self.owner)["report"])
         self.assertEqual(rep["closing"], {"c": None, "regression": []})
         (limit,) = [x for x in rep["known_limits"] if x["id"] == "closing_test_not_run"]
         self.assertEqual(limit["text"], texts.closing_skipped_text("person_choice"))

@@ -43,7 +43,8 @@ class CloseRecoveryTest(Close, unittest.TestCase):
         self.assertEqual(rep["headline"], "closing_test_not_run")
         self.assertEqual(rep["closing_test"], {"run": False, "skipped_by": "person", "reason": reason})
         self.assertEqual(rep["closing"], {"c": None, "regression": []})
-        self.assertEqual(rep["summary"], [texts.HEADLINE_TEXTS["closing_test_not_run"]])
+        self.assertEqual(rep["summary"], [texts.HEADLINE_TEXTS["closing_test_not_run"]      # a same-user keeper (D2)
+                                          + texts.HEADLINE_SUFFIX_SAME_USER])
         (limit,) = [x for x in rep["known_limits"] if x["id"] == "closing_test_not_run"]
         self.assertEqual(limit["reason"], reason)
         for sealed_id in self.all_sets():

@@ -106,9 +106,10 @@ def serving(st: KeeperState, *, same_user: bool):
 
 
 class InProcessVerifyTest(Close, unittest.TestCase):
+    OWNER = os.getuid() + 1          # a separate-user keeper: its report states the separate-user mode (AN-27)
+
     def setUp(self) -> None:
         self.setUp_campaign()
-        self.st.keeper_uid = os.getuid() + 1          # the report states the separate-user guarantee (an anchor)
 
     # ---- the campaign and its directory ------------------------------------------------------------------------
 
@@ -481,7 +482,6 @@ class InProcessVerifyTest(Close, unittest.TestCase):
         """A fresh campaign in a fresh state for the next case of one test."""
         self.st.close()
         self.setUp_campaign()
-        self.st.keeper_uid = os.getuid() + 1
 
     def test_regression_set_over_its_caps_refused(self) -> None:
         self.run_campaign()
@@ -631,7 +631,7 @@ class InProcessVerifyTest(Close, unittest.TestCase):
         cand = self.accepted_round()
         for f in cand["files"]:
             os.unlink(f["path"])
-        env = self.st.campaign_close(CID, skip_closing_test=True, peer_uid=os.getuid())["report"]
+        env = self.st.campaign_close(CID, skip_closing_test=True, peer_uid=self.owner)["report"]
         self.root = self.write_root(env)
         out = self.offline()
         self.assertEqual(out["headline"], "closing_test_not_run")

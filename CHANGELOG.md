@@ -116,6 +116,12 @@ New:
   when the campaign's mode does not meet it. `campaign_status` and `hello` for a campaign id state `keeper_mode` and
   `modes_seen` (a read records nothing); `hello` for a campaign id also states rootful access recorded on any of its
   sets (AN-21).
+- The signed campaign report is `schema_version` 2: it states the mode of the close (`keeper_mode`, the campaign's
+  weakest mode, so a round project's same-user op on S counts), `modes_seen` (each mode recorded for the campaign or
+  any of its sets, with the first time) and `require_keeper_mode`; its guarantee text is the one of that mode (in
+  same-user mode the text 0.7 states for a same-user project report), and in same-user mode its headline line in
+  `summary` ends with the same qualifier a project report's headline carries ("(same-user keeper: procedure
+  followed; sealed data not protected from the user's account)").
 
 Changes for existing users:
 
