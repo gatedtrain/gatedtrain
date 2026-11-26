@@ -15,7 +15,7 @@ from typing import Any
 from ..errors import Problem, Refused
 from .keeper import modes
 from .sealed_eval import REPORT_SCHEMA_VERSION
-from .keeper.texts import KEEPER_GUARANTEE, KEEPER_OWNER_RUN_GUARANTEE, KEEPER_SAME_USER_GUARANTEE
+from .keeper.texts import ACCEPTED_GUARANTEES, SAME_USER_TEXTS
 
 # The only value `--accept-mode` takes. Accepting a weaker mode is the reader's own decision, taken per call; there is
 # no environment variable or project file for it (an agent controls its own environment and project).
@@ -27,9 +27,10 @@ OWNER_RUN_REPORT = ("the report states that the keeper ran as the owner's own OS
 ACCEPTED_WEAKER_MODE = ("ACCEPTED WEAKER MODE: same-user (procedure followed; sealed data not protected from the "
                         "user's account)")
 
-# The report texts a same-user result may carry and still be accepted: the strong text (a project whose records were
-# served by both kinds of keeper) and the two same-user texts. Any other text is a different weaker statement.
-_ACCEPTABLE_TEXTS = (KEEPER_GUARANTEE, KEEPER_SAME_USER_GUARANTEE, KEEPER_OWNER_RUN_GUARANTEE)
+# The report texts a same-user result may carry and still be accepted: the accepted separate-user texts (this
+# version's and that of 0.5.0 to 0.7.x keepers: a project whose records were served by both kinds of keeper) and the
+# two same-user texts. Any other text is a different weaker statement.
+_ACCEPTABLE_TEXTS = (*ACCEPTED_GUARANTEES, *SAME_USER_TEXTS)
 
 
 def _bad(field: str, message: str) -> Refused:

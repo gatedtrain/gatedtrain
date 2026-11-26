@@ -113,6 +113,27 @@ class ConstantsTest(unittest.TestCase):
                            (texts.KEEPER_GUARANTEE_V1, "separate_user"), ("another text", None), (None, None)):
             self.assertEqual(modes.mode_of_text(text), mode)
 
+    def test_the_text_of_0_5_0_to_0_7_x_keepers_keeps_its_mode(self):
+        """`KEEPER_GUARANTEE_V2` is what every separate-user keeper of 0.5.0 to 0.7.x states (0.7.x named it
+        `KEEPER_GUARANTEE`): a report of such a keeper is a separate-user report, so its text gives that mode (the
+        version 3 text-versus-mode check and the version 2 mode depend on it)."""
+        self.assertEqual(modes.mode_of_text(texts.KEEPER_GUARANTEE_V2), "separate_user")
+
+    def test_each_mode_has_one_tuple_of_texts(self):
+        """The texts that state each mode are named once (`texts.SAME_USER_TEXTS`, `texts.SEPARATE_USER_TEXTS`):
+        `mode_of_text`, `verify_mode` and `verify` read them, so a text added to one is known to all."""
+        from gatedtrain.ainative import verify_mode
+
+        self.assertEqual(texts.SAME_USER_TEXTS, (texts.KEEPER_SAME_USER_GUARANTEE, texts.KEEPER_OWNER_RUN_GUARANTEE))
+        self.assertEqual(texts.SEPARATE_USER_TEXTS, (*texts.ACCEPTED_GUARANTEES, texts.KEEPER_ROOT_DOCKER_GUARANTEE,
+                                                     texts.KEEPER_GUARANTEE_V1))
+        self.assertFalse(set(texts.SAME_USER_TEXTS) & set(texts.SEPARATE_USER_TEXTS))
+        for text in texts.SAME_USER_TEXTS:
+            self.assertEqual(modes.mode_of_text(text), "same_user")
+        for text in texts.SEPARATE_USER_TEXTS:
+            self.assertEqual(modes.mode_of_text(text), "separate_user")
+        self.assertEqual(verify_mode._ACCEPTABLE_TEXTS, (*texts.ACCEPTED_GUARANTEES, *texts.SAME_USER_TEXTS))
+
 
 class ObserveTest(unittest.TestCase):
     def test_separate_user_only_when_every_condition_holds(self):

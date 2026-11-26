@@ -250,6 +250,53 @@ class VerifyMatrixTest(ModeCase):
         self.assertEqual((code, doc["data"]["require_keeper_mode"]), (0, "separate_user"), doc)
 
 
+class OldKeeperReportTest(ModeCase):
+    """A report a 0.5.0 to 0.7.x keeper signed states `KEEPER_GUARANTEE_V2` (0.7.x's `KEEPER_GUARANTEE`, the same
+    string): it keeps its separate-user mode in this version, which states another text for new reports."""
+
+    def old_v3(self, proj, mode: str = "separate_user") -> dict:
+        """The version 3 report a separate-user 0.7.x keeper signed: every record states `mode`, the text is V2."""
+        self.uniform(proj, mode)
+        return self.resign(proj, sealed_guarantee=texts.KEEPER_GUARANTEE_V2)
+
+    def test_a_0_7_report_keeps_its_mode_and_verifies(self):
+        proj, root, sock, fp = self.project_at_report()
+        self.old_v3(proj)
+        code, doc = run(["verify", root, "--fingerprint", fp])
+        self.assertEqual((code, doc["warnings"]), (0, [OFFLINE_LIMIT, texts.MODE_STATED_NOTE]), doc)
+        self.assertEqual((doc["data"]["effective_mode"], doc["data"]["mode_sources"]["report"]),
+                         ("separate_user", ["separate_user"]))
+
+    def test_a_0_7_report_whose_mode_contradicts_its_text_is_refused(self):           # AN-14, restored for V2
+        proj, root, sock, fp = self.project_at_report()
+        self.old_v3(proj)
+        self.resign(proj, keeper_mode="same_user")             # the separate-user text with a same-user mode field
+        code, doc = run(["verify", root, "--fingerprint", fp])
+        self.assertEqual((code, [p["rule"] for p in doc["problems"]]), (3, ["AN-14"]), doc)
+        self.assertIn("contradicts the guarantee text", doc["problems"][0]["message"])
+
+    def test_a_0_5_or_0_6_report_reads_its_mode_from_the_text(self):                    # version 2
+        proj, root, sock, fp = self.project_at_report()
+        self.restamp(proj, None)                                # receipts before AN-27 state no mode
+        self.as_v2(proj, texts.KEEPER_GUARANTEE_V2)
+        code, doc = run(["verify", root, "--fingerprint", fp])
+        self.assertEqual((code, doc["data"]["effective_mode"], doc["data"]["mode_basis"]),
+                         (0, "separate_user", "report_text"), doc)
+        self.assertNotIn(MODE_UNKNOWN, doc["warnings"])
+
+    def test_accept_mode_same_user_accepts_a_project_holding_a_0_7_report(self):
+        """The 0.7.x report states separate-user; the keeper it is verified against now is same-user (the test's
+        keeper): `--accept-mode same-user` accepts exactly that result, as it does for the current text."""
+        proj, root, sock, fp = self.project_at_report()
+        self.old_v3(proj)
+        same_user_now = {"attested": os.geteuid(), "proj": proj, "same_user": True, "keeper_mode": "same_user"}
+        with self.strong_keeper(**same_user_now):            # the keeper signed the re-signed records; it is same-user
+            code, doc = run(["verify", root, "--keeper", sock])
+            self.assertEqual((code, doc["data"]["effective_mode"]), (1, "same_user"), doc)
+            code, doc = run(["verify", root, "--keeper", sock, "--accept-mode", "same-user"])
+        self.assertEqual((code, doc["data"].get("accepted_weaker_mode")), (0, True), doc)
+
+
 class ReceiptModesTest(ModeCase):
     """Review round 1: the effective mode folds in every signed statement, never only the keeper's claim."""
 

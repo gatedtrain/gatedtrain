@@ -114,8 +114,11 @@ Changes for existing users:
   `SEQUENTIAL_TEST_OPS`, so the client of every project's `report`, campaign or not, now waits up to four long
   deadlines (`LONG_OP_TIMEOUT_S * (1 + MAX_REGRESSION_SETS)`) before it gives up.
 - `gate` and `status` of an enrolled project no longer show FAIL against INCONCLUSIVE.
-- The keeper's guarantee text has a campaign clause. `verify` still accepts the previous text, so 0.5.0 and 0.6.0
-  reports verify as before.
+- The keeper's guarantee text has a campaign clause. `verify` still accepts the previous text
+  (`KEEPER_GUARANTEE_V2`), so the reports of 0.5.0 to 0.7.x keepers verify as before, and reads the separate-user
+  mode from it: a version 3 report of a 0.7.x keeper keeps the check that its `keeper_mode` agrees with its text, a
+  version 2 report of a 0.5.0 or 0.6.0 keeper keeps its mode (it does not become `mode_unknown`), and `verify
+  --accept-mode same-user` accepts a project that holds such a report as it accepts one with the current text.
 - Round projects must live under the campaign root.
 
 Known limits (read before running a campaign):

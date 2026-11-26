@@ -141,14 +141,15 @@ def effective_client_mode(claimed: str, attested_uid: int | None, own_euid: int,
 
 
 def mode_of_text(guarantee: Any) -> str | None:
-    """The mode a signed guarantee text states, for a report that carries no `keeper_mode`: the two same-user texts
-    give `same_user`; the separate-user texts (the current one, the rootful-access one, the revision 23 one) give
-    `separate_user` (the rootful flag is separate, see `verify`); any other text gives None."""
+    """The mode a signed guarantee text states (for a version 2 report, and to check a version 3 report's
+    `keeper_mode`): `texts.SAME_USER_TEXTS` give `same_user`; `texts.SEPARATE_USER_TEXTS` (this version's text, the
+    text of 0.5.0 to 0.7.x keepers, the rootful-access one, the revision 23 one) give `separate_user` (the rootful
+    flag is separate, see `verify`); any other text gives None."""
     from . import texts          # texts names the modes, so this module cannot import it at the top
 
-    if guarantee in (texts.KEEPER_SAME_USER_GUARANTEE, texts.KEEPER_OWNER_RUN_GUARANTEE):
+    if guarantee in texts.SAME_USER_TEXTS:
         return SAME_USER
-    if guarantee in (texts.KEEPER_GUARANTEE, texts.KEEPER_ROOT_DOCKER_GUARANTEE, texts.KEEPER_GUARANTEE_V1):
+    if guarantee in texts.SEPARATE_USER_TEXTS:
         return SEPARATE_USER
     return None
 

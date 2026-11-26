@@ -1,12 +1,14 @@
 """The keeper's guarantee and known-limit texts (design 05 §18.9; spec §5.2, §5.3, §5.7).
 
-`sealed_guarantee` picks the text a keeper states: `KEEPER_SAME_USER_GUARANTEE` when its uid is the owner's (tests,
-CI, a development setup), since then nothing is sealed from the user's account, whatever the rootful-access detection
+`sealed_guarantee` picks the text a keeper states: `KEEPER_OWNER_RUN_GUARANTEE` in same-user mode (AN-27: the observed
+mode, else the uids), since then nothing is sealed from the user's account, whatever the rootful-access detection
 says; else `KEEPER_ROOT_DOCKER_GUARANTEE` when the detection (AN-21) is positive now or was at any check on the sealed
-set; else `KEEPER_GUARANTEE`. `KEEPER_GUARANTEE_V1` is the revision 23 text (gatedtrain 0.4.0), stated before rootful
-access was checked: no keeper states it any more, and `verify` exits 1 on a report that carries it (AN-14).
-`KEEPER_GUARANTEE_V2` is the revision 25 text (gatedtrain 0.5.0), from before campaigns: no keeper states it any more,
-but `verify` still accepts it (`ACCEPTED_GUARANTEES`), since it was true of every set such a keeper served.
+set; else `KEEPER_GUARANTEE`. `KEEPER_SAME_USER_GUARANTEE` is the same-user text of keepers before 0.7.0.
+`KEEPER_GUARANTEE_V1` is the revision 23 text (gatedtrain 0.4.0), stated before rootful access was checked: no keeper
+states it any more, and `verify` exits 1 on a report that carries it (AN-14). `KEEPER_GUARANTEE_V2` is the revision 25
+text, from before campaigns, which every separate-user keeper of gatedtrain 0.5.0 to 0.7.x states (0.7.x names it
+`KEEPER_GUARANTEE`): no keeper of this version states it, but `verify` still accepts it (`ACCEPTED_GUARANTEES`), since
+it was true of every set such a keeper served, and reads the separate-user mode from it (`SEPARATE_USER_TEXTS`).
 
 The campaign report's texts (design section 5.2, 5.4, 5.5, 5.6, 6) are at the end: `campaign_known_limits` and
 `REGRESSION_WAIVED`, and the campaign's decoding texts (SAMPLED-CAMPAIGN-DESIGN section 2.2): the confirmation clause
@@ -27,8 +29,8 @@ KEEPER_GUARANTEE_V1 = ("the sealed items, registrations, claims, ledger and per-
                        "own account; a root user or the keeper's own account can break all of it.")
 
 # design 05 §18.9 (revision 25), verbatim: the separate-user text, with the rootful-access check and the keeper's
-# inference container (gatedtrain 0.5.0). A report that states it is still a valid separate-user report: `verify`
-# accepts it beside `KEEPER_GUARANTEE` (`ACCEPTED_GUARANTEES`).
+# inference container, stated by every separate-user keeper of gatedtrain 0.5.0 to 0.7.x. A report that states it is
+# still a valid separate-user report: `verify` accepts it beside `KEEPER_GUARANTEE` (`ACCEPTED_GUARANTEES`).
 KEEPER_GUARANTEE_V2 = ("the sealed items, registrations, claims, ledger and per-item records are held by a separate OS "
                        "user running code the user's account cannot change, and every record is signed; the keeper "
                        "found no rootful Docker or containerd access by the user's account, nor the account in the "
@@ -61,7 +63,7 @@ KEEPER_GUARANTEE = ("the sealed items, registrations, claims, ledger and per-ite
                     "sudo, or the keeper's own account can break all of it.")
 
 # The separate-user texts `verify` accepts in a report without a warning (AN-14): the current one and the revision 25
-# one (a 0.5.0 keeper's reports stay valid).
+# one (the reports of 0.5.0 to 0.7.x keepers stay valid).
 ACCEPTED_GUARANTEES = (KEEPER_GUARANTEE, KEEPER_GUARANTEE_V2)
 
 KEEPER_ROOT_DOCKER_GUARANTEE = ("the keeper runs as a separate OS user, but the user's account can reach a rootful "
@@ -87,6 +89,14 @@ KEEPER_OWNER_RUN_GUARANTEE = (
     "an agent with a shell, so these records show that the procedure was followed, not that the sealed data stayed "
     "unseen. Run the keeper under a separate OS user (`gatedtrain setup keeper --mode separate-user`, one sudo) for "
     "that guarantee.")
+
+# AN-27: the signed guarantee texts that state each keeper mode, named once (`modes.mode_of_text` reads the mode of a
+# report from them; `verify` and `verify_mode` sort report texts with them). Separate-user: the accepted texts (this
+# version's and `KEEPER_GUARANTEE_V2`, which every separate-user keeper of 0.5.0 to 0.7.x states), the rootful-access
+# text (its rootful flag is separate, see `verify`) and the revision 23 text. Same-user: the legacy text and the one a
+# same-user keeper states from 0.7.0 on.
+SEPARATE_USER_TEXTS = (*ACCEPTED_GUARANTEES, KEEPER_ROOT_DOCKER_GUARANTEE, KEEPER_GUARANTEE_V1)
+SAME_USER_TEXTS = (KEEPER_SAME_USER_GUARANTEE, KEEPER_OWNER_RUN_GUARANTEE)
 
 # The one line every surface prints for the observed mode (AN-27); a surface never words a weaker mode like a stronger.
 MODE_LINE = {

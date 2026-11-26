@@ -19,11 +19,12 @@ another uid than the owner's (`same_user` not false) is no anchor either: the ow
 (`SAME_USER_KEEPER`, exit 1). Nor is a keeper whose `hello` for the project does not say `owner_has_root_docker` false
 (AN-21; a `hello` without the field counts as true): a rootful daemon the owner reaches can read its key
 (`ROOT_DOCKER_KEEPER`, exit 1). Under any anchor, a `report.json` that states any guarantee other than
-`KEEPER_GUARANTEE` or the revision 25 text before it (`KEEPER_GUARANTEE_V2`, a 0.5.0 keeper's; both are
-`ACCEPTED_GUARANTEES`) makes the exit 1 too, with a warning naming which: the downgraded guarantee
-(`KEEPER_ROOT_DOCKER_GUARANTEE`, `ROOT_DOCKER_REPORT`), the revision 23 guarantee (`KEEPER_GUARANTEE_V1`, stated before
-rootful access was checked, `UNCHECKED_GUARANTEE_REPORT`), the same-user guarantee (`KEEPER_SAME_USER_GUARANTEE`,
-`SAME_USER_REPORT`) or a text this version does not know (`UNKNOWN_GUARANTEE_REPORT`).
+`KEEPER_GUARANTEE` or the revision 25 text before it (`KEEPER_GUARANTEE_V2`, what every separate-user keeper of 0.5.0
+to 0.7.x states; both are `ACCEPTED_GUARANTEES` and state the separate-user mode, `texts.SEPARATE_USER_TEXTS`) makes
+the exit 1 too, with a warning naming which: the downgraded guarantee (`KEEPER_ROOT_DOCKER_GUARANTEE`,
+`ROOT_DOCKER_REPORT`), the revision 23 guarantee (`KEEPER_GUARANTEE_V1`, stated before rootful access was checked,
+`UNCHECKED_GUARANTEE_REPORT`), a same-user guarantee (`KEEPER_SAME_USER_GUARANTEE`, `SAME_USER_REPORT`;
+`KEEPER_OWNER_RUN_GUARANTEE`, `OWNER_RUN_REPORT`) or a text this version does not know (`UNKNOWN_GUARANTEE_REPORT`).
 
 A project enrolled in a campaign round (design section 5.2 change 2) holds a signed `round_result` in place of a
 report, and its gate record names the signed ledger settle of its attempt instead of a gate summary. Its `report.json`
@@ -72,7 +73,7 @@ from . import image_provenance, signing, verify_mode
 from .keeper import modes, protocol
 from .keeper.protocol import KeeperClient
 from .keeper.texts import (ACCEPTED_GUARANTEES, KEEPER_GUARANTEE_V1, KEEPER_OWNER_RUN_GUARANTEE,
-                           KEEPER_ROOT_DOCKER_GUARANTEE, KEEPER_SAME_USER_GUARANTEE)
+                           KEEPER_ROOT_DOCKER_GUARANTEE, KEEPER_SAME_USER_GUARANTEE, SAME_USER_TEXTS)
 from .keeper_trust import KEEPER_PUB, RECEIPTS, _hello_key, load_binding, project_account_uids, project_id
 from .project import Project, _refuse_links
 from .sealed_eval import REPORT_SCHEMA_VERSION
@@ -431,9 +432,8 @@ def report_warnings(out: dict) -> list[str]:
     warnings = [w for g, w in known.items() if g in found]
     if any(g not in ACCEPTED_GUARANTEES and g not in known for g in found):
         warnings.append(UNKNOWN_GUARANTEE_REPORT)
-    same_user_texts = (KEEPER_SAME_USER_GUARANTEE, KEEPER_OWNER_RUN_GUARANTEE)
     if modes.SAME_USER in (out.get("receipt_modes") or []) and not out.get("same_user") and \
-            not any(g in same_user_texts for g in found):
+            not any(g in SAME_USER_TEXTS for g in found):
         warnings.append(SAME_USER_RECORDS)     # same-user receipts that neither a report text nor the keeper anchor say
     if out.get("mode_unknown"):
         warnings.append(MODE_UNKNOWN)

@@ -361,8 +361,8 @@ the kernel gives the keeper's account; a campaign's round set is scored only for
 its closing and regression sets only by its own operations, within the caps the person confirmed, and the closing set
 only once, at its close; the original data file, the metric confirmation, a campaign's confirmation and its round
 approvals are only as strong as the user's own account; a root user, also one reached through sudo, or the keeper's
-own account can break all of it." Reports of 0.5.0 and 0.6.0 keepers state the same text without the campaign part;
-`verify` accepts both.
+own account can break all of it." Reports of separate-user keepers of 0.5.0 to 0.7.x state the same text without the
+campaign part; `verify` accepts both and reads the separate-user mode from either.
 
 A keeper in same-user mode states, whatever the rootful-access check says: "the keeper ran under the same OS user as
 the owner (same-user mode). It followed the procedure: the registration was signed before training, every sealed
@@ -672,7 +672,8 @@ warning names it), or when a round project was not found; 3 on a bad signature o
 
 The keeper's guarantee (see [Guarantee](#guarantee)) carries a campaign clause: a campaign's round set is scored only for
 the round projects it enrolled, its closing and regression sets only by its own operations within the confirmed caps,
-and the closing set at most once. `verify` still accepts the revision 25 text of 0.5.0 and 0.6.0 reports.
+and the closing set at most once. `verify` still accepts the revision 25 text of the reports of 0.5.0 to 0.7.x keepers,
+with its separate-user mode.
 
 ### Limits
 
