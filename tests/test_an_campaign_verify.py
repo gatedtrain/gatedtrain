@@ -248,6 +248,14 @@ class InProcessVerifyTest(Close, unittest.TestCase):
         self.assertEqual(out["anchor"], "none")
         self.assertIn(CONSISTENCY_ONLY, campaign_warnings(out))
 
+    def test_confirmation_of_another_deployment_than_the_open_refused(self) -> None:   # K-1
+        self.run_campaign()
+        dep = {"sampler": {"name": "lookup", "temperature": 1.0, "max_new_tokens": 1}, "eval_seeds": [11],
+               "samples_per_item": 1}
+        self.resign_records(lambda e: e["kind"] == "campaign_confirmation", deployment=dep)
+        p = self.refused()
+        self.assertEqual((p.rule, p.field), ("AN-14", "campaign_confirmation"))
+
     def test_deleted_record_detected_with_keeper(self) -> None:
         self.run_campaign()
         records = lines_of(self.root / "records.jsonl")

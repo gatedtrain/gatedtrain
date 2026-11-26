@@ -361,8 +361,18 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   sha256 and sealed sizes, the claim's scorer and direction, both margins, `max_rounds` (at most 8),
   `max_consecutive_fails`, the GPU budget (with a per-round and a closing estimate) and every start file's sha256.
   `campaign confirm` builds the sentence from `campaign_confirmation_plan`, the values the keeper will sign, never from
-  the driver's `setup.json`. The sampler, the evaluation seeds and the samples per item are not part of the
-  confirmation: the campaign's first granted round pins them and every later round must use the same. R takes at most
+  the driver's `setup.json`. A campaign opened with a `deployment` (`campaign create --deployment FILE`: `{sampler,
+  eval_seeds}` as the scenario pack documents it, checked with the registration's sampler and seed rules, refused
+  with the campaign rule id when malformed) has it pinned from the start: the confirmation carries it, the sentence
+  must name the decoding mode, the temperature and the samples per item (`texts.decoding_tokens`, in the words of the
+  sampled campaign design: "every model answers with sampled decoding (temperature 0.7, top_p 1, at most 1,024 new
+  tokens, 4 samples per item under seeds 11, 12, 13, 14); each score is the mean over the 4 samples, an estimate of
+  the expected score under this sampler, not a greedy score", or "every model answers with greedy decoding
+  (temperature 0, one sample per item); each score is the greedy decoder's score"), and every round, round 1 too,
+  must register exactly that sampler and those seeds (AN-8). Without a deployment the sentence must say "decoding
+  mode not pinned until round 1": the campaign's first granted round pins the sampler, the evaluation seeds and the
+  samples per item, and every later round must use the same. `campaign verify` checks that the confirmation carries
+  the deployment of the open. R takes at most
   `max_rounds` round tests and one closing test per set, S at most `max_rounds`, C at most one.
 - **The close** (`campaign close`) tests the final model against the start model once on C (superiority at the closing
   margin) and once on every R set (non-inferiority), signs the report and closes S, C and R. Every campaign test runs
@@ -428,8 +438,9 @@ and the closing set at most once. `verify` still accepts the revision 25 text of
 - **Crashes.** A crash in the middle of a round leaves an open attempt; the next `round-open` is refused until
   `report` (or `gate`) settles it. A round that crashed during the sealed test gets no signed round result; its row says
   `crashed`.
-- **Decoding mode.** A campaign pins the sampler and the seeds, but reports and the confirmation sentence do not yet say
-  whether the registered decoding is sampled or greedy (a 0.6.0 known limit).
+- **Decoding mode.** A campaign pins the sampler and the seeds; the confirmation sentence names the decoding mode only
+  for a campaign opened with a deployment, and the campaign report does not yet state it. Ordinary projects' reports
+  and confirmations do not state it either (a 0.6.0 known limit).
 - **Round project ids.** Round projects made in one second with the same goal, data and pipeline share an id, so put
   the round number in the goal. (The enrolled project's `report` runs the round's regression check itself, so the
   round result it writes is final.)

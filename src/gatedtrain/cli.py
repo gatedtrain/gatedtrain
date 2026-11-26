@@ -846,6 +846,24 @@ def _campaign_json(text: str, field: str) -> dict:
     return doc
 
 
+def _campaign_deployment(path: str | None) -> dict | None:
+    """`--deployment FILE`: `{sampler, eval_seeds}` (K-1), as a scenario pack documents it for its round decoding; a
+    pack's deployment record (`gatedtrain.ainative.deployment`, with its `schema` and `schema_version`) is taken as
+    written. The keeper checks the sampler and the seeds."""
+    from .ainative.campaign_rules import RULE
+    from .ainative.trust_stages import SCHEMA_DEPLOYMENT
+
+    if path is None:
+        return None
+    doc = _campaign_json(_campaign_file(path, "--deployment").decode("utf-8", "replace"), "--deployment")
+    if not {"sampler", "eval_seeds"} <= set(doc) <= {"sampler", "eval_seeds", "schema", "schema_version"} or \
+            doc.get("schema", SCHEMA_DEPLOYMENT) != SCHEMA_DEPLOYMENT:
+        raise Refused([Problem(RULE, "--deployment", "the file is not a deployment {sampler, eval_seeds} (a scenario "
+                               f"pack's {SCHEMA_DEPLOYMENT} record may also carry its schema keys)",
+                               "pass the deployment file your scenario pack documents for its round decoding")])
+    return {"sampler": doc["sampler"], "eval_seeds": doc["eval_seeds"]}
+
+
 def _campaign_start_files(model_dir: str) -> list[dict]:
     """The start model's files (the plain files of the directory) as `{name, sha256}`."""
     from .ainative.campaign_client import file_sha256
@@ -924,10 +942,12 @@ def _campaign_summary(trust, values: dict) -> dict:
             "closing_gpu_hours": _shown_hours(values["closing_gpu_hours"]),
             "n_sealed_each": values["target"]["n_sealed_each"],
             "accept_inconclusive": values["accept_inconclusive"],
-            "no_regression_guard": values["no_regression_guard"]}
+            "no_regression_guard": values["no_regression_guard"], "deployment": values.get("deployment")}
 
 
 def _campaign_human(root, summary: dict, sentence: str, extra: str = "") -> str:
+    from .ainative.keeper import texts
+
     lines = [f"campaign: {root}", f"campaign id: {summary['campaign_id']}"]
     if summary.get("n_sealed_each") is not None:
         lines.append(f"sealed sets: S and C of {summary['n_sealed_each']:,} items each")
@@ -937,6 +957,11 @@ def _campaign_human(root, summary: dict, sentence: str, extra: str = "") -> str:
     for reg in summary["regression"]:
         lines.append(f"regression set {reg['name']}: {reg['n_sealed']:,} items, scorer {reg['scorer']}, margin "
                      f"{reg['margin']:g}")
+    if summary.get("deployment") is not None:
+        lines.append("decoding: " + ", ".join(v for _, v in texts.decoding_tokens(summary["deployment"])))
+    elif "deployment" in summary:
+        lines.append(f"decoding: {texts.DECODING_NOT_PINNED} (create with --deployment FILE, from your scenario "
+                     "pack, to confirm it now)")
     if summary.get("no_regression_guard"):
         lines.append("regression guard: waived (no-regression-guard)")
     lines += [extra, "To confirm, read this sentence and run `gatedtrain campaign confirm <root>`:", sentence]
@@ -969,6 +994,7 @@ def cmd_campaign_create(args) -> int:
             (args.max_rounds * keeper_state.ROUND_GPU_ANCHOR + keeper_state.CLOSING_GPU_ANCHOR)
             * keeper_state.GPU_BUDGET_FACTOR, 4)
         start = _campaign_start_files(args.start_model)
+        deployment = _campaign_deployment(args.deployment)
         root = Path(args.root)
         made = [p for p in (root, root / "campaign.json", root / "keeper.pub") if not p.exists()]
         trust = CampaignTrust.bind(root, Path(args.keeper))
@@ -976,7 +1002,8 @@ def cmd_campaign_create(args) -> int:
             trust.open(raw, claim=claim, caps=caps, gpu_hours=gpu_hours, start_files=start,
                        round_mde=args.round_mde, accept_inconclusive=args.accept_inconclusive,
                        no_regression_guard=args.no_regression_guard, round_gpu_hours=args.round_gpu_hours,
-                       closing_gpu_hours=args.closing_gpu_hours, start_model_dir=Path(args.start_model))
+                       closing_gpu_hours=args.closing_gpu_hours, start_model_dir=Path(args.start_model),
+                       deployment=deployment)
         except OpenRefused:
             # the keeper refused the open itself and stored nothing under this call's new id: undo the binding this
             # call made, so the directory is not left bound to a campaign that does not exist (never after a
@@ -1302,6 +1329,9 @@ def _add_campaign(sub) -> None:
                         f"{(keeper_state.GPU_BUDGET_FACTOR - 1) * 100:g} percent)")
     c.add_argument("--round-gpu-hours", type=float, default=None, metavar="H", help="one round's GPU estimate")
     c.add_argument("--closing-gpu-hours", type=float, default=None, metavar="H", help="the closing test's GPU estimate")
+    c.add_argument("--deployment", metavar="FILE",
+                   help="the round decoding (JSON {sampler, eval_seeds}, as your scenario pack documents it): pinned "
+                        "now and named in the confirmation (default: pinned by round 1)")
     c.add_argument("--accept-inconclusive", action="store_true",
                    help="go on although the data are smaller than the plan needs (the tests will most likely be "
                         "INCONCLUSIVE)")

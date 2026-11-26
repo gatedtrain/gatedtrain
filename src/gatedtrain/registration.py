@@ -1029,6 +1029,30 @@ def _check_greedy_clause(reg: dict, bad, multi: bool) -> None:
                 f"set `{key}: 1`", GREEDY_RULE)
 
 
+DEPLOYMENT_KEYS = ("sampler", "eval_seeds")
+
+
+def check_deployment(dep: Any, *, greedy_allowed: bool = True) -> list[Problem]:
+    """A deployment `{sampler, eval_seeds}` (what a scenario pack's base stage writes and a registration copies),
+    checked with the registration's own sampler and seed rules: `check_contents` of a registration that carries only
+    them, with one sample per seed. The problems keep their rule; their fields are `deployment.<sampler field>` and
+    `deployment.eval_seeds` (the samples per item follow from the seeds)."""
+    if not (isinstance(dep, dict) and set(dep) == set(DEPLOYMENT_KEYS)):
+        return [Problem("REG-FIELD", "deployment", "the deployment is not {sampler, eval_seeds}",
+                        "give the sampler mapping and the list of evaluation seeds")]
+    seeds = dep["eval_seeds"]
+    reg = {"sampler": dep["sampler"],
+           "clause": {"eval_seeds": seeds, "samples_per_item": len(seeds) if isinstance(seeds, list) else None}}
+    out = []
+    for p in check_contents(reg, greedy_allowed=greedy_allowed):
+        field = p.field.removeprefix("registration.")
+        if field in ("clause.eval_seeds", "clause.samples_per_item"):
+            out.append(Problem(p.rule, "deployment.eval_seeds", p.message, p.fix))
+        elif field == "sampler" or field.startswith("sampler."):
+            out.append(Problem(p.rule, f"deployment.{field}", p.message, p.fix))
+    return out
+
+
 def _check_clause(c: dict, bad, evaluator_id: str | None = None, *, constraint: bool = False,
                   prefix: str = "clause") -> None:
     if "type" in c and c["type"] not in GATE_TO_CLAUSE.values():

@@ -11,11 +11,12 @@ than the owner's, or whose owner reaches a rootful daemon, is consistency only),
 band (`fingerprint`), or none (the directory's own key copy: consistency only). Checks, in order:
 
 (a) Envelopes. Every record and the report verify under the anchor key, each with its own kind, and every record that
-    names a campaign names this one; the report is among the records, names the anchor's key and repeats the signed
-    open (claim, caps, round MDE, start files, S and C) and confirmation (regression sets with their margins, or the
-    waiver). Each exported attempt envelope and each campaign registration verifies too; a registration's hash is the
-    hash of its registration, and it carries the confirmed clause of its set (superiority at the closing margin on C,
-    non-inferiority at the set's margin on R) and the claim's baseline.
+    names a campaign names this one; the confirmation is of the open (claim, caps, start files, S and C, and the
+    deployment the campaign was opened with, if any); the report is among the records, names the anchor's key and
+    repeats the signed open (claim, caps, round MDE, start files, S and C) and confirmation (regression sets with
+    their margins, or the waiver). Each exported attempt envelope and each campaign registration verifies too; a
+    registration's hash is the hash of its registration, and it carries the confirmed clause of its set (superiority
+    at the closing margin on C, non-inferiority at the set's margin on R) and the claim's baseline.
 (b) With `--keeper`, the directory holds exactly the envelopes the keeper's `campaign_records` lists: a deleted or a
     foreign record is refused (offline, a deleted record cannot be seen: `CAMPAIGN_OFFLINE_LIMIT`).
 (c) Rounds. Each round has one approval and one open, named by the open; the report's rounds are those, with the
@@ -401,7 +402,8 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
     s_id, c_id = op.get("target_sealed_id"), op.get("closing_sealed_id")
     target = _dict(conf.get("target"))
     if (conf.get("claim"), conf.get("caps"), conf.get("start_files"), target.get("s_sealed_id"),
-            target.get("c_sealed_id")) != (op.get("claim"), op.get("caps"), start, s_id, c_id):
+            target.get("c_sealed_id"), conf.get("deployment")) != (op.get("claim"), op.get("caps"), start, s_id, c_id,
+                                                                   op.get("deployment")):
         raise _bad("campaign_confirmation", "the confirmation is not of the campaign that was opened")
     claim, caps = _dict(op.get("claim")), _dict(op.get("caps"))
     if (rep.get("claim"), rep.get("caps"), rep.get("round_mde"), rep.get("accept_inconclusive"),

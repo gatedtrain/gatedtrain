@@ -9,10 +9,13 @@ access was checked: no keeper states it any more, and `verify` exits 1 on a repo
 but `verify` still accepts it (`ACCEPTED_GUARANTEES`), since it was true of every set such a keeper served.
 
 The campaign report's texts (design section 5.2, 5.4, 5.5, 5.6, 6) are at the end: `campaign_known_limits` and
-`REGRESSION_WAIVED`.
+`REGRESSION_WAIVED`, and the campaign's decoding texts (SAMPLED-CAMPAIGN-DESIGN section 2.2): the confirmation clause
+and the phrases the sentence must name (`decoding_confirmation_clause`, `decoding_tokens`).
 """
 
 from __future__ import annotations
+
+from ...registration import is_greedy
 
 KEEPER_GUARANTEE_V1 = ("the sealed items, registrations, claims, ledger and per-item records are held by a separate OS "
                        "user running code the user's account cannot change, and every record is signed; the candidate "
@@ -161,6 +164,47 @@ LIMIT_CAMPAIGN_STATISTICS = ("across a campaign's rounds the keeper pins the sam
                              "samples per item (from the first granted round); the other statistical fields of a round "
                              "registration (alpha, interval, planning effect, bootstrap settings) are checked per "
                              "registration only and may differ between rounds")
+
+
+# The campaign's decoding mode (SAMPLED-CAMPAIGN-DESIGN section 2.2): built from a pinned deployment `{sampler,
+# eval_seeds, samples_per_item}` (`state._deployment`), or None when nothing is pinned yet. The confirmation sentence
+# must name the `decoding_tokens` (whole phrases, so a stray number elsewhere does not stand in for them).
+DECODING_NOT_PINNED = "decoding mode not pinned until round 1"
+
+
+def _samples(k: int) -> str:
+    return f"{k} sample{'' if k == 1 else 's'} per item"
+
+
+def decoding_tokens(dep: dict | None) -> list[tuple[str, str]]:
+    """(what, phrase) the campaign confirmation sentence must name for the deployment `dep`: the decoding mode, the
+    temperature and the samples per item; or that the mode is not pinned until round 1."""
+    if dep is None:
+        return [("that the decoding mode is not pinned until round 1", DECODING_NOT_PINNED)]
+    sampler = dep["sampler"]
+    greedy = is_greedy(sampler)
+    return [("the decoding mode", "greedy decoding" if greedy else "sampled decoding"),
+            ("the decoding temperature", f"temperature {sampler['temperature']:g}"),
+            ("the samples per item", "one sample per item" if greedy else _samples(dep["samples_per_item"]))]
+
+
+def decoding_confirmation_clause(dep: dict | None) -> str:
+    """The clause the campaign confirmation sentence carries for the deployment `dep` (SAMPLED-CAMPAIGN-DESIGN
+    section 2.2, verbatim for the text pack's sampled and greedy deployments)."""
+    if dep is None:
+        return (f"{DECODING_NOT_PINNED}: the first granted round's registration fixes the sampler, the evaluation "
+                "seeds and the samples per item for every round")
+    sampler = dep["sampler"]
+    if is_greedy(sampler):
+        return (f"every model answers with greedy decoding (temperature {sampler['temperature']:g}, one sample per "
+                "item); each score is the greedy decoder's score")
+    k, seeds = dep["samples_per_item"], dep["eval_seeds"]
+    top_p = f", top_p {sampler['top_p']:g}" if "top_p" in sampler else ""
+    mean = f"the mean over the {k} samples" if k != 1 else "one sample's score"
+    return (f"every model answers with sampled decoding (temperature {sampler['temperature']:g}{top_p}, at most "
+            f"{sampler['max_new_tokens']:,} new tokens, {_samples(k)} under seed{'' if len(seeds) == 1 else 's'} "
+            f"{', '.join(str(s) for s in seeds)}); each score is {mean}, an estimate of the expected score under this "
+            "sampler, not a greedy score")
 
 
 def closing_skipped_text(reason: str, c_tested: bool = False) -> str:

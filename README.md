@@ -112,8 +112,10 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
   says so.
 - **What you confirm.** `campaign confirm` shows one sentence built from what the keeper will sign (never from a file
   in the campaign directory): the data hashes and sealed sizes, the scorer and its direction, the margins, the caps,
-  the GPU budget, the start model's file hashes and each regression set. The keeper refuses a sentence that leaves
-  one out.
+  the GPU budget, the start model's file hashes, each regression set and the decoding mode. Pass the round decoding
+  your scenario pack documents with `campaign create --deployment FILE` (`{sampler, eval_seeds}`): the sentence then
+  names sampled or greedy decoding, the temperature and the samples per item, and every round must use it; without it
+  the sentence says "decoding mode not pinned until round 1". The keeper refuses a sentence that leaves one out.
 - **Per-round approval.** Every round needs your own `campaign approve`, which shows the round's cost and the hours
   left, and one approval serves one round. The keeper takes it only from your OS user, which an agent running as you
   shares: approval is cooperative, and no MCP tool wraps it.
@@ -146,7 +148,7 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
   - The first granted round pins the sampler, the evaluation seeds and the samples per item for every later round;
     the other statistical fields of a round's registration (alpha, interval, planning effect, bootstrap) are checked
     per registration only and may differ between rounds. The decoding mode (sampled or greedy) is not yet stated in
-    reports or in your confirmation sentence.
+    the report, and your confirmation sentence names it only when the campaign was created with `--deployment`.
   - A campaign is not a proof that the model improved for any purpose beyond C and R. The false-pass rate of an agent
     that hill-climbs on noise was simulated, not proved for every agent: the tests assert that it stays within 0.05
     plus three standard errors (0 of 200 campaigns with no true gain ended in PASS), that the closing test alone holds

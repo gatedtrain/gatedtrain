@@ -32,7 +32,15 @@ New:
 - The confirmation sentence names, and the keeper requires, the data hashes and sealed sizes, the claim's scorer and
   direction, both margins, the caps, the GPU budget and every start file's sha256; the CLI builds it from
   `campaign_confirmation_plan`, never from the driver's `setup.json`.
-- The first granted round pins the sampler, the evaluation seeds and the samples per item for every later round.
+- `campaign create --deployment FILE` (keeper `campaign_open` `deployment`): the round decoding `{sampler, eval_seeds}`
+  as the scenario pack documents it (a pack's deployment record is taken as written), checked with the registration's
+  own sampler and seed rules (the campaign rule id on a bad one, before anything is stored) and pinned from the start.
+  The confirmation then names the decoding mode, the temperature and the samples per item in the words of the sampled
+  campaign design (for example "every model answers with sampled decoding (temperature 0.7, top_p 1, at most 1,024
+  new tokens, 4 samples per item under seeds 11, 12, 13, 14); ..."), the keeper requires those phrases, and every
+  round, round 1 too, must register that deployment (AN-8). Without `--deployment` the sentence says "decoding mode
+  not pinned until round 1", and the first granted round pins the sampler, the evaluation seeds and the samples per
+  item for every later round, as before. gatedtrain itself knows no pack's sampler: the file comes from the pack.
 - Every campaign test runs on the model records the keeper kept at `evaluate`; `--final` and `--baseline` of
   `campaign close` are optional and only checked against the chain head's and the start files.
 - `campaign close` checks and copies both models before the campaign turns `closing`, so a refused close leaves it
@@ -86,7 +94,8 @@ Known limits (read before running a campaign):
   failed on S from one that failed on R.
 - GPU hours are driver-reported; the per-round project GPU cap (1.5 times the estimate) and the backend budget setting
   are the driver's job and not yet wired. The GPU budget is fixed at the confirmation.
-- Reports and the confirmation do not yet state the decoding mode (the 0.6.0 known limit stays).
+- The campaign report does not yet state the decoding mode; the confirmation names it only for a campaign created
+  with `--deployment`. Ordinary projects' reports and confirmations are unchanged (the 0.6.0 known limit stays).
 
 Rules: AN-6, AN-7, AN-8, AN-12, AN-14, AN-15, AN-16, AN-18, AN-35 (the campaign rules; AN-26 stays the
 greedy-decoding rule of 0.6.0).

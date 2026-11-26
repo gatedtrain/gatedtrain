@@ -19,6 +19,7 @@ from _keeper import KeeperProcess, skip_unless_linux
 
 from gatedtrain import gates
 from gatedtrain.ainative import sealed_eval, signing
+from gatedtrain.ainative.keeper import texts
 from gatedtrain.ainative.alpha_investing import INITIAL_WEALTH, PLANNING_ALPHA
 from gatedtrain.ainative.keeper.state import KeeperState
 from gatedtrain.canonical import sha256_bytes
@@ -67,7 +68,7 @@ def raw_regression(st: KeeperState, campaign: str, name: str, raw: bytes, **kw) 
 
 def sentence_for(doc: dict) -> str:
     """A confirmation sentence that names every value the keeper requires; `doc` is the keeper's campaign document
-    or its `campaign_confirmation_plan` (the target's values under `target`)."""
+    before its first round, or its `campaign_confirmation_plan` (the target's values under `target`)."""
     claim, caps = doc["claim"], doc["caps"]
     target = doc.get("target", doc)
     parts = [f"target {target['data_sha256']} with S and C of {target['n_sealed_each']:,} items each, scorer "
@@ -84,6 +85,7 @@ def sentence_for(doc: dict) -> str:
         for x in doc["regression"]:
             parts.append(f"regression set {x['name']} {x['data_sha256']} with {x['n_sealed']:,} items, scorer "
                          f"{x['scorer']}, margin {x['margin']:g}")
+    parts.append(texts.decoding_confirmation_clause(doc.get("deployment")))     # K-1: the decoding mode
     return "I confirm " + "; ".join(parts) + "."
 
 

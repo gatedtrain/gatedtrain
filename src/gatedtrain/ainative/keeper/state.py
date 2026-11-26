@@ -118,7 +118,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from ...canonical import canonical_json, sha256_bytes
 from ... import gates
 from ...errors import Problem, Refused
-from ...registration import check_contents, resolved_evaluator_hash
+from ...registration import check_contents, check_deployment, resolved_evaluator_hash
 from .. import alpha_investing as ai, scorers, sealed_eval, signing
 from ..campaign_rules import (DEFAULT_MAX_CONSECUTIVE_FAILS, DEFAULT_MAX_ROUNDS, HARD_CEILING, RULE as CAMPAIGN_RULE,
                               Caps, admit_round, r_can_fund)
@@ -791,9 +791,13 @@ class KeeperState:
     def campaign_open(self, campaign_id: str, raw: bytes, data_sha256: str, *, claim: dict, caps: dict,
                       gpu_hours: float, start_files: list, round_mde: float = DEFAULT_ROUND_MDE,
                       accept_inconclusive: bool = False, no_regression_guard: bool = False,
-                      round_gpu_hours: float | None = None, closing_gpu_hours: float | None = None) -> dict:
+                      round_gpu_hours: float | None = None, closing_gpu_hours: float | None = None,
+                      deployment: dict | None = None) -> dict:
         """Open a campaign on a target data file: seal S (round gates) and C (closing test), release the rest as
-        training rows and store the campaign with its claim, caps, GPU budget and start files (chain head). The GPU
+        training rows and store the campaign with its claim, caps, GPU budget and start files (chain head). A
+        `deployment` `{sampler, eval_seeds}` (K-1) is checked with the registration's sampler and seed rules and
+        pinned from the start: the confirmation names its decoding mode and every round must register it (AN-8);
+        without one, the first granted round pins it (`_sync_rounds`). The GPU
         estimates of one round and of the closing arms (`round_gpu_hours`, `closing_gpu_hours`, for the reserve
         that keeps rounds from starving the closing test) are stored as given, else as the budget's share at the
         plan's anchors (`_gpu_estimates`). Every
@@ -821,9 +825,13 @@ class KeeperState:
             settings.update(round_mde=float(round_mde), gpu_hours=float(gpu_hours))
             settings["round_gpu_hours"], settings["closing_gpu_hours"] = _gpu_estimates(
                 settings["gpu_hours"], settings["caps"]["max_rounds"], round_gpu_hours, closing_gpu_hours)
+            if deployment is not None:
+                settings["deployment"] = self._campaign_deployment(deployment)
             existing = self.campaigns._load(campaign_id)
             if existing is not None:
-                if {k: existing.get(k) for k in settings} != settings:
+                if {k: existing.get(k) for k in settings if k != "deployment"} != \
+                        {k: v for k, v in settings.items() if k != "deployment"} or \
+                        self._created_deployment(existing) != settings.get("deployment"):
                     raise _problem(CAMPAIGN_RULE, "campaign", "this campaign is already open with other settings",
                                    "use the stored campaign (`campaign_status`), or open a new one on new data")
                 self.campaigns.append_record(campaign_id, existing["open_envelope"])
@@ -853,6 +861,24 @@ class KeeperState:
             self.campaigns.open(campaign_id, doc)
             self.campaigns.append_record(campaign_id, env)
             return self._campaign_result(doc)
+
+    @staticmethod
+    def _campaign_deployment(dep: Any) -> dict:
+        """A deployment given at `campaign_open`, in the pinned form (`_deployment`), checked with the registration's
+        sampler and seed rules (`registration.check_deployment`); refused under the campaign rule naming the first
+        problem (its own rule in the message)."""
+        problems = check_deployment(dep)
+        if problems:
+            p = problems[0]
+            raise _problem(CAMPAIGN_RULE, p.field, f"{p.message} ({p.rule})", p.fix)
+        return {"sampler": dict(dep["sampler"]), "eval_seeds": list(dep["eval_seeds"]),
+                "samples_per_item": len(dep["eval_seeds"])}
+
+    @staticmethod
+    def _created_deployment(doc: dict) -> dict | None:
+        """The deployment the campaign was opened with (its signed `campaign_open`), or None: a deployment the first
+        granted round pinned later is not one the person confirmed."""
+        return ((doc.get("open_envelope") or {}).get("record") or {}).get("deployment")
 
     @staticmethod
     def _check_resume(rec: dict, settings: dict) -> None:
@@ -953,7 +979,9 @@ class KeeperState:
     def _confirmation_values(doc: dict) -> dict:
         """What the person confirms of a campaign (the `campaign_confirmation` record without the sentence and the
         peer): the claim, the target data and its sealed sizes, the regression sets (or `waived`), the caps, the GPU
-        budget with its estimates, the start files and the options. Nothing in it is derived from a sealed item."""
+        budget with its estimates, the start files, the options and the deployment when the campaign was opened with
+        one (K-1). Nothing in it is derived from a sealed item."""
+        dep = KeeperState._created_deployment(doc)
         return {"campaign_id": doc["campaign_id"], "claim": doc["claim"],
                 "target": {"data_sha256": doc["data_sha256"], "n_unique": doc["n_unique"],
                            "s_sealed_id": doc["target_sealed_id"], "c_sealed_id": doc["closing_sealed_id"],
@@ -962,7 +990,8 @@ class KeeperState:
                 "regression": doc["regression"], "caps": doc["caps"], "gpu_hours": doc["gpu_hours"],
                 "round_gpu_hours": doc["round_gpu_hours"], "closing_gpu_hours": doc["closing_gpu_hours"],
                 "start_files": doc["start_files"], "accept_inconclusive": doc["accept_inconclusive"],
-                "no_regression_guard": doc["no_regression_guard"], "approval": doc["approval"]}
+                "no_regression_guard": doc["no_regression_guard"], "approval": doc["approval"],
+                **({} if dep is None else {"deployment": dep})}
 
     @staticmethod
     def _confirmation_tokens(doc: dict) -> list[tuple[str, Any]]:
@@ -986,7 +1015,7 @@ class KeeperState:
                           (f"regression set {reg['name']}'s size", reg["n_sealed"]),
                           (f"regression set {reg['name']}'s margin", reg["margin"]),
                           (f"regression set {reg['name']}'s scorer", reg["scorer"])]
-        return named
+        return named + texts.decoding_tokens(KeeperState._created_deployment(doc))
 
     def campaign_confirmation_plan(self, campaign_id: str) -> dict:
         """What the confirmation sentence must show, as the keeper will sign it (`_confirmation_values`): the CLI
@@ -1027,8 +1056,10 @@ class KeeperState:
         the waiver), the caps, the GPU budget with its round and closing estimates and the start files. The sentence
         shown to the person must name each value of `_confirmation_tokens` (as whole tokens: the claim's scorer and
         direction, both margins, max_rounds, max_consecutive_fails, gpu_hours, every start file's sha256, the target's
-        sha256 and sealed size, each regression set's name, sha256, size, margin and scorer), and `accept_inconclusive`
-        or `no-regression-guard` when the campaign uses them. A campaign with no regression set and no waiver is
+        sha256 and sealed size, each regression set's name, sha256, size, margin and scorer, and the decoding mode,
+        temperature and samples per item of the deployment it was opened with, else that the mode is not pinned until
+        round 1: `texts.decoding_tokens`), and `accept_inconclusive` or `no-regression-guard` when the campaign uses
+        them. A campaign with no regression set and no waiver is
         refused. Returns the envelope; the same confirmation again returns the one on record. A confirmation signed
         before a stop is adopted (`_adopt_confirmation`); another sentence after it is refused."""
         with self._mutex:
@@ -1057,8 +1088,8 @@ class KeeperState:
                         raise _problem("AN-18", "sentence", f"the sentence does not name {what}",
                                        "show the person every data file's sha256, every sealed set's size, the "
                                        "claim's scorer and direction, the margins, the caps, the GPU budget, the start "
-                                       "files' sha256, each regression set's name and scorer, and the options used "
-                                       "(`campaign_confirmation_plan`), and send that sentence")
+                                       "files' sha256, each regression set's name and scorer, the decoding mode and "
+                                       "the options used (`campaign_confirmation_plan`), and send that sentence")
                 env = signing.sign(self.key, "campaign_confirmation", {**record, "utc": _utc_now()})
                 self.campaigns.append_record(campaign_id, env)          # the commit point
             digest = signing.envelope_sha256(env)
@@ -1160,8 +1191,8 @@ class KeeperState:
     @staticmethod
     def _check_deployment(campaign: dict, reg: dict) -> None:
         """Spec section 5.3: the sampler (decoding, temperature, max tokens, every sampler field), the eval seeds and
-        the samples per item are fixed by the campaign's first granted attempt and identical in every later round;
-        refused (AN-8) naming the differing fields only."""
+        the samples per item are fixed by the deployment the campaign was opened with (K-1), else by its first granted
+        attempt, and identical in every round; refused (AN-8) naming the differing fields only."""
         pinned = campaign.get("deployment")
         if pinned is None:
             return
@@ -1171,8 +1202,9 @@ class KeeperState:
         diff += [f"clause.{k}" for k in ("eval_seeds", "samples_per_item") if pinned[k] != mine[k]]
         if diff:
             raise _problem("AN-8", f"registration.{diff[0]}", f"the registration's {', '.join(diff)} differ from the "
-                           "campaign's first round; every round uses the same sampler and evaluation seeds",
-                           "register with the sampler, eval_seeds and samples_per_item of the campaign's first round")
+                           "campaign's pinned deployment (the one confirmed when it was created, else its first "
+                           "round's); every round uses the same sampler and evaluation seeds",
+                           "register with the sampler, eval_seeds and samples_per_item the campaign pinned")
 
     def _round_approval(self, campaign_id: str, n: int) -> dict | None:
         """The person's signed approval of round n (`round_open`, step `approval`, from the owner uid), or None.

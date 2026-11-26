@@ -40,7 +40,7 @@ from typing import Any
 from ..canonical import canonical_json, sha256_bytes
 from ..errors import Problem, Refused
 from . import signing
-from .keeper import protocol
+from .keeper import protocol, texts
 from .keeper.protocol import KeeperClient
 from .keeper.state import DEFAULT_REGRESSION_MARGIN
 from .keeper_trust import _hello_key
@@ -122,8 +122,10 @@ def confirmation_sentence(values: dict) -> str:
     """The plain sentence the person confirms for the campaign, built from the keeper's `campaign_confirmation_plan`
     (`values`: what the keeper will sign, never a driver-side file): every value the keeper requires (the target
     data's sha256, the size of S and C, the claim's scorer and direction, both margins, the caps, the GPU budget, every
-    start file's sha256, each regression set's name, sha256, size, scorer and margin, or the waiver, and
-    `accept_inconclusive`) and, for the person's own check, the round and closing GPU estimates."""
+    start file's sha256, each regression set's name, sha256, size, scorer and margin, or the waiver,
+    `accept_inconclusive`, and the decoding clause of the deployment the campaign was opened with, or that the mode is
+    not pinned until round 1: `texts.decoding_confirmation_clause`) and, for the person's own check, the round and
+    closing GPU estimates."""
     claim, target = values["claim"], values["target"]
     parts = [f"campaign {values['campaign_id']}",
              f"target data {target['data_sha256']} with S and C of {target['n_sealed_each']:,} items each",
@@ -143,6 +145,7 @@ def confirmation_sentence(values: dict) -> str:
     parts.append(f"GPU budget {_num(values['gpu_hours'])} hours, about {_num(values['round_gpu_hours'])} hours for "
                  f"a round and {_num(values['closing_gpu_hours'])} hours for the closing test")
     parts.append("start model files " + ", ".join(f"{n} {s}" for n, s in values["start_files"]))
+    parts.append(texts.decoding_confirmation_clause(values.get("deployment")))
     return "I confirm " + "; ".join(parts) + "."
 
 
@@ -310,8 +313,9 @@ class CampaignTrust:
     def open(self, raw: bytes, *, claim: dict, caps: dict, gpu_hours: float, start_files: list[dict],
              round_mde: float | None = None, accept_inconclusive: bool = False, no_regression_guard: bool = False,
              round_gpu_hours: float | None = None, closing_gpu_hours: float | None = None,
-             start_model_dir: Path | None = None) -> dict:
-        """`campaign_open`: seal S and C from the target file. Keeps the driver's note of what it sent, and
+             start_model_dir: Path | None = None, deployment: dict | None = None) -> dict:
+        """`campaign_open`: seal S and C from the target file; `deployment` (`{sampler, eval_seeds}`, K-1) pins the
+        decoding from the start and the confirmation names it. Keeps the driver's note of what it sent, and
         `start_model_dir` (made absolute), the directory `start_files` were hashed from, as a hint
         (`start_model_dir()`). The keeper's own refusal of the open is `OpenRefused`."""
         args: dict[str, Any] = {"data_b64": base64.b64encode(raw).decode("ascii"), "data_sha256": sha256_bytes(raw),
@@ -319,7 +323,7 @@ class CampaignTrust:
                                 "accept_inconclusive": accept_inconclusive,
                                 "no_regression_guard": no_regression_guard}
         for key, value in (("round_mde", round_mde), ("round_gpu_hours", round_gpu_hours),
-                           ("closing_gpu_hours", closing_gpu_hours)):
+                           ("closing_gpu_hours", closing_gpu_hours), ("deployment", deployment)):
             if value is not None:
                 args[key] = value
         self.check()

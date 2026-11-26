@@ -216,7 +216,7 @@ class Rounds(Attempts):
     def cand(self, table: dict, variant: str) -> dict:
         return {**model(table, variant), "files": self.files(f"cand-{variant}")}
 
-    def campaign(self, env: dict | None = None) -> None:
+    def campaign(self, env: dict | None = None, deployment: dict | None = None) -> None:
         self.start(env)
         self.start_files = self.files("start")
         args = {"data_b64": base64.b64encode(TOY).decode("ascii"), "data_sha256": sha256_bytes(TOY),
@@ -226,6 +226,8 @@ class Rounds(Attempts):
                 "start_files": [{"name": os.path.basename(f["path"]), "sha256": f["sha256"]}
                                 for f in self.start_files],
                 "accept_inconclusive": True, "no_regression_guard": True}
+        if deployment is not None:
+            args["deployment"] = deployment
         opened = self.call("campaign_open", CID, args)
         self.s_id = opened["s_sealed_id"]
         self.toy_train = opened["train_rows"]
