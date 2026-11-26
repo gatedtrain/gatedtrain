@@ -238,9 +238,20 @@ def decoding_report_line(dep: dict | None) -> str:
             f"{', '.join(str(s) for s in seeds)}); scores estimate the expected score under this sampler")
 
 
+# Two clauses of the sampled `decoding` limit that differ from SAMPLED-CAMPAIGN-DESIGN section 2.2's wording. The
+# design says "the samples are not bitwise reproducible", but its own section 1.3 marks that as inferred (G2 measured
+# batch nondeterminism under greedy decoding only), so the text says it is expected (claims match what was
+# observed). The design's risk 5 asks the limit to state that the sampled baseline is one frozen draw (the keeper
+# scores a baseline once and reuses it), which the section 2.2 wording omits.
+SAMPLED_NOT_REPRODUCIBLE = ("the samples are expected not to be bitwise reproducible (the engine batches requests), so "
+                            "another run would draw a different sample of the same quantity")
+SAMPLED_BASELINE_CACHED = "the sampled baseline's draw is cached by file hash and reused across rounds"
+
+
 def decoding_limit_text(dep: dict | None) -> str:
     """The campaign known limit `decoding`: the estimand of the pinned deployment `dep` (SAMPLED-CAMPAIGN-DESIGN
-    section 2.2 for sampled; GREEDY-FOLLOWUPS-0.6 section 1 item 3 for greedy), or that no mode was pinned."""
+    section 2.2 for sampled, with `SAMPLED_NOT_REPRODUCIBLE` and `SAMPLED_BASELINE_CACHED`; GREEDY-FOLLOWUPS-0.6
+    section 1 item 3 for greedy), or that no mode was pinned."""
     if dep is None:
         return ("no decoding mode was pinned: no round registered a deployment and none was confirmed, so no sealed "
                 "test was scored under one")
@@ -253,9 +264,8 @@ def decoding_limit_text(dep: dict | None) -> str:
     each = f"the mean of {_samples(k)}" if k != 1 else f"from {_samples(k)}"
     return (f"sampled decoding: each score is {each} at temperature {_exact(sampler['temperature'])} and estimates the "
             "expected score under that sampler as the keeper's inference engine runs it; it is not a greedy score and "
-            "must not be compared with one; the samples are not bitwise reproducible (the engine batches requests), so "
-            "another run draws a different sample of the same quantity; the interval includes this sampling noise "
-            "because each item's score already contains it")
+            f"must not be compared with one; {SAMPLED_NOT_REPRODUCIBLE}; the interval includes this sampling noise "
+            f"because each item's score already contains it; {SAMPLED_BASELINE_CACHED}")
 
 
 def closing_skipped_text(reason: str, c_tested: bool = False) -> str:

@@ -970,6 +970,21 @@ def _campaign_summary(trust, values: dict) -> dict:
             "no_regression_guard": values["no_regression_guard"], "deployment": values.get("deployment")}
 
 
+# `campaign create`'s `gpu_estimates` when one of the two estimates was given: (the given one, its flag, the other one,
+# which is the keeper's default split of the budget). Both given: "given"; neither: "default_split".
+GPU_ESTIMATE_ONE_GIVEN = {"round_given": ("round", "--round-gpu-hours", "closing"),
+                          "closing_given": ("closing", "--closing-gpu-hours", "round")}
+
+
+def _gpu_estimates_label(round_hours: float | None, closing_hours: float | None) -> str:
+    """Where `campaign create`'s GPU estimates come from: "given", "default_split", or the one that was given."""
+    if round_hours is not None and closing_hours is not None:
+        return "given"
+    if round_hours is not None:
+        return "round_given"
+    return "closing_given" if closing_hours is not None else "default_split"
+
+
 def _campaign_human(root, summary: dict, sentence: str, extra: str = "") -> str:
     from .ainative.keeper import texts
 
@@ -979,12 +994,17 @@ def _campaign_human(root, summary: dict, sentence: str, extra: str = "") -> str:
     if summary.get("gpu_hours") is not None:
         lines.append(f"GPU budget: {summary['gpu_hours']:g} hours; about {summary['round_gpu_hours']:g} hours per "
                      f"round and {summary['closing_gpu_hours']:g} hours for the closing test")
-    if summary.get("gpu_estimates") == "given":
+    split = ("the keeper's default split of the budget, which knows no scenario pack; take the per-round and closing "
+             "GPU hours from your scenario pack's README for the decoding you use and create with --round-gpu-hours "
+             "and --closing-gpu-hours (and --gpu-hours)")
+    estimates = summary.get("gpu_estimates")
+    if estimates == "given":
         lines.append("GPU estimates: as given (--round-gpu-hours, --closing-gpu-hours)")
-    elif summary.get("gpu_estimates") == "default_split":
-        lines.append("GPU estimates: the keeper's default split of the budget, which knows no scenario pack; take the "
-                     "per-round and closing GPU hours from your scenario pack's README for the decoding you use and "
-                     "create with --round-gpu-hours and --closing-gpu-hours (and --gpu-hours)")
+    elif estimates == "default_split":
+        lines.append(f"GPU estimates: {split}")
+    elif estimates in GPU_ESTIMATE_ONE_GIVEN:
+        given, flag, other = GPU_ESTIMATE_ONE_GIVEN[estimates]
+        lines.append(f"GPU estimates: the {given} estimate as given ({flag}); the {other} estimate is {split}")
     for reg in summary["regression"]:
         lines.append(f"regression set {reg['name']}: {reg['n_sealed']:,} items, scorer {reg['scorer']}, margin "
                      f"{reg['margin']:g}")
@@ -1055,8 +1075,7 @@ def cmd_campaign_create(args) -> int:
     except OSError as exc:
         return _krefuse(args, [_campaign_os_problem(exc)])
     summary = {**_campaign_summary(trust, values),
-               "gpu_estimates": "given" if args.round_gpu_hours is not None and args.closing_gpu_hours is not None
-               else "default_split"}
+               "gpu_estimates": _gpu_estimates_label(args.round_gpu_hours, args.closing_gpu_hours)}
     data = {**summary, "root": str(trust.root), "state": status["state"], "sentence": sentence,
             "keeper": {"socket": trust.socket, "fingerprint": trust.fingerprint}}
     extra = "" if args.no_regression_guard or reg_raw is not None else \
@@ -1129,10 +1148,11 @@ def cmd_campaign_approve(args) -> int:
         trust = CampaignTrust(Path(args.root))
         plan = trust.round_plan()
         sentence = approval_sentence(trust.campaign_id, plan)
-        shown = (f"round {plan['round']}: about {plan['round_gpu_hours']:g} GPU hours; {plan['gpu_hours_left']:g} of "
-                 f"{plan['gpu_hours']:g} GPU hours are left, and the closing test needs {plan['closing_gpu_hours']:g}\n"
-                 + _gpu_line(plan["gpu_hours_used"], plan["gpu_hours"], plan["driver_gpu_hours"],
-                             plan["keeper_gpu_hours"]) + f"\n{sentence}")
+        shown = "\n".join([
+            f"round {plan['round']}: about {plan['round_gpu_hours']:g} GPU hours; {plan['gpu_hours_left']:g} of "
+            f"{plan['gpu_hours']:g} GPU hours are left, and the closing test needs {plan['closing_gpu_hours']:g}",
+            _gpu_line(plan["gpu_hours_used"], plan["gpu_hours"], plan["driver_gpu_hours"], plan["keeper_gpu_hours"]),
+            *_not_reported_lines(plan["driver_gpu_not_reported"]), sentence])
         _campaign_yes(args, sentence, shown, f"the approval of round {plan['round']}")
         env = trust.approve_round(plan["round"], sentence)
     except Refused as exc:
@@ -1142,9 +1162,11 @@ def cmd_campaign_approve(args) -> int:
     sha = signing.envelope_sha256(env)
     data = {"round": plan["round"], "round_gpu_hours": plan["round_gpu_hours"],
             "closing_gpu_hours": plan["closing_gpu_hours"], "gpu_hours_left": plan["gpu_hours_left"],
-            "sentence": sentence, "envelope_sha256": sha}
-    # the sentence the keeper signed, also under --yes, where no prompt showed it (G3 finding 5)
-    return _kfinish(args, data, f"{shown}\nround {plan['round']} approved ({plan['round_gpu_hours']:g} GPU hours, "
+            "driver_gpu_not_reported": plan["driver_gpu_not_reported"], "sentence": sentence, "envelope_sha256": sha}
+    # under --yes no prompt showed the plan and the sentence the keeper signed, so they are printed here (G3 finding
+    # 5); after a typed yes the prompt showed them once already
+    head = f"{shown}\n" if args.yes else ""
+    return _kfinish(args, data, f"{head}round {plan['round']} approved ({plan['round_gpu_hours']:g} GPU hours, "
                                 f"{plan['gpu_hours_left']:g} left): {sha}\n")
 
 
@@ -1204,6 +1226,12 @@ def _gpu_line(used: float, budget: float, driver: float, keeper: float) -> str:
             f"{keeper:g}, from its signed records)")
 
 
+def _not_reported_lines(rounds: list[int]) -> list[str]:
+    """One line per round whose driver GPU hours never reached the keeper (`driver_gpu_not_reported` of the round
+    plan): the hours used count them as 0, so the budget shown is under-reported by those rounds."""
+    return [f"round {n}: driver GPU hours not reported" for n in rounds]
+
+
 def cmd_campaign_status(args) -> int:
     """The agent-visible view only (design section 5.5): states, caps, wealth and GPU hours, never a score. The GPU
     hours are split into the driver-reported and the keeper's own (`campaign_round_plan`), against the budget; a
@@ -1220,11 +1248,13 @@ def cmd_campaign_status(args) -> int:
         return _krefuse(args, [_campaign_os_problem(exc)])
     gpu = None if plan is None else {"budget": plan["gpu_hours"], "used": plan["gpu_hours_used"],
                                      "driver_reported": plan["driver_gpu_hours"], "keeper": plan["keeper_gpu_hours"],
-                                     "left": plan["gpu_hours_left"]}
+                                     "left": plan["gpu_hours_left"],
+                                     "driver_not_reported": plan["driver_gpu_not_reported"]}
     lines = [f"state: {status['state']}",
              f"GPU hours used (driver-reported plus the keeper's own): {status['gpu_hours_used']:g}" if gpu is None
              else _gpu_line(gpu["used"], gpu["budget"], gpu["driver_reported"], gpu["keeper"])
              + f"; {gpu['left']:g} left",
+             *([] if gpu is None else _not_reported_lines(gpu["driver_not_reported"])),
              f"caps: {status['caps']['max_rounds']} rounds, stop after {status['caps']['max_consecutive_fails']} "
              "that did not pass in a row"]
     for r in status["rounds"]:
@@ -1250,8 +1280,8 @@ def cmd_campaign_account_gpu(args) -> int:
         return _krefuse(args, exc.problems)
     except OSError as exc:
         return _krefuse(args, [_campaign_os_problem(exc)])
-    return _kfinish(args, out, f"round {out['round']}: {out['gpu_seconds']} GPU seconds, {out['source']} (not checked by "
-                               f"the keeper); the campaign has used {out['gpu_hours_used']:g} GPU hours, "
+    return _kfinish(args, out, f"round {out['round']}: {out['gpu_seconds']} GPU seconds, {out['source']} (not "
+                               f"checked by the keeper); the campaign has used {out['gpu_hours_used']:g} GPU hours, "
                                f"{out['gpu_hours_left']:g} left\n")
 
 

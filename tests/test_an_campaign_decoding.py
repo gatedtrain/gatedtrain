@@ -346,15 +346,19 @@ class DeploymentCliTest(unittest.TestCase):
 # ---- K-2: the campaign report and its known limits state the estimand ----------------------------------------------
 
 # SAMPLED-CAMPAIGN-DESIGN section 2.2 (report line and known limit, sampled) and GREEDY-FOLLOWUPS-0.6 section 1 (the
-# greedy report line and known limit), verbatim
+# greedy report line and known limit), verbatim but for the sampled limit (below)
 SAMPLED_LINE = ("decoding: sampled, temperature 0.7, top_p 1, max_new_tokens 1024, 4 samples per item (seeds 11, 12, "
                 "13, 14); scores estimate the expected score under this sampler")
 GREEDY_LINE = "decoding: greedy, temperature 0, one sample per item"
+# The sampled limit keeps the design's words except where they stated an inference as a fact: the design's own
+# section 1.3 marks the sampled non-reproducibility as inferred ([I]: G2 measured it under greedy batching only), so
+# the text says it is expected; and it states the design's risk 5 (the sampled baseline's draw is cached and reused).
 SAMPLED_LIMIT = ("sampled decoding: each score is the mean of 4 samples per item at temperature 0.7 and estimates the "
                  "expected score under that sampler as the keeper's inference engine runs it; it is not a greedy score "
-                 "and must not be compared with one; the samples are not bitwise reproducible (the engine batches "
-                 "requests), so another run draws a different sample of the same quantity; the interval includes this "
-                 "sampling noise because each item's score already contains it")
+                 "and must not be compared with one; the samples are expected not to be bitwise reproducible (the "
+                 "engine batches requests), so another run would draw a different sample of the same quantity; the "
+                 "interval includes this sampling noise because each item's score already contains it; the sampled "
+                 "baseline's draw is cached by file hash and reused across rounds")
 GREEDY_LIMIT = ("greedy decoding: the score is the greedy decoder's score on the sealed items, not comparable with a "
                 "sampled score; determinism was checked by one control seed in the same container (AN-26), not across "
                 "processes")

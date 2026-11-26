@@ -162,6 +162,31 @@ class CampaignCliTextTest(unittest.TestCase):
         self.assertIn("approved", out)
         self.assertIn("driver-reported 0, not checked by the keeper; keeper 0", out)
 
+    def test_interactive_approve_shows_the_sentence_once(self) -> None:
+        root = self.confirmed()
+        code, out, err = run_text(["campaign", "approve", str(root)], "yes\n")
+        self.assertEqual(code, 0, err)
+        trust = CampaignTrust(root)
+        env = trust.client.call("campaign_records", trust.campaign_id, {})
+        (signed,) = [e["record"]["sentence"] for e in env if e["kind"] == "round_open"]
+        self.assertEqual((out + err).count(signed), 1)              # in the prompt, not again after the yes
+        self.assertIn("round 1 approved", out)
+
+    def test_one_given_estimate_is_labelled_alone(self) -> None:
+        for flag, label, words in (("--round-gpu-hours", "round_given", "the round estimate as given"),
+                                   ("--closing-gpu-hours", "closing_given", "the closing estimate as given")):
+            with self.subTest(flag=flag):
+                code, doc = run(self.create_args(self.root(), self.data(6380), "--no-regression-guard",
+                                                 "--gpu-hours", "3.2", flag, "0.6"))
+                self.assertEqual(code, 0, doc)
+                self.assertEqual(doc["data"]["gpu_estimates"], label)
+                code, out, err = run_text(self.create_args(self.root(), self.data(6380), "--no-regression-guard",
+                                                           "--gpu-hours", "3.2", flag, "0.6"))
+                self.assertEqual(code, 0, err)
+                self.assertIn(f"{words} ({flag})", out)
+                self.assertIn("the keeper's default split of the budget", out)
+                self.assertNotIn("GPU estimates: as given (--round-gpu-hours, --closing-gpu-hours)", out)
+
     def test_create_says_where_the_gpu_estimates_come_from(self) -> None:
         code, out, err = run_text(self.create_args(self.root(), self.data(6380), "--no-regression-guard"))
         self.assertEqual(code, 0, err)

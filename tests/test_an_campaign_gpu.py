@@ -4,7 +4,10 @@ hours and the driver-reported ones (G3 finding 4).
 `RoundGpuTest` runs an enrolled round project through the stage machine against a keeper process, with backend job
 records written as the local backend records them: the round project's `report` stage sends the sum of the recorded
 job seconds as the round's running total (`campaign_account_gpu`), the same total again changes nothing, and a
-larger one replaces it. `AccountGpuCliTest` runs `gatedtrain campaign account-gpu`, `status` and the report text.
+larger one replaces it. A round whose driver GPU hours never reached the keeper (the report stage could not send
+them, or the round never got that far) is listed by number in the round plan (`driver_gpu_not_reported`), in
+`campaign status` (`gpu.driver_not_reported`) and in `campaign approve`, so an under-reported budget shows.
+`AccountGpuCliTest` runs `gatedtrain campaign account-gpu`, `status`, `approve` and the report text.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ import io
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _keeper import skip_unless_linux
 
@@ -98,6 +102,25 @@ class RoundGpuTest(KeeperProject, unittest.TestCase):
         self.assertEqual(self.plan()["driver_gpu_hours"], round(5000 / 3600, 2))
 
 
+    def test_a_round_without_driver_hours_is_listed(self) -> None:
+        """The report stage could not send the round's GPU seconds (job records it cannot read): the round result is
+        written, and the round plan lists the round as not reported until its hours arrive; a reported 0 counts."""
+        self.open_campaign()
+        proj = self.make("round1")
+        approve(self.kp.client, CID, 1)
+        self.kp.client.call("campaign_round_open", CID, {"project_id": driver_project_id(proj)})
+        self.assertEqual(self.plan()["driver_gpu_not_reported"], [1])            # opened, nothing reported yet
+        err = io.StringIO()
+        with mock.patch.object(KeeperTrust, "account_round_gpu", side_effect=OSError("unreadable job records")), \
+                contextlib.redirect_stderr(err):
+            self.run_all(proj, confirm=False)
+        self.assertTrue((proj.root / "stages/report/report.json").is_file())
+        self.assertIn("campaign account-gpu", err.getvalue())
+        self.assertEqual(self.plan()["driver_gpu_not_reported"], [1])
+        self.kp.client.call("campaign_account_gpu", CID, {"round": 1, "gpu_seconds": 0})
+        self.assertEqual(self.plan()["driver_gpu_not_reported"], [])              # a reported 0 is reported
+
+
 @skip_unless_linux
 class AccountGpuCliTest(unittest.TestCase):
     @classmethod
@@ -146,11 +169,30 @@ class AccountGpuCliTest(unittest.TestCase):
         plan = CampaignTrust(Path(root)).round_plan()
         self.assertEqual((plan["gpu_hours"], plan["driver_gpu_hours"], plan["keeper_gpu_hours"]), (3.625, 1.0, 0.0))
         self.assertEqual(doc["data"]["gpu"], {"budget": 3.625, "used": 1.0, "driver_reported": 1.0, "keeper": 0.0,
-                                              "left": plan["gpu_hours_left"]})
+                                              "left": plan["gpu_hours_left"], "driver_not_reported": []})
         self.assertEqual(doc["data"]["gpu_hours_used"], 1.0)
         code, out, _ = run_text(["campaign", "status", str(root)])
         self.assertIn("GPU hours: 1 used of 3.625 (driver-reported 1, not checked by the keeper; keeper 0, from its "
                       f"signed records); {plan['gpu_hours_left']:g} left", out)
+
+    def test_status_and_approve_list_rounds_without_driver_hours(self) -> None:
+        root = self.opened_round()
+        code, doc = run(["campaign", "status", str(root)])
+        self.assertEqual(code, 0, doc)
+        self.assertEqual(doc["data"]["gpu"]["driver_not_reported"], [1])
+        code, out, _ = run_text(["campaign", "status", str(root)])
+        self.assertIn("round 1: driver GPU hours not reported", out)
+        code, doc = run(["campaign", "abandon", str(root), "--round", "1"])     # abandoned, its hours never sent
+        self.assertEqual(code, 0, doc)
+        code, out, err = run_text(["campaign", "approve", str(root), "--yes"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("round 1: driver GPU hours not reported", out)
+        code, doc = run(["campaign", "approve", str(root), "--yes"])           # the same approval again
+        self.assertEqual(code, 0, doc)
+        self.assertEqual(doc["data"]["driver_gpu_not_reported"], [1])
+        run(["campaign", "account-gpu", str(root), "--round", "1", "--seconds", "120"])
+        code, out, _ = run_text(["campaign", "status", str(root)])
+        self.assertNotIn("driver GPU hours not reported", out)
 
     def test_report_text_adds_the_drivers_hours_to_the_keepers(self) -> None:
         rec = {"headline": "regression_not_held", "summary": [], "rounds": [], "closing": {}, "closing_test": None,

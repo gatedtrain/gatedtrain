@@ -417,8 +417,10 @@ driver-reported ones, labelled), the decoding (`decoding`: the pinned deployment
 (seeds 11, 12, 13, 14); scores estimate the expected score under this sampler", or "decoding: greedy, temperature 0,
 one sample per item") and the known-limit texts, among them `decoding`, which states the estimand: a sampled score
 estimates the expected score under the registered sampler as the keeper's inference engine runs it, is not a greedy
-score and is not bitwise reproducible; a greedy score's determinism was checked by one control seed in the same
-container (AN-26), not across processes. `campaign verify` checks, against the keeper (`--keeper`) or a
+score and is expected not to be bitwise reproducible (inferred: G2 measured batch nondeterminism under greedy
+decoding only), and the sampled baseline's draw is cached by file hash and reused across rounds; a greedy score's
+determinism was checked by one control seed in the same container (AN-26), not across processes. `campaign verify`
+checks, against the keeper (`--keeper`) or a
 fingerprint, that every record is signed and names this campaign, the confirmation equals the open, one approval and one
 open exist per round, the chain of models is unbroken by file hash, every ledger replays and every grant equals the
 bid, the counts are within the caps, each held round has exactly one R test per set against the start model, the
@@ -449,12 +451,14 @@ and the closing set at most once. `verify` still accepts the revision 25 text of
   asks for the round result; a refusal, such as a larger total on record, is a warning on stderr and does not block
   the round result), and `gatedtrain campaign account-gpu ROOT --round N --seconds S` is the person's correction.
   `campaign status` and the report text label the keeper's own hours and the driver-reported ones and add both
-  against the budget. The per-round GPU cap (1.5 times the estimate) and the backend budget setting
-  are the driver's job and not wired yet. The GPU hours that `campaign_status` and
-  `campaign_round_plan` show include the keeper's own inference time, which grows when it tests the regression sets,
-  so they reveal that a round passed S (as the alpha numbers do). The GPU budget is fixed at the confirmation; a
-  larger budget needs a new campaign. The keeper's default round and closing estimates (the budget's share at the
-  plan's anchors, 0.8 and 0.5 hours) know no scenario pack and can be far too low for a real one; take
+  against the budget. A round whose driver hours never reached the keeper counts 0 and is named: "round N: driver
+  GPU hours not reported" in `campaign status` (`gpu.driver_not_reported` under `--json`) and `campaign approve`
+  (`campaign_round_plan` `driver_gpu_not_reported`), so an under-reported budget shows. The per-round GPU cap (1.5 times
+  the estimate) and the backend budget setting are the driver's job and not wired yet. The GPU hours that
+  `campaign_status` and `campaign_round_plan` show include the keeper's own inference time, which grows when it tests
+  the regression sets, so they reveal that a round passed S (as the alpha numbers do). The GPU budget is fixed at the
+  confirmation; a larger budget needs a new campaign. The keeper's default round and closing estimates (the budget's
+  share at the plan's anchors, 0.8 and 0.5 hours) know no scenario pack and can be far too low for a real one; take
   `--gpu-hours`, `--round-gpu-hours` and `--closing-gpu-hours` from the pack's README for the decoding used.
   `campaign create` prints the estimates it used and whether they were given or are the default split.
 - **Offline verify** cannot see a deleted record that nothing else names, and binds a round result to its round by number,

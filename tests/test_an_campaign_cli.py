@@ -296,6 +296,8 @@ class CampaignCliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         data = doc["data"]
         self.assertEqual(set(data), {"state", "chain_head", "rounds", "caps", "wealth", "gpu_hours_used", "gpu"})
+        self.assertEqual(set(data["gpu"]), {"budget", "used", "driver_reported", "keeper", "left",
+                                            "driver_not_reported"})
 
         def keys(x):
             if isinstance(x, dict):

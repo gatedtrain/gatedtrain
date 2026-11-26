@@ -51,18 +51,24 @@ New:
   warning on stderr, never a blocked round result. `gatedtrain campaign account-gpu ROOT --round N --seconds S` is
   the person's correction, labelled driver-reported. `campaign status` (text and a `gpu` block in `--json`) and the
   report text show the driver-reported and the keeper's own hours, labelled, and their sum against the budget (the
-  report text used to show the keeper's hours alone against the whole budget).
+  report text used to show the keeper's hours alone against the whole budget). A round whose driver GPU hours never
+  reached the keeper (the report stage could not send them, or the round stopped before it) counts 0 and is listed:
+  `campaign_round_plan` `driver_gpu_not_reported` (round numbers), `campaign status` `gpu.driver_not_reported` and
+  the line "round N: driver GPU hours not reported" in `status` and `approve`, so an under-reported budget shows. A
+  first total of 0 seconds is recorded as reported.
 - Keeper op `campaign_round_sizes`, addressed by an enrolled round project, and `KeeperTrust.round_sizes()`: the
   campaign's set sizes (S, C, each R set, the released rows; counts only, as confirmed). An enrolled round project's
   `intake_seal` plan shows them instead of the generic split of an ordinary project, which the G3 dry run showed
   ("399 will be sealed") while the run used the campaign's sets. Only a project whose receipts hold its signed
   `round_open` asks the keeper; `campaign round-open --project` now syncs that record into the project's receipts.
-- `campaign approve` prints the sentence it records, also with `--yes`, and the GPU hours used, driver-reported and
-  the keeper's own.
+- `campaign approve` shows the sentence it records once: in the prompt, or printed with `--yes`; and the GPU hours
+  used, driver-reported and the keeper's own.
 - `campaign create` prints the GPU estimates it used and whether they were given or are the keeper's default split
-  (`gpu_estimates` under `--json`). The default split (0.8 and 0.5 hours at the plan's anchors) knows no scenario
-  pack and was several times too low for the text pack in the G3 dry run: take `--gpu-hours`, `--round-gpu-hours`
-  and `--closing-gpu-hours` from the pack's README for the decoding you use. The keeper's formula is unchanged.
+  (`gpu_estimates` under `--json`: `given`, `default_split`, or `round_given` / `closing_given` when only one was
+  given and the other is the default split's). The default split (0.8 and 0.5 hours at the plan's anchors) knows no
+  scenario pack and was several times too low for the text pack in the G3 dry run: take `--gpu-hours`,
+  `--round-gpu-hours` and `--closing-gpu-hours` from the pack's README for the decoding you use. The keeper's formula is
+  unchanged.
 - `preregister`'s refusal without `metric_confirmed` says what to do: show the plan sentence, then put
   `"metric_confirmed": true` in the decision; under a keeper `keeper confirm` is needed too, except in a campaign
   round, which registers under the campaign's confirmation. No behaviour change.
@@ -71,9 +77,11 @@ New:
   max_new_tokens 1024, 4 samples per item (seeds 11, 12, 13, 14); scores estimate the expected score under this
   sampler" (greedy: "decoding: greedy, temperature 0, one sample per item"), which `campaign report` prints; the known
   limit `decoding` says that a sampled score estimates the expected score under the registered sampler, is not a
-  greedy score and is not bitwise reproducible, and that a greedy score's determinism was checked by one control seed
-  in the same container (AN-26), not across processes. `campaign verify` recomputes both from the deployment the
-  closing and regression tests registered (and the confirmed one) and refuses a report that states another.
+  greedy score and is expected not to be bitwise reproducible (inferred, not measured under sampling), that the
+  sampled baseline's draw is cached by file hash and reused across rounds, and that a greedy score's determinism was
+  checked by one control seed in the same container (AN-26), not across processes. `campaign verify` recomputes both
+  from the deployment the closing and regression tests registered (and the confirmed one) and refuses a report that
+  states another.
 - Every campaign test runs on the model records the keeper kept at `evaluate`; `--final` and `--baseline` of
   `campaign close` are optional and only checked against the chain head's and the start files.
 - `campaign close` checks and copies both models before the campaign turns `closing`, so a refused close leaves it

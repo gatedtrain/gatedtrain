@@ -152,9 +152,10 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
     are driver-reported: a round project's `report` stage sends the seconds its backend recorded for its jobs, and
     `gatedtrain campaign account-gpu ROOT --round N --seconds S` corrects a round's running total (the keeper adds
     the hours it saw itself and does not check the driver's). `campaign status` and the report show both parts and
-    their sum against the budget. The per-round project cap (1.5 times the estimate) and the backend budget setting
-    are the driver's job and are not wired yet. The hours the agent sees include the keeper's own, which grow when it
-    tests the regression sets, so they also show that a round passed S.
+    their sum against the budget; `status` and `approve` name each round whose driver hours were not reported. The
+    per-round project cap (1.5 times the estimate) and the backend budget setting are the driver's job and are not wired
+    yet. The hours the agent sees include the keeper's own, which grow when it tests the regression sets, so they also
+    show that a round passed S.
   - `verify` run offline cannot detect a deleted round result and binds a round result to its round by number and alpha
     numbers only (`OFFLINE_ROUND_LIMIT`); `--keeper` closes both. Attempts exist only in the signed report.
   - A crash that leaves an open attempt blocks the next `round-open` until the round's `report` runs.
@@ -162,8 +163,8 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
     the other statistical fields of a round's registration (alpha, interval, planning effect, bootstrap) are checked
     per registration only and may differ between rounds. Your confirmation sentence names the decoding mode (sampled
     or greedy) only when the campaign was created with `--deployment`; the closing report always states it and what
-    the scores estimate: under sampled decoding the expected score under the registered sampler, not bitwise
-    reproducible and not comparable with a greedy score.
+    the scores estimate: under sampled decoding the expected score under the registered sampler, expected not to be
+    bitwise reproducible, with the baseline's draw reused across rounds, and not comparable with a greedy score.
   - A campaign is not a proof that the model improved for any purpose beyond C and R. The false-pass rate of an agent
     that hill-climbs on noise was simulated, not proved for every agent: the tests assert that it stays within 0.05
     plus three standard errors (0 of 200 campaigns with no true gain ended in PASS), that the closing test alone holds

@@ -1279,18 +1279,23 @@ class KeeperState:
     def _round_plan(self, doc: dict, n: int) -> dict:
         driver, keeper = self._gpu_seconds(doc)
         left, round_hours, closing_hours = self._round_gpu_hours(doc)
+        # the rounds whose driver GPU seconds never reached the keeper count 0 in the hours used: listed by number
+        # (counts only) so the person sees an under-reported budget
+        missing = [r["n"] for r in self.campaigns.rounds(doc["campaign_id"]) if r.get("driver_gpu_seconds") is None]
         return {"campaign_id": doc["campaign_id"], "round": n, "gpu_hours": doc["gpu_hours"],
                 "gpu_hours_used": _shown_hours((driver + keeper) / 3600.0),
                 "driver_gpu_hours": _shown_hours(driver / 3600.0), "keeper_gpu_hours": _shown_hours(keeper / 3600.0),
+                "driver_gpu_not_reported": missing,
                 "gpu_hours_left": _shown_hours(left), "round_gpu_hours": _shown_hours(round_hours),
                 "closing_gpu_hours": _shown_hours(closing_hours)}
 
     def campaign_round_plan(self, campaign_id: str) -> dict:
         """What the person is shown before approving the next round (design section 5.10): its number, the GPU
         budget, the hours used (driver-reported and the keeper's own), the hours left and the round's and the
-        closing arms' estimates, in hours with two decimals. GPU numbers only, nothing from a sealed set. Returns
-        `{campaign_id, round, gpu_hours, gpu_hours_used, driver_gpu_hours, keeper_gpu_hours, gpu_hours_left,
-        round_gpu_hours, closing_gpu_hours}`."""
+        closing arms' estimates, in hours with two decimals, and the rounds whose driver GPU hours were never
+        reported (`driver_gpu_not_reported`, round numbers). GPU numbers only, nothing from a sealed set. Returns
+        `{campaign_id, round, gpu_hours, gpu_hours_used, driver_gpu_hours, keeper_gpu_hours, driver_gpu_not_reported,
+        gpu_hours_left, round_gpu_hours, closing_gpu_hours}`."""
         with self._mutex:
             doc = self._sync_rounds(campaign_id)
             return self._round_plan(doc, len(self.campaigns.rounds(campaign_id)) + 1)
@@ -1376,7 +1381,7 @@ class KeeperState:
             if gpu_seconds < before:
                 raise _problem("AN-10", "gpu_seconds", "gpu_seconds is below the round's total reported before",
                                "send the round's running total, not the time since the last report")
-            if gpu_seconds > before:
+            if gpu_seconds > before or r.get("driver_gpu_seconds") is None:     # a first 0 is reported too
                 self.campaigns.put_round(campaign_id, n, {**r, "driver_gpu_seconds": gpu_seconds})
             plan = self._round_plan(doc, n)
             return {"round": n, "gpu_seconds": gpu_seconds, "source": DRIVER_REPORTED,
