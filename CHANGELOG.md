@@ -89,7 +89,8 @@ New:
   `campaign close` are optional and only checked against the chain head's and the start files.
 - `campaign close` checks and copies both models before the campaign turns `closing`, so a refused close leaves it
   open; `--skip-closing-test` (the person's) closes without the closing test, with the headline `closing_test_not_run`,
-  never PASS. When a close that stopped had already tested C, that close shows C's result (`closing.c`, checked by
+  never PASS. `--skip-closing-test` and `--abandon-pending` are the person's waivers: each asks for `yes` (or `--yes`)
+  as `confirm` and `approve` do, and `--json` without `--yes` refuses (AN-18) before the keeper is asked. When a close that stopped had already tested C, that close shows C's result (`closing.c`, checked by
   `campaign verify`). The model copies the closing tests share are read-only while they are scored (files 0400,
   directories 0500).
 - A campaign whose signed confirmation cannot be adopted (signed twice, a signature that fails, or other values than

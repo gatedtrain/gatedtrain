@@ -1287,6 +1287,12 @@ def _unbind(made: list[Path]) -> None:
             pass
 
 
+# The person's waivers of `campaign close` (AN-18, design section 5.2): the words the yes prompt shows for each flag.
+CLOSE_WAIVERS = {
+    "--skip-closing-test": "close without the closing test (the headline is closing_test_not_run, never PASS)",
+    "--abandon-pending": "close past a round whose regression check cannot complete (it is not accepted)"}
+
+
 def _campaign_yes(args, sentence: str, shown: str, what: str) -> None:
     """The person's yes (AN-18): `--yes`, or `yes` on stdin after the prompt (stderr, so stdout stays the result)."""
     if args.yes:
@@ -1714,10 +1720,18 @@ def _campaign_report_result(args, env: dict, trust=None) -> int:
 
 
 def cmd_campaign_close(args) -> int:
+    """Close the campaign and print its signed report. `--skip-closing-test` and `--abandon-pending` are the person's
+    waivers (AN-18): each needs `--yes` or `yes` typed after the prompt that names it (`CLOSE_WAIVERS`), as `confirm`
+    and `approve` do, before the keeper is asked; the keeper also takes them from the owner uid only."""
     from .ainative.campaign_client import CampaignTrust
 
     try:
         trust = CampaignTrust(Path(args.root))
+        waivers = [CLOSE_WAIVERS[flag] for flag, on in (("--skip-closing-test", args.skip_closing_test),
+                                                        ("--abandon-pending", args.abandon_pending)) if on]
+        if waivers:
+            sentence = f"I {' and '.join(waivers)} for campaign {trust.campaign_id}."
+            _campaign_yes(args, sentence, sentence, "this waiver")
         env = trust.close(_campaign_arm(args.final, "--final"), _campaign_arm(args.baseline, "--baseline"),
                           abandon_pending=args.abandon_pending, skip_closing_test=args.skip_closing_test)
     except Refused as exc:
@@ -1891,6 +1905,7 @@ def _add_campaign(sub) -> None:
     c.add_argument("--skip-closing-test", action="store_true",
                    help="the person's choice: close without the closing test when it can never run (headline "
                         "closing_test_not_run, never PASS)")
+    c.add_argument("--yes", action="store_true", help="give a waiver above without reading `yes` from stdin")
     c.set_defaults(func=cmd_campaign_close)
 
     c = cs.add_parser("report", help="print the closed campaign's signed report")

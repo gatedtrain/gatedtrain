@@ -262,11 +262,32 @@ class CampaignCliTest(unittest.TestCase):
                 trust._call("campaign_status")
         self.assertIn(f"gatedtrain {campaign_client.CAMPAIGN_KEEPER_VERSION} keeper", cm.exception.problems[0].fix)
 
+    def test_close_waivers_need_the_persons_yes(self) -> None:
+        """`--skip-closing-test` and `--abandon-pending` are the person's waivers (AN-18), with the convention of
+        `confirm` and `approve`: `--yes`, or `yes` typed after the prompt; no answer, another answer, or `--json`
+        without `--yes` refuses before the keeper is asked."""
+        root = self.confirmed()
+        for flag in ("--skip-closing-test", "--abandon-pending"):
+            with mock.patch.object(CampaignTrust, "close", autospec=True) as close:
+                code, doc = run(["campaign", "close", str(root), flag])
+                self.assertEqual((code, doc["problems"][0]["rule"], doc["problems"][0]["field"]), (3, "AN-18", "--yes"))
+                for stdin, field in (("", "stdin"), ("no\n", "stdin")):
+                    code, _out, err = run_text(["campaign", "close", str(root), flag], stdin)
+                    self.assertEqual(code, 3, err)
+                    self.assertIn("AN-18", err)
+                    self.assertIn(cli.CLOSE_WAIVERS[flag], err)                  # the prompt names the waiver
+                close.assert_not_called()
+        code, out, err = run_text(["campaign", "close", str(root), "--skip-closing-test"], "yes\n")
+        self.assertEqual(code, 0, err)
+        self.assertIn(cli.CLOSE_WAIVERS["--skip-closing-test"], err)
+        code, doc = run(["campaign", "close", str(root), "--abandon-pending", "--yes"])   # closed: the stored report
+        self.assertEqual(code, 0, doc)
+
     def test_close_skip_closing_test_flag_reaches_the_keeper(self) -> None:
         root = self.confirmed()
         with mock.patch.object(CampaignTrust, "close", autospec=True,
                                side_effect=CampaignTrust.close) as close:
-            code, doc = run(["campaign", "close", str(root), "--skip-closing-test"])
+            code, doc = run(["campaign", "close", str(root), "--skip-closing-test", "--yes"])
         self.assertEqual(code, 0, doc)
         self.assertIs(close.call_args.kwargs["skip_closing_test"], True)
         self.assertEqual(doc["data"]["report"]["headline"], "no_gain_found")      # no accepted round: nothing to skip
@@ -386,7 +407,7 @@ class CampaignCliTest(unittest.TestCase):
         code, doc = run(["campaign", "close", str(root)])
         self.assertEqual(code, 0, doc)
         self.assertEqual(doc["data"]["report"]["headline"], "no_gain_found")
-        code, doc = run(["campaign", "close", str(root), "--abandon-pending"])      # closed: the stored report
+        code, doc = run(["campaign", "close", str(root), "--abandon-pending", "--yes"])   # closed: the stored report
         self.assertEqual(code, 0, doc)
         code, doc = run(["campaign", "approve", str(root), "--yes"])
         self.assertEqual(code, 3)

@@ -638,7 +638,8 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   campaign open, and the closing tests run on those copies, read-only while they are scored. With no accepted round
   the headline is `no_gain_found` and nothing is tested. A round that passed S but whose regression check is still
   pending refuses the close, unless the person passes `--abandon-pending`. When the closing test can never run, the
-  person may pass `--skip-closing-test`: nothing more is tested, and the report's `closing_test` names the reason
+  person may pass `--skip-closing-test` (each waiver asks for `yes`, or `--yes`, as `confirm` and `approve` do; the
+  keeper takes them from the owner uid only): nothing more is tested, and the report's `closing_test` names the reason
   class; a C test that a stopped close had already run is shown as `closing.c`. After the close
   `campaign_check_regression` is refused. The headline is one of `PASS`, `no_gain_found`, `closing_test_not_passed`,
   `regression_guard_not_completed`, `regression_not_held` and `closing_test_not_run` (never a PASS); a waived guard is

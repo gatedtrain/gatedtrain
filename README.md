@@ -149,7 +149,8 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
   campaign turns `closing`, so a refused close leaves the campaign open. If the closing test can never run (the final
   model's files are gone, the pack was removed), you can close with `--skip-closing-test`: the headline is then
   `closing_test_not_run`, never a PASS. `--abandon-pending` closes past a round whose regression check cannot
-  complete.
+  complete. Both are your waivers: like `confirm` and `approve`, each asks you to type `yes` (or pass `--yes`), and
+  `--json` without `--yes` refuses.
 - **What it guarantees.** The sealed sets are held and scored by the keeper. A round set is scored only for the
   projects the campaign enrolled, C only once, R only by the campaign's own operations and within the caps you
   confirmed. The agent cannot change the caps, the scorer or the margins after your confirmation through the keeper.
