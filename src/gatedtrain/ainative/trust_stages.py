@@ -147,6 +147,9 @@ class IntakeSeal:
     trains = False
 
     def plan(self, ctx: StageContext) -> Proposal:
+        sizes = ctx.trust.round_sizes() if _keeper(ctx) else None
+        if sizes is not None:                     # an enrolled round project: the campaign's sets, not the split
+            return self._plan_round(sizes)
         planning_alpha = ctx.ledger.planning_alpha
         s = _split(ctx.project, planning_alpha)
         if s["conclusive"]:
@@ -162,6 +165,20 @@ class IntakeSeal:
         choices = {"n_unique": s["n_unique"], "n_duplicates_removed": s["n_removed"], "n_train": len(s["train"]),
                    "n_needed": s["n_needed"], "mde": DEFAULT_MDE, "alpha": planning_alpha, "power": DEFAULT_POWER}
         return Proposal(self.name, summary, choices, estimate, None if s["conclusive"] else "data_too_small")
+
+    def _plan_round(self, sizes: dict) -> Proposal:
+        """The plan of an enrolled round project (G3 finding 3): the campaign sealed this target file at its create,
+        so the intake takes the campaign's sets and counts (`campaign_round_sizes`, counts only), not this project's
+        own split."""
+        s, train = sizes["n_sealed_each"], sizes["train_rows"]
+        regs = sizes["regression"]
+        summary = (f"campaign round {sizes['round']}: the keeper holds {s:,} rows of this file for the round tests (S) "
+                   f"and {s:,} for the closing test (C); {train:,} rows are released for training"
+                   + ("" if not regs else "; regression sets: " + ", ".join(f"{r['name']} {r['n_sealed']:,} sealed rows"
+                                                                         for r in regs)) + ".")
+        choices = {"round": sizes["round"], "n_unique": sizes["n_unique"], "n_sealed": s, "n_closing": s,
+                   "n_train": train, "regression": [dict(r) for r in regs]}
+        return Proposal(self.name, summary, choices, {"n_sealed": s, "n_closing": s, "n_train": train}, None)
 
     def run(self, ctx: StageContext, decision: dict) -> dict[str, ArtifactRef]:
         if _keeper(ctx):
@@ -458,10 +475,13 @@ class Preregister:
     def run(self, ctx: StageContext, decision: dict) -> dict[str, ArtifactRef]:
         if decision.get("metric_confirmed") is not True:
             raise _refuse7("decision.metric_confirmed",
-                           "the user has not confirmed the deciding metric, direction and margin; nothing trains "
-                           "before that",
-                           "show the plan() summary to the user and set decision metric_confirmed to true once "
-                           "they agree (they may change scorer or margin first)")
+                           "the decision does not say that the user confirmed the deciding metric, direction and "
+                           "margin (`metric_confirmed` is not true); nothing trains before that",
+                           "show the user the plan sentence (`gatedtrain project plan ROOT preregister`); once they "
+                           'agree, put "metric_confirmed": true in the preregister decision (they may change the '
+                           "scorer or the margin first). Under a keeper the confirmation is recorded too: run "
+                           "`gatedtrain keeper confirm` first, except in a campaign round, which registers under the "
+                           "campaign's confirmation")
         v = _values(ctx, decision)
         spec, params = _scorer(decision)
         sigma = _intake_sigma(ctx)

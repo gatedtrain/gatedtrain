@@ -152,7 +152,10 @@ gatedtrain verify ./proj --keeper /run/gatedtrain-keeper/keeper.sock          # 
   is refused.
 - `keeper confirm` shows the sentence that says what the scorer counts and the margin, and records it in the keeper
   only after you type `yes` (or pass `--yes`; under `--json` it never prompts); `preregister` refuses a registration
-  without a matching confirmation.
+  without a matching confirmation. The `preregister` decision must also carry `"metric_confirmed": true`, the stage's
+  own check that the plan sentence (`gatedtrain project plan ROOT preregister`) was shown; both are needed, and the
+  refusal (AN-7, `decision.metric_confirmed`) says so. A campaign round project registers under the campaign's
+  confirmation instead of `keeper confirm`, but its decision still needs `metric_confirmed`.
 - The scorer comes from the library (`exact_match`, `numeric_match`, `normalised_match`, `set_f1`, `field_f1`) or
   from a pack by reference.
 
@@ -356,7 +359,9 @@ the keeper enforces, what it exports and where the limits are. It needs a keeper
   addressed by the enrolled project): the file names and sha256 its baseline must list, while the round is planned
   in an open campaign (AN-35 otherwise), checked against the project's signed `round_open`. `campaign create` notes
   `--start-model DIR` in `setup.json` as `start_model_dir`, a hint where the start model's bytes are; the stage that
-  reads them checks every file's sha256 against that list.
+  reads them checks every file's sha256 against that list. The round project's `intake_seal` plan shows the
+  campaign's sets, not the generic split (`campaign_round_sizes`, addressed by the enrolled project: S's and C's
+  size, each R set's size and the released rows, counts only, as the person confirmed them).
 - **Confirmation.** The keeper signs, and the person's sentence must name, the target's and every regression file's
   sha256 and sealed sizes, the claim's scorer and direction, both margins, `max_rounds` (at most 8),
   `max_consecutive_fails`, the GPU budget (with a per-round and a closing estimate) and every start file's sha256.
@@ -444,7 +449,10 @@ and the closing set at most once. `verify` still accepts the revision 25 text of
   are the driver's job and not wired yet. The GPU hours that `campaign_status` and
   `campaign_round_plan` show include the keeper's own inference time, which grows when it tests the regression sets,
   so they reveal that a round passed S (as the alpha numbers do). The GPU budget is fixed at the confirmation; a
-  larger budget needs a new campaign.
+  larger budget needs a new campaign. The keeper's default round and closing estimates (the budget's share at the
+  plan's anchors, 0.8 and 0.5 hours) know no scenario pack and can be far too low for a real one; take
+  `--gpu-hours`, `--round-gpu-hours` and `--closing-gpu-hours` from the pack's README for the decoding used.
+  `campaign create` prints the estimates it used and whether they were given or are the default split.
 - **Offline verify** cannot see a deleted record that nothing else names, and binds a round result to its round by number,
   alpha numbers and time (`OFFLINE_ROUND_LIMIT`); the keeper's own GPU seconds cannot be recomputed offline.
 - **Crashes.** A crash in the middle of a round leaves an open attempt; the next `round-open` is refused until

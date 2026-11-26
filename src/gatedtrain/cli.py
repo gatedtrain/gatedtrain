@@ -954,6 +954,12 @@ def _campaign_human(root, summary: dict, sentence: str, extra: str = "") -> str:
     if summary.get("gpu_hours") is not None:
         lines.append(f"GPU budget: {summary['gpu_hours']:g} hours; about {summary['round_gpu_hours']:g} hours per "
                      f"round and {summary['closing_gpu_hours']:g} hours for the closing test")
+    if summary.get("gpu_estimates") == "given":
+        lines.append("GPU estimates: as given (--round-gpu-hours, --closing-gpu-hours)")
+    elif summary.get("gpu_estimates") == "default_split":
+        lines.append("GPU estimates: the keeper's default split of the budget, which knows no scenario pack; take the "
+                     "per-round and closing GPU hours from your scenario pack's README for the decoding you use and "
+                     "create with --round-gpu-hours and --closing-gpu-hours (and --gpu-hours)")
     for reg in summary["regression"]:
         lines.append(f"regression set {reg['name']}: {reg['n_sealed']:,} items, scorer {reg['scorer']}, margin "
                      f"{reg['margin']:g}")
@@ -1023,7 +1029,9 @@ def cmd_campaign_create(args) -> int:
         return _krefuse(args, exc.problems)
     except OSError as exc:
         return _krefuse(args, [_campaign_os_problem(exc)])
-    summary = _campaign_summary(trust, values)
+    summary = {**_campaign_summary(trust, values),
+               "gpu_estimates": "given" if args.round_gpu_hours is not None and args.closing_gpu_hours is not None
+               else "default_split"}
     data = {**summary, "root": str(trust.root), "state": status["state"], "sentence": sentence,
             "keeper": {"socket": trust.socket, "fingerprint": trust.fingerprint}}
     extra = "" if args.no_regression_guard or reg_raw is not None else \
@@ -1098,7 +1106,8 @@ def cmd_campaign_approve(args) -> int:
         sentence = approval_sentence(trust.campaign_id, plan)
         shown = (f"round {plan['round']}: about {plan['round_gpu_hours']:g} GPU hours; {plan['gpu_hours_left']:g} of "
                  f"{plan['gpu_hours']:g} GPU hours are left, and the closing test needs {plan['closing_gpu_hours']:g}\n"
-                 f"{sentence}")
+                 + _gpu_line(plan["gpu_hours_used"], plan["gpu_hours"], plan["driver_gpu_hours"],
+                             plan["keeper_gpu_hours"]) + f"\n{sentence}")
         _campaign_yes(args, sentence, shown, f"the approval of round {plan['round']}")
         env = trust.approve_round(plan["round"], sentence)
     except Refused as exc:
@@ -1109,7 +1118,8 @@ def cmd_campaign_approve(args) -> int:
     data = {"round": plan["round"], "round_gpu_hours": plan["round_gpu_hours"],
             "closing_gpu_hours": plan["closing_gpu_hours"], "gpu_hours_left": plan["gpu_hours_left"],
             "sentence": sentence, "envelope_sha256": sha}
-    return _kfinish(args, data, f"round {plan['round']} approved ({plan['round_gpu_hours']:g} GPU hours, "
+    # the sentence the keeper signed, also under --yes, where no prompt showed it (G3 finding 5)
+    return _kfinish(args, data, f"{shown}\nround {plan['round']} approved ({plan['round_gpu_hours']:g} GPU hours, "
                                 f"{plan['gpu_hours_left']:g} left): {sha}\n")
 
 

@@ -38,6 +38,7 @@ from ..canonical import canonical_json, sha256_bytes
 from ..errors import Problem, Refused
 from . import signing
 from .alpha_investing import PLANNING_ALPHA
+from .campaign_rules import RULE as CAMPAIGN_RULE
 from .keeper import protocol
 from .keeper.protocol import KeeperClient, RefusedAfterSpend
 from .project import Project, _refuse_links, _write_atomic
@@ -480,6 +481,29 @@ class KeeperTrust:
         self.check()
         return self.client.call("campaign_account_gpu", rec["campaign_id"],
                                 {"round": rec["round"], "gpu_seconds": gpu_seconds})
+
+    def round_sizes(self) -> dict | None:
+        """The campaign's set sizes for this project when it is enrolled in a round (`campaign_round_sizes`): `{round,
+        n_unique, n_sealed_each, train_rows, regression: [{name, n_sealed}]}`, counts only, as the person confirmed
+        them; None for a project that is not enrolled, or a keeper without the op. A malformed answer is refused
+        (AN-14)."""
+        try:
+            out = self._call("campaign_round_sizes")
+        except Refused as exc:
+            if any((p.rule == CAMPAIGN_RULE and p.field == "project") or (p.rule == protocol.RULE and p.field == "op")
+                   for p in exc.problems):
+                return None
+            raise
+
+        def count(x: Any) -> bool:
+            return isinstance(x, int) and not isinstance(x, bool) and x >= 0
+        regs = out.get("regression") if isinstance(out, dict) else None
+        if not (isinstance(out, dict) and all(count(out.get(k)) for k in ("round", "n_unique", "n_sealed_each",
+                                                                          "train_rows"))
+                and isinstance(regs, list) and all(isinstance(r, dict) and set(r) == {"name", "n_sealed"} and
+                                                   _plain_name(r["name"]) and count(r["n_sealed"]) for r in regs)):
+            raise _anchor("campaign_round_sizes", "the keeper's campaign sizes are malformed", "check the keeper")
+        return out
 
     def chain_head(self) -> list[dict]:
         """The files `[{name, sha256}]` this round project's baseline must list (`campaign_round_base`, K15): the

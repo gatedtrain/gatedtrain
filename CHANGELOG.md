@@ -48,6 +48,19 @@ New:
   the person's correction, labelled driver-reported. `campaign status` (text and a `gpu` block in `--json`) and the
   report text show the driver-reported and the keeper's own hours, labelled, and their sum against the budget (the
   report text used to show the keeper's hours alone against the whole budget).
+- Keeper op `campaign_round_sizes`, addressed by an enrolled round project, and `KeeperTrust.round_sizes()`: the
+  campaign's set sizes (S, C, each R set, the released rows; counts only, as confirmed). An enrolled round project's
+  `intake_seal` plan shows them instead of the generic split of an ordinary project, which the G3 dry run showed
+  ("399 will be sealed") while the run used the campaign's sets.
+- `campaign approve` prints the sentence it records, also with `--yes`, and the GPU hours used, driver-reported and
+  the keeper's own.
+- `campaign create` prints the GPU estimates it used and whether they were given or are the keeper's default split
+  (`gpu_estimates` under `--json`). The default split (0.8 and 0.5 hours at the plan's anchors) knows no scenario
+  pack and was several times too low for the text pack in the G3 dry run: take `--gpu-hours`, `--round-gpu-hours`
+  and `--closing-gpu-hours` from the pack's README for the decoding you use. The keeper's formula is unchanged.
+- `preregister`'s refusal without `metric_confirmed` says what to do: show the plan sentence, then put
+  `"metric_confirmed": true` in the decision; under a keeper `keeper confirm` is needed too, except in a campaign
+  round, which registers under the campaign's confirmation. No behaviour change.
 - The campaign report states the estimand: `decoding` holds the pinned deployment, `pinned_by` (`confirmation`,
   `first_round`, or null when no round was granted) and the line "decoding: sampled, temperature 0.7, top_p 1,
   max_new_tokens 1024, 4 samples per item (seeds 11, 12, 13, 14); scores estimate the expected score under this

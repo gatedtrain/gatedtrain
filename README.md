@@ -95,6 +95,7 @@ gatedtrain campaign add-regression ROOT --regression-data more.jsonl --regressio
 gatedtrain campaign confirm ROOT                             # you read the sentence and type yes
 gatedtrain campaign approve ROOT                             # per-round approval: shows this round's GPU estimate
 gatedtrain campaign round-open ROOT --project ROUND_PROJECT  # the round project lives under ROOT
+gatedtrain campaign account-gpu ROOT --round N --seconds S   # correct a round's driver GPU seconds (not checked)
 gatedtrain campaign status ROOT                              # state, rounds, caps and GPU hours, never a score
 gatedtrain campaign close ROOT                               # the one test on C, then the signed report
 gatedtrain campaign report ROOT                              # print the closed campaign's signed report
@@ -105,7 +106,11 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
   to new rounds after that many rounds in a row that were not accepted. `--round-margin 0` (the gain a round must show
   on S, more than this), `--closing-margin 0` (the gain the final model must show on C, more than this: by default
   any gain), `--regression-margin 0.05` (the largest drop that still counts as held), `--round-mde 0.05` (the gain the
-  sets are sized for). The GPU budget defaults to (rounds x 0.8 + 0.5) x 1.25 hours, fixed when you confirm;
+  sets are sized for). The GPU budget defaults to (rounds x 0.8 + 0.5) x 1.25 hours, fixed when you confirm, and a
+  round's and the closing test's estimates default to the budget's share at 0.8 and 0.5. These are the keeper's
+  planning anchors, which know no scenario pack and can be far too low for a real one: take `--gpu-hours`,
+  `--round-gpu-hours` and `--closing-gpu-hours` from your scenario pack's README for the decoding you use.
+  `campaign create` prints the estimates it used and whether they were given or are the default split.
   `--no-regression-guard` waives the regression check and every report says so first. A target file needs about
   6,380 distinct rows to see a 0.05 gain, and each regression set is a separate file of at least 3,190 distinct rows
   at the default margin; with less, `--accept-inconclusive` plans the sets for the largest gain the rows support and
@@ -116,9 +121,14 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
   your scenario pack documents with `campaign create --deployment FILE` (`{sampler, eval_seeds}`): the sentence then
   names sampled or greedy decoding, the temperature and the samples per item, and every round must use it; without it
   the sentence says "decoding mode not pinned until round 1". The keeper refuses a sentence that leaves one out.
-- **Per-round approval.** Every round needs your own `campaign approve`, which shows the round's cost and the hours
-  left, and one approval serves one round. The keeper takes it only from your OS user, which an agent running as you
+- **Per-round approval.** Every round needs your own `campaign approve`, which shows the round's cost, the hours used
+  (driver-reported and the keeper's own) and the hours left, and prints the sentence it records, also with `--yes`;
+  one approval serves one round. The keeper takes it only from your OS user, which an agent running as you
   shares: approval is cooperative, and no MCP tool wraps it.
+- **Round projects.** A round project runs its pipeline as usual; `project plan ROUND_PROJECT intake_seal` shows the
+  campaign's sets (S, C, the regression sets and the rows released for training). Its `preregister` decision must
+  say `"metric_confirmed": true` (that you saw the plan sentence); the round registers under the campaign's
+  confirmation, so no `keeper confirm` is needed in it.
 - **Closing.** `campaign close` runs the closing tests on the model records the keeper kept when the rounds were
   evaluated (`--final` and `--baseline` are optional and only checked). It checks and copies both models before the
   campaign turns `closing`, so a refused close leaves the campaign open. If the closing test can never run (the final

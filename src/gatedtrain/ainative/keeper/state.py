@@ -1483,6 +1483,24 @@ class KeeperState:
                                "it has no base to train from", "open the next round for a new project")
             return {"round": rnd["n"], "files": [{"name": name, "sha256": sha} for name, sha in rnd["start_files"]]}
 
+    def campaign_round_sizes(self, project_id: str) -> dict:
+        """The campaign's set sizes as an enrolled round project's `intake_seal` plan shows them (G3 finding 3),
+        addressed by the enrolled project like `campaign_round_base`: `{round, n_unique, n_sealed_each, train_rows,
+        regression: [{name, n_sealed}]}`, counts only, from the values the person confirms
+        (`_confirmation_values`). Refused under the campaign rule for a project that is not enrolled in a round.
+        Read-only."""
+        with self._mutex:
+            enrolment = self._project(project_id).get("enrolment")
+            if enrolment is None:
+                raise _problem(CAMPAIGN_RULE, "project", "the project is not enrolled in a campaign round",
+                               "run the pipeline in the round's project (`gatedtrain campaign round-open`)")
+            values = self._confirmation_values(self._adopt_confirmation(enrolment["campaign_id"]))
+            target, regs = values["target"], values["regression"]
+            return {"round": enrolment["round"], "n_unique": target["n_unique"],
+                    "n_sealed_each": target["n_sealed_each"], "train_rows": target["train_rows"],
+                    "regression": [{"name": r["name"], "n_sealed": r["n_sealed"]}
+                                   for r in (regs if isinstance(regs, list) else [])]}
+
     def _enrolled_round(self, doc: dict, rec: dict) -> dict | None:
         """At `evaluate`, before anything is spent: None for a project outside any campaign; the project's round for
         an enrolled one; refused (AN-8) for a project that is not enrolled but whose set belongs to a campaign."""
