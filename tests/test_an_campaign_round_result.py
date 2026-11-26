@@ -32,6 +32,7 @@ from test_an_keeper_intake import intake_args, project_id as keeper_project_id
 from test_an_keeper_trust import KeeperProject
 from test_an_synthetic_pack import _ScenarioEP, _StageEP
 from gatedtrain.ainative import signing, stage as stage_mod, trust_stages
+from gatedtrain.ainative.keeper import texts
 from gatedtrain.ainative.keeper.protocol import RefusedAfterSpend
 from gatedtrain.ainative.keeper_trust import RECEIPTS, project_id as driver_project_id
 from gatedtrain.ainative.verify import OFFLINE_LIMIT, OFFLINE_ROUND_LIMIT, verify_project
@@ -326,6 +327,20 @@ class RoundProjectTest(KeeperProject, unittest.TestCase):
         a = c.call("evaluate", pid, {"registration_hash": reg, "baseline": arm(base), "candidate": arm(cand)})
         self.assertIs(c.call("gate", pid, {"attempt_id": a["attempt_id"]})["ledger"]["record"]["passed"], True)
         return c.call("report", pid, {})["report"]
+
+    def test_status_of_a_round_project_qualifies_its_one_bit_in_same_user_mode(self) -> None:    # AN-27, D4
+        """`project status` of an enrolled round project states the one bit like a gate line (`_gate_line`): in
+        same-user mode (the test keeper) the line carries the headline qualifier."""
+        self.open_campaign()
+        proj = self.make("round1")
+        approve(self.kp.client, CID, 1)
+        self.kp.client.call("campaign_round_open", CID, {"project_id": driver_project_id(proj)})
+        self.run_all(proj, confirm=False)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            cli_main(["project", "status", str(proj.root)])
+        (line,) = [x for x in out.getvalue().splitlines() if x.startswith("gate: round 1")]
+        self.assertEqual(line, "gate: round 1 settled; accepted" + texts.HEADLINE_SUFFIX_SAME_USER)
 
     def test_verify_project_accepts_enrolled_shape(self) -> None:
         self.open_campaign()

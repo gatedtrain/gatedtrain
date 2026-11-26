@@ -20,6 +20,8 @@ from _keeper import KeeperProcess, skip_unless_linux
 from gatedtrain import cli
 from gatedtrain.ainative import campaign_client
 from gatedtrain.ainative.campaign_client import CampaignTrust
+from gatedtrain.ainative.keeper import protocol, texts
+from gatedtrain.ainative.keeper.protocol import KeeperClient
 from gatedtrain.canonical import sha256_bytes
 from gatedtrain.errors import Problem, Refused
 
@@ -378,7 +380,7 @@ class CampaignCliTest(unittest.TestCase):
         self.assertEqual(status["data"]["rounds"][0]["state"], "planned")
         code, doc = run(["campaign", "abandon", str(root), "--round", "1"])
         self.assertEqual(code, 0, doc)
-        self.assertEqual(doc["data"], {"round": 1, "state": "abandoned"})
+        self.assertEqual(doc["data"], {"round": 1, "state": "abandoned", "keeper_mode": "same_user"})
         code, doc = run(["campaign", "abandon", str(root), "--round", "7"])
         self.assertEqual(code, 3)
         code, doc = run(["campaign", "close", str(root)])
@@ -395,6 +397,72 @@ class CampaignCliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         for part in ("no_gain_found", "round 1"):
             self.assertIn(part, out)
+
+    # ---- the observed keeper mode (AN-27, AN-29; owner decision D4) -----------------------------------------------
+
+    def assert_mode(self, doc: dict, mode: str = "same_user") -> None:
+        """A campaign command's JSON states the observed mode (`data.keeper_mode`) and, for a same-user keeper, the
+        mode line in its warnings (as the project commands do); the test keeper runs as the test user."""
+        self.assertEqual(doc["data"]["keeper_mode"], mode, doc)
+        self.assertEqual(texts.MODE_LINE[mode] in doc["warnings"], mode == "same_user", doc)
+
+    def test_every_campaign_command_states_the_observed_mode(self) -> None:
+        root, doc = self.make()
+        self.assert_mode(doc)
+        steps = [["campaign", "add-regression", str(self.root()), "--regression-data", str(self.data(10)),
+                  "--regression-name", "x"]]                   # refused (no campaign there): nothing to state
+        self.assertEqual(run(steps[0])[0], 3)
+        for argv in (["campaign", "confirm", str(root), "--yes"], ["campaign", "status", str(root)],
+                     ["campaign", "approve", str(root), "--yes"]):
+            code, doc = run(argv)
+            self.assertEqual(code, 0, doc)
+            self.assert_mode(doc)
+        pid = self.project_id("p-mode")
+        code, doc = run(["campaign", "round-open", str(root), "--project-id", pid])
+        self.assert_mode(doc)
+        code, doc = run(["campaign", "account-gpu", str(root), "--round", "1", "--seconds", "0"])
+        self.assert_mode(doc)
+        code, doc = run(["campaign", "abandon", str(root), "--round", "1"])
+        self.assert_mode(doc)
+        code, doc = run(["campaign", "status", str(root)])
+        self.assertEqual(doc["data"]["modes_seen"], ["same_user"])
+        for argv in (["campaign", "close", str(root)], ["campaign", "report", str(root)]):
+            code, doc = run(argv)
+            self.assertEqual(code, 0, doc)
+            self.assert_mode(doc)
+            self.assertEqual(doc["data"]["report"]["keeper_mode"], "same_user")
+        code, out, _ = run_text(["campaign", "status", str(root)])
+        self.assertEqual(out.splitlines()[0], texts.MODE_LINE["same_user"])
+        code, out, _ = run_text(["campaign", "report", str(root)])
+        lines = out.splitlines()
+        self.assertEqual(lines[0], texts.MODE_LINE["same_user"])
+        self.assertEqual(lines[1], "headline: no_gain_found" + texts.HEADLINE_SUFFIX_SAME_USER)
+
+    def test_create_with_a_requirement_the_keeper_cannot_meet_is_refused_before_anything_is_made(self) -> None:
+        root, data = self.root(), self.data(6380)
+        code, doc = run(self.create_args(root, data, "--no-regression-guard", "--require-keeper-mode", "separate-user"))
+        self.assertEqual((code, doc["problems"][0]["rule"], doc["problems"][0]["field"]),
+                         (3, "AN-28", "--require-keeper-mode"), doc)
+        self.assertFalse(root.exists())
+        code, doc = run(self.create_args(root, data, "--no-regression-guard", "--require-keeper-mode", "banana"))
+        self.assertEqual(code, 2)
+
+    def test_the_keeper_holds_the_requirement_when_the_client_is_misled(self) -> None:
+        """A client that believes a separate-user keeper (its claim and the kernel's answer injected) sends the
+        requirement; the keeper observes the test user's peer as same-user and refuses the open itself (AN-28), so
+        the directory is not left bound."""
+        root, data = self.root(), self.data(6380)
+        real = KeeperClient.call
+
+        def call(client, op, project, args):
+            out = real(client, op, project, args)
+            return {**out, "same_user": False, "keeper_mode": "separate_user"} if op == "hello" else out
+        with mock.patch.object(KeeperClient, "call", call), \
+                mock.patch.object(protocol, "attested_listener_uid", lambda sock: os.geteuid() + 1):
+            code, doc = run(self.create_args(root, data, "--no-regression-guard", "--require-keeper-mode",
+                                             "separate-user"))
+        self.assertEqual((code, doc["problems"][0]["rule"]), (3, "AN-28"), doc)
+        self.assertFalse((root / "campaign.json").exists())
 
     def test_report_before_close_is_refused_and_does_not_close(self) -> None:
         root = self.confirmed()

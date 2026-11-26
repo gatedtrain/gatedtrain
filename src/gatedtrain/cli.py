@@ -365,6 +365,28 @@ def _keeper_hello(socket: Path) -> dict:
     return {**hello, "effective_mode": mode, "mode_note": note}
 
 
+def _required_mode_hello(socket: Path, flag_value: str) -> dict:
+    """`--require-keeper-mode` of the create commands (`project create`, `campaign create`; AN-28): the keeper's
+    `hello` with this client's effective mode (`_keeper_hello`), refused before anything is made when the keeper
+    states no mode while a requirement is asked, or when its effective mode does not meet the requirement."""
+    from .ainative.keeper import modes
+
+    require = flag_value.replace("-", "_")
+    hello = _keeper_hello(socket)                                # an unreachable keeper: nothing is created
+    if require != modes.REQUIRE_ANY and "keeper_mode" not in hello:   # a keeper before AN-27 cannot hold a policy
+        raise Refused([Problem(modes.RULE_POLICY, "--require-keeper-mode", "the keeper does not state a mode "
+                               "and cannot enforce a requirement: keeper predates AN-28; upgrade it",
+                               "upgrade the keeper (`gatedtrain setup keeper`, then restart it), or leave out "
+                               "--require-keeper-mode")])
+    if not modes.satisfies(hello["effective_mode"], require):         # AN-28: refuse before anything is made
+        raise Refused([Problem(modes.RULE_POLICY, "--require-keeper-mode", "the bound keeper is in "
+                               f"{hello['effective_mode'].replace('_', '-')} mode, which does not meet the "
+                               f"requirement {flag_value}", "bind a keeper under a separate OS "
+                               "user (`gatedtrain setup keeper --mode separate-user`), or leave out "
+                               "--require-keeper-mode")])
+    return hello
+
+
 def _remove_unbound_project(root: Path, existed: bool) -> None:
     """Undo `create_project` after a binding that failed: everything in `root` was written by it (it refuses a root
     that holds anything), so the contents go, and the directory too when it did not exist before."""
@@ -390,18 +412,7 @@ def cmd_project_create(args) -> int:
     try:
         load_pipeline(pipeline)                                  # syntax only; stage types are checked on `plan`/`run`
         if socket is not None:
-            hello = _keeper_hello(socket)                        # an unreachable keeper: nothing is created
-            if require != modes.REQUIRE_ANY and "keeper_mode" not in hello:   # a keeper before AN-27 cannot hold a policy
-                raise Refused([Problem(modes.RULE_POLICY, "--require-keeper-mode", "the keeper does not state a mode "
-                                       "and cannot enforce a requirement: keeper predates AN-28; upgrade it",
-                                       "upgrade the keeper (`gatedtrain setup keeper`, then restart it), or leave out "
-                                       "--require-keeper-mode")])
-            if not modes.satisfies(hello["effective_mode"], require):         # AN-28: refuse before anything is made
-                raise Refused([Problem(modes.RULE_POLICY, "--require-keeper-mode", "the bound keeper is in "
-                                       f"{hello['effective_mode'].replace('_', '-')} mode, which does not meet the "
-                                       f"requirement {args.require_keeper_mode}", "bind a keeper under a separate OS "
-                                       "user (`gatedtrain setup keeper --mode separate-user`), or leave out "
-                                       "--require-keeper-mode")])
+            hello = _required_mode_hello(socket, args.require_keeper_mode)     # unreachable or unmet: nothing made
         elif require != modes.REQUIRE_ANY:
             raise Refused([Problem(modes.RULE_POLICY, "--require-keeper-mode", "a keeper requirement needs a keeper",
                                    "pass --keeper SOCKET, or leave out --require-keeper-mode")])
@@ -498,6 +509,20 @@ def _with_mode(data: dict, human: str, mode: str | None, *, first: bool = False)
     return f"{texts.MODE_LINE[mode]}\n{human}" if first else f"{human}{texts.MODE_LINE[mode]}\n"
 
 
+def _stated_mode_lines(stated: str | None, mode: str) -> str:
+    """The mode line of a signed report shown to the user, and `_checked_weaker_line` (AN-27)."""
+    from .ainative.keeper import texts
+
+    return f"{texts.MODE_LINE[mode]}\n" + _checked_weaker_line(stated, mode)
+
+
+def _checked_weaker_line(stated: str | None, mode: str) -> str:
+    """When this client's check of the keeper shows another (weaker) mode than a signed report states (a project's or
+    a campaign's), a line that says so; else nothing."""
+    return f"(the report states {stated or 'no mode'}; this check of the keeper shows {mode})\n" if mode != stated \
+        else ""
+
+
 def _gate_line(status: str, mode: str | None) -> str:
     """The gate result line; in same-user mode it carries the headline qualifier (AN-27), as the report's does."""
     from .ainative.keeper import modes, texts
@@ -582,8 +607,8 @@ def cmd_project_status(args) -> int:
     elif isinstance(gate, dict) and "round" in gate:          # a campaign round project: no status, by design
         accepted = round_result.get("accepted") if isinstance(round_result, dict) else None
         data["round_accepted"] = accepted
-        lines.append(f"gate: round {gate['round']} settled; " + ("no round result yet (run report)\n"
-                     if accepted is None else f"{'accepted' if accepted else 'not accepted'}\n"))
+        lines.append(_gate_line(f"round {gate['round']} settled; " + ("no round result yet (run report)"
+                                if accepted is None else "accepted" if accepted else "not accepted"), mode))
     elif recorded:
         lines.append(_gate_line(f"recorded {recorded}, but the gate stage is {stages[_GATE_STAGE]['status']}", mode))
     elif ledger:
@@ -630,10 +655,7 @@ def cmd_project_report(args) -> int:
         return _prefuse(args, exc.problems)
     warnings = [*warnings, *mode_warnings]
     if mode is not None and (mode != stated or not human.startswith("keeper mode:")):
-        from .ainative.keeper import texts
-
-        human = f"{texts.MODE_LINE[mode]}\n" + (f"(the report states {stated or 'no mode'}; this check of the keeper "
-                                                 f"shows {mode})\n" if mode != stated else "") + human
+        human = _stated_mode_lines(stated, mode) + human
     return _pfinish(args, {"report": report, "report_md": str(md), "keeper_mode": mode, "report_keeper_mode": stated},
                     human, ok=ok, exit_code=EXIT_OK if ok else EXIT_NOT_PASS, warnings=warnings)
 
@@ -728,9 +750,7 @@ def _add_project(sub) -> None:
                         "keeper then seals, scores and gates (sealed from your account only in separate-user mode) "
                         "(AN-12, AN-14)")
     c.add_argument("--require-keeper-mode", choices=[m.replace("_", "-") for m in _keeper_modes().REQUIREMENTS],
-                   default=_keeper_modes().REQUIRE_ANY,
-                   help="the weakest keeper mode this project accepts, fixed now and signed into its registration "
-                        "(AN-28); `separate-user` refuses a same-user keeper")
+                   default=_keeper_modes().REQUIRE_ANY, help=REQUIRE_KEEPER_MODE_HELP.format(what="project"))
     c.set_defaults(func=cmd_project_create)
 
     c = ps.add_parser("plan", help="show what a stage would do, without running it")
@@ -1113,12 +1133,36 @@ def verify_mode_choices() -> list[str]:
     return list(ACCEPT_MODES)
 
 
+# `--require-keeper-mode` of `project create` and `campaign create` (AN-28; D4): the same flag, named once.
+REQUIRE_KEEPER_MODE_HELP = ("the weakest keeper mode this {what} accepts, fixed now and signed into its registration "
+                            "(AN-28); `separate-user` refuses a same-user keeper")
+
 # `--accept-mode` of `verify` and `campaign verify` (AN-27, AN-28; D3): one value, the same meaning for both.
 ACCEPT_MODE_HELP = ("accept a same-user result (exit 0, stated in the output); a stricter project or campaign policy "
                     "still refuses it (AN-27, AN-28)")
 
 
 # K10: `gatedtrain campaign ...`, the person's campaign steps and the read-only views (design sections 5.5, 5.10, 5.11).
+
+def _campaign_mode(trust, stated: str | None) -> str:
+    """The mode a campaign command states: the weakest of what the keeper stated for the campaign (`stated`, from
+    `campaign_status`) and this client's check of the keeper (`CampaignTrust.keeper_mode`, AN-29)."""
+    from .ainative.keeper import modes
+
+    return modes.weakest(trust.keeper_mode, *([stated] if stated in modes.MODES else []))
+
+
+def _campaign_finish(args, mode: str | None, data: dict, human: str = "", *, warnings: list[str] | None = None,
+                     **kw) -> int:
+    """D4: a campaign command's result with the observed keeper mode (AN-27), as the project commands state it: the
+    mode in `data.keeper_mode`, its line first in the text, and for a same-user mode the line among the JSON warnings
+    too (`_same_user_warnings`; the text carries it once). `mode` None (no keeper was asked): unchanged."""
+    from .ainative.keeper import texts
+
+    warnings = [*(warnings or []), *_same_user_warnings(mode)]
+    if not _as_json(args):
+        warnings = [w for w in warnings if w not in texts.MODE_LINE.values()]
+    return _kfinish(args, data, _with_mode(data, human, mode, first=True), warnings=warnings, **kw)
 # create, add-regression, confirm and approve are person-only: the keeper checks the owner uid, and no MCP tool wraps
 # them.
 
@@ -1345,6 +1389,8 @@ def cmd_campaign_create(args) -> int:
         start = _campaign_start_files(args.start_model)
         deployment = _campaign_deployment(args.deployment)
         root = Path(args.root)
+        require = args.require_keeper_mode.replace("-", "_")
+        _required_mode_hello(Path(args.keeper).absolute(), args.require_keeper_mode)   # AN-28 before anything is made
         made = [p for p in (root, root / "campaign.json", root / "keeper.pub") if not p.exists()]
         trust = CampaignTrust.bind(root, Path(args.keeper))
         try:
@@ -1352,7 +1398,7 @@ def cmd_campaign_create(args) -> int:
                        round_mde=args.round_mde, accept_inconclusive=args.accept_inconclusive,
                        no_regression_guard=args.no_regression_guard, round_gpu_hours=args.round_gpu_hours,
                        closing_gpu_hours=args.closing_gpu_hours, start_model_dir=Path(args.start_model),
-                       deployment=deployment)
+                       deployment=deployment, require_keeper_mode=require)
         except OpenRefused:
             # the keeper refused the open itself and stored nothing under this call's new id: undo the binding this
             # call made, so the directory is not left bound to a campaign that does not exist (never after a
@@ -1375,10 +1421,13 @@ def cmd_campaign_create(args) -> int:
     summary = {**_campaign_summary(trust, values),
                "gpu_estimates": _gpu_estimates_label(args.round_gpu_hours, args.closing_gpu_hours)}
     data = {**summary, "root": str(trust.root), "state": status["state"], "sentence": sentence,
-            "keeper": {"socket": trust.socket, "fingerprint": trust.fingerprint}}
+            "keeper": {"socket": trust.socket, "fingerprint": trust.fingerprint, "require_keeper_mode": require}}
     extra = "" if args.no_regression_guard or reg_raw is not None else \
         "no regression set yet: add one with `gatedtrain campaign add-regression`, or create with --no-regression-guard"
-    return _kfinish(args, data, _campaign_human(args.root, summary, sentence, extra))
+    if require != _keeper_modes().REQUIRE_ANY:
+        extra = f"requirement: {args.require_keeper_mode}\n{extra}"
+    return _campaign_finish(args, _campaign_mode(trust, status.get("keeper_mode")), data,
+                            _campaign_human(args.root, summary, sentence, extra))
 
 
 def cmd_campaign_add_regression(args) -> int:
@@ -1402,7 +1451,8 @@ def cmd_campaign_add_regression(args) -> int:
     except OSError as exc:
         return _krefuse(args, [_campaign_os_problem(exc)])
     summary = _campaign_summary(trust, values)
-    return _kfinish(args, {**summary, "sentence": sentence}, _campaign_human(args.root, summary, sentence))
+    return _campaign_finish(args, trust.keeper_mode, {**summary, "sentence": sentence},
+                            _campaign_human(args.root, summary, sentence))
 
 
 def cmd_campaign_confirm(args) -> int:
@@ -1433,7 +1483,8 @@ def cmd_campaign_confirm(args) -> int:
     except OSError as exc:
         return _krefuse(args, [_campaign_os_problem(exc)])
     sha = signing.envelope_sha256(env)
-    return _kfinish(args, {"sentence": sentence, "envelope_sha256": sha}, f"{sentence}\nconfirmed: {sha}\n")
+    return _campaign_finish(args, trust.keeper_mode, {"sentence": sentence, "envelope_sha256": sha},
+                            f"{sentence}\nconfirmed: {sha}\n")
 
 
 def cmd_campaign_approve(args) -> int:
@@ -1464,8 +1515,8 @@ def cmd_campaign_approve(args) -> int:
     # under --yes no prompt showed the plan and the sentence the keeper signed, so they are printed here (G3 finding
     # 5); after a typed yes the prompt showed them once already
     head = f"{shown}\n" if args.yes else ""
-    return _kfinish(args, data, f"{head}round {plan['round']} approved ({plan['round_gpu_hours']:g} GPU hours, "
-                                f"{plan['gpu_hours_left']:g} left): {sha}\n")
+    return _campaign_finish(args, trust.keeper_mode, data, f"{head}round {plan['round']} approved "
+                            f"({plan['round_gpu_hours']:g} GPU hours, {plan['gpu_hours_left']:g} left): {sha}\n")
 
 
 def cmd_campaign_round_open(args) -> int:
@@ -1502,19 +1553,21 @@ def cmd_campaign_round_open(args) -> int:
         warnings = [f"the receipts were not synced with the keeper: {type(exc).__name__}"]
     sha = signing.envelope_sha256(result["round_open"])
     data = {"round": result["round"], "start_files": result["start_files"], "envelope_sha256": sha}
-    return _kfinish(args, data, f"round {result['round']} opened for project {project_id}\n", warnings=warnings)
+    return _campaign_finish(args, trust.keeper_mode, data, f"round {result['round']} opened for project {project_id}\n",
+                            warnings=warnings)
 
 
 def cmd_campaign_abandon(args) -> int:
     from .ainative.campaign_client import CampaignTrust
 
     try:
-        result = CampaignTrust(Path(args.root)).round_abandon(args.round)
+        trust = CampaignTrust(Path(args.root))
+        result = trust.round_abandon(args.round)
     except Refused as exc:
         return _krefuse(args, exc.problems)
     except OSError as exc:
         return _krefuse(args, [_campaign_os_problem(exc)])
-    return _kfinish(args, result, f"round {result['round']} abandoned\n")
+    return _campaign_finish(args, trust.keeper_mode, result, f"round {result['round']} abandoned\n")
 
 
 def _gpu_line(used: float, budget: float, driver: float, keeper: float) -> str:
@@ -1562,7 +1615,8 @@ def cmd_campaign_status(args) -> int:
         "" if w["r_can_fund"] is None else
         f"; regression sets {'can' if w['r_can_fund'] else 'cannot'} fund another round and the closing test"))
     lines.append("chain head: " + ", ".join(f"{n} {s}" for n, s in status["chain_head"]))
-    return _kfinish(args, {**status, "gpu": gpu}, "\n".join(lines) + "\n")
+    return _campaign_finish(args, _campaign_mode(trust, status.get("keeper_mode")), {**status, "gpu": gpu},
+                            "\n".join(lines) + "\n")
 
 
 def cmd_campaign_account_gpu(args) -> int:
@@ -1573,14 +1627,15 @@ def cmd_campaign_account_gpu(args) -> int:
     from .ainative.campaign_client import CampaignTrust
 
     try:
-        out = CampaignTrust(Path(args.root)).account_gpu(args.round, args.seconds)
+        trust = CampaignTrust(Path(args.root))
+        out = trust.account_gpu(args.round, args.seconds)
     except Refused as exc:
         return _krefuse(args, exc.problems)
     except OSError as exc:
         return _krefuse(args, [_campaign_os_problem(exc)])
-    return _kfinish(args, out, f"round {out['round']}: {out['gpu_seconds']} GPU seconds, {out['source']} (not "
-                               f"checked by the keeper); the campaign has used {out['gpu_hours_used']:g} GPU hours, "
-                               f"{out['gpu_hours_left']:g} left\n")
+    return _campaign_finish(args, trust.keeper_mode, out, f"round {out['round']}: {out['gpu_seconds']} GPU seconds, "
+                            f"{out['source']} (not checked by the keeper); the campaign has used "
+                            f"{out['gpu_hours_used']:g} GPU hours, {out['gpu_hours_left']:g} left\n")
 
 
 def _campaign_arm(path: str | None, field: str) -> dict | None:
@@ -1595,8 +1650,14 @@ def _campaign_arm(path: str | None, field: str) -> dict | None:
     return {"record": doc, "sha256": sha256_bytes(canonical_json(doc))}
 
 
-def _report_lines(rec: dict) -> list[str]:
-    lines = [f"headline: {rec['headline']}", *rec.get("summary", [])]
+def _report_lines(rec: dict, mode: str | None = None) -> list[str]:
+    """The campaign report as text; `mode`: the mode to state (AN-27), which a same-user headline line carries as
+    its qualifier, as a project report's headline does (default: the report's own `keeper_mode`)."""
+    from .ainative.keeper import modes, texts
+
+    mode = mode if mode is not None else rec.get("keeper_mode")
+    suffix = texts.HEADLINE_SUFFIX_SAME_USER if mode == modes.SAME_USER else ""
+    lines = [f"headline: {rec['headline']}{suffix}", *rec.get("summary", [])]
     if isinstance(rec.get("decoding"), dict):                 # K-2: the estimand the scores state
         lines.append(rec["decoding"].get("text"))
     for r in rec.get("rounds", []):
@@ -1626,12 +1687,22 @@ def _report_lines(rec: dict) -> list[str]:
     return lines
 
 
-def _campaign_report_result(args, env: dict) -> int:
+def _campaign_report_result(args, env: dict, trust=None) -> int:
+    """The signed campaign report (D4): the mode it states (`keeper_mode`; a version 1 report's from its text), weakened
+    by this client's check of the keeper when the command asked the keeper (`trust` checked: `close`, or `report` of
+    a report not kept yet); a weaker check is said in a line before the report."""
     from .ainative import signing
+    from .ainative.keeper import modes
 
     rec = env["record"]
-    data = {"report": rec, "envelope_sha256": signing.envelope_sha256(env)}
-    return _kfinish(args, data, "\n".join(_report_lines(rec)) + "\n")
+    stated = rec.get("keeper_mode") if rec.get("keeper_mode") in modes.MODES else \
+        modes.mode_of_text(rec.get("sealed_guarantee"))
+    checked = trust._keeper_mode if trust is not None else None
+    known = [m for m in (stated, checked) if m in modes.MODES]
+    mode = modes.weakest(*known) if known else None
+    data = {"report": rec, "envelope_sha256": signing.envelope_sha256(env), "report_keeper_mode": stated}
+    human = ("" if mode is None else _checked_weaker_line(stated, mode)) + "\n".join(_report_lines(rec, mode)) + "\n"
+    return _campaign_finish(args, mode, data, human)
 
 
 def cmd_campaign_close(args) -> int:
@@ -1645,7 +1716,7 @@ def cmd_campaign_close(args) -> int:
         return _krefuse(args, exc.problems)
     except OSError as exc:
         return _krefuse(args, [_campaign_os_problem(exc)])
-    return _campaign_report_result(args, env)
+    return _campaign_report_result(args, env, trust)
 
 
 def cmd_campaign_report(args) -> int:
@@ -1666,7 +1737,7 @@ def cmd_campaign_report(args) -> int:
         return _krefuse(args, exc.problems)
     except OSError as exc:
         return _krefuse(args, [_campaign_os_problem(exc)])
-    return _campaign_report_result(args, env)
+    return _campaign_report_result(args, env, trust)
 
 
 def cmd_campaign_verify(args) -> int:
@@ -1725,6 +1796,8 @@ def _add_campaign(sub) -> None:
         c.add_argument("--regression-scorer-params", metavar="JSON", help="the regression scorer's parameters")
 
     c = cs.add_parser("create", help="open a campaign on a target data file and show what to confirm")
+    c.add_argument("--require-keeper-mode", choices=[m.replace("_", "-") for m in _keeper_modes().REQUIREMENTS],
+                   default=_keeper_modes().REQUIRE_ANY, help=REQUIRE_KEEPER_MODE_HELP.format(what="campaign"))
     c.add_argument("root", help="the campaign directory to create")
     c.add_argument("--keeper", required=True, metavar="SOCKET", help="the keeper's socket")
     c.add_argument("--data", required=True, metavar="FILE", help="the target data (JSONL of input and label)")

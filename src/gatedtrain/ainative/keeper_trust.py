@@ -148,6 +148,15 @@ def project_account_uids(root: Path, binding: str = KEEPER_BINDING) -> frozenset
     return frozenset(uids)
 
 
+def client_mode(hello: Any, attested_uid: int | None, root: Path, binding: str = KEEPER_BINDING) -> tuple[str, str]:
+    """AN-29: `(mode, note)` a driver may state for the keeper that answered `hello`: its claim weakened by the
+    kernel's answer about the listener (`attested_uid`), where the accounts that wrote `root` (and its `binding`,
+    `project_account_uids`) count as the reader's own; a claim of separate-user mode from such a listener is refused.
+    `KeeperTrust` (a project) and `CampaignTrust` (a campaign directory) both state their mode with it."""
+    return modes.effective_client_mode(modes.claimed_mode(hello), attested_uid, os.geteuid(),
+                                       project_account_uids(root, binding))
+
+
 def load_binding(project: Project) -> KeeperBinding | None:
     """The project's keeper binding, None when the project has none; refused (AN-14) when it is malformed."""
     data = _read(project, KEEPER_BINDING)
@@ -281,8 +290,7 @@ class KeeperTrust:
         self._guarantee = hello["sealed_guarantee"]
         # AN-29: the keeper's claim is weakened by what the kernel says about the process that listens; a claim of
         # separate-user mode from a listener with this process's own uid is refused
-        mode, note = modes.effective_client_mode(modes.claimed_mode(hello), asking.last_attested_uid, os.geteuid(),
-                                                 project_account_uids(self.project.root))
+        mode, note = client_mode(hello, asking.last_attested_uid, self.project.root)
         self._keeper_mode = mode
         return {**hello, "effective_mode": mode, "mode_note": note}
 

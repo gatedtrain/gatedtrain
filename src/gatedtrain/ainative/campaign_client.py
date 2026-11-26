@@ -40,10 +40,10 @@ from typing import Any
 from ..canonical import canonical_json, sha256_bytes
 from ..errors import Problem, Refused
 from . import signing
-from .keeper import protocol, texts
+from .keeper import modes, protocol, texts
 from .keeper.protocol import KeeperClient
 from .keeper.state import DEFAULT_REGRESSION_MARGIN
-from .keeper_trust import _hello_key
+from .keeper_trust import _hello_key, client_mode
 from .project import _refuse_links, _write_atomic
 
 BINDING = "campaign.json"
@@ -199,6 +199,7 @@ class CampaignTrust:
         self.fingerprint = doc["fingerprint"]
         self.campaign_id = doc["campaign_id"]
         self.client = client if client is not None else KeeperClient(Path(self.socket))
+        self._keeper_mode: str | None = None
 
     # ---- binding --------------------------------------------------------------------------------------------------
 
@@ -231,14 +232,27 @@ class CampaignTrust:
     # ---- transport ------------------------------------------------------------------------------------------------
 
     def check(self) -> dict:
-        """Ask the keeper's key (`hello`) and refuse (AN-14) another key than the binding's; returns the hello."""
+        """Ask the keeper's key (`hello` for this campaign, so it states the campaign's recorded modes) and refuse
+        (AN-14) another key than the binding's; returns the hello with `effective_mode` and `mode_note`: the keeper's
+        claim weakened by the kernel's answer about its listener (AN-29, `keeper_trust.client_mode`; the accounts that
+        wrote this directory count as the reader's own), kept as `keeper_mode` (D4)."""
         timeout = self.client.timeout if self.client.timeout is not None else protocol.LONG_OP_TIMEOUT_S
-        hello = KeeperClient(self.client.socket_path, timeout=timeout).call("hello", None, {})
+        asking = KeeperClient(self.client.socket_path, timeout=timeout)
+        hello = asking.call("hello", self.campaign_id, {})
         fp, _ = _hello_key(hello)
         if fp != self.fingerprint:
             raise _anchor("keeper", "the keeper at the socket serves another key than the one this campaign was "
                           "bound to", "start the keeper the campaign was bound to")
-        return hello
+        mode, note = client_mode(hello, asking.last_attested_uid, self.root, BINDING)
+        self._keeper_mode = mode
+        return {**hello, "effective_mode": mode, "mode_note": note}
+
+    @property
+    def keeper_mode(self) -> str:
+        """The effective mode (AN-29) at the last `check` (every op checks first)."""
+        if self._keeper_mode is None:
+            self.check()
+        return self._keeper_mode
 
     def _call(self, op: str, args: dict | None = None) -> Any:
         self.check()
@@ -313,9 +327,11 @@ class CampaignTrust:
     def open(self, raw: bytes, *, claim: dict, caps: dict, gpu_hours: float, start_files: list[dict],
              round_mde: float | None = None, accept_inconclusive: bool = False, no_regression_guard: bool = False,
              round_gpu_hours: float | None = None, closing_gpu_hours: float | None = None,
-             start_model_dir: Path | None = None, deployment: dict | None = None) -> dict:
+             start_model_dir: Path | None = None, deployment: dict | None = None,
+             require_keeper_mode: str | None = None) -> dict:
         """`campaign_open`: seal S and C from the target file; `deployment` (`{sampler, eval_seeds}`, K-1) pins the
-        decoding from the start and the confirmation names it. Keeps the driver's note of what it sent, and
+        decoding from the start and the confirmation names it; `require_keeper_mode` (AN-28) is the campaign's policy,
+        sent only when it is not `any` (the keeper's default). Keeps the driver's note of what it sent, and
         `start_model_dir` (made absolute), the directory `start_files` were hashed from, as a hint
         (`start_model_dir()`). The keeper's own refusal of the open is `OpenRefused`."""
         args: dict[str, Any] = {"data_b64": base64.b64encode(raw).decode("ascii"), "data_sha256": sha256_bytes(raw),
@@ -323,7 +339,9 @@ class CampaignTrust:
                                 "accept_inconclusive": accept_inconclusive,
                                 "no_regression_guard": no_regression_guard}
         for key, value in (("round_mde", round_mde), ("round_gpu_hours", round_gpu_hours),
-                           ("closing_gpu_hours", closing_gpu_hours), ("deployment", deployment)):
+                           ("closing_gpu_hours", closing_gpu_hours), ("deployment", deployment),
+                           ("require_keeper_mode", None if require_keeper_mode == modes.REQUIRE_ANY
+                            else require_keeper_mode)):
             if value is not None:
                 args[key] = value
         self.check()

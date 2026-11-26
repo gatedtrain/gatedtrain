@@ -665,6 +665,12 @@ and every signed claim on S, C and R; it refuses a report whose mode contradicts
 the campaign's policy against the evidence (AN-28, exit 3 whatever the option), and `--accept-mode same-user` turns
 exactly a same-user result, with every round project verified, into exit 0.
 
+Every `campaign` command that asks the keeper prints the mode line first and puts `keeper_mode` in its `--json` data
+(in same-user mode the line is among the JSON warnings too), as the project commands do: the weakest of the keeper's
+statement for the campaign and this client's check of its listener (AN-29). `campaign status` also lists `modes_seen`,
+the report text's headline line carries the same-user qualifier, and `campaign create --require-keeper-mode
+separate-user` refuses a same-user keeper before anything is made (the keeper holds the requirement too).
+
 ### The signed report and `campaign verify`
 
 The report lists every round (state, reason, alpha spent and earned), the closing test on C with its effect, interval and

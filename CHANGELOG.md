@@ -134,6 +134,16 @@ New:
   also under `--accept-mode`). `campaign verify --accept-mode same-user` turns exactly a same-user result with every
   round project verified into exit 0, as `verify --accept-mode same-user` does; without an anchor on the keeper the
   output warns that the mode is as stated by the holder of the key.
+- Every `campaign` command that asks the keeper states the observed mode as the project commands do (D4): the mode
+  line first in the text, `keeper_mode` in the `--json` data and, in same-user mode, the mode line among the JSON
+  warnings. The mode is the weakest of the keeper's statement for the campaign (`hello` and `campaign_status` name the
+  campaign) and this client's check of its listener (AN-29; `CampaignTrust.keeper_mode`). `campaign status` also shows
+  `modes_seen`; `campaign close` and `campaign report` state the report's mode (`report_keeper_mode`; weakened by the
+  check when the command asked the keeper, with a line that says so), and the report text's headline line carries the
+  same-user qualifier. `campaign create --require-keeper-mode separate-user` (as `project create`) refuses a keeper
+  whose effective mode does not meet it before anything is made, and the keeper holds the requirement itself
+  (AN-28). `project status` of an enrolled round project qualifies its one-bit line in same-user mode like a gate
+  line.
 
 Changes for existing users:
 
