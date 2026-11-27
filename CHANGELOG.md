@@ -219,7 +219,7 @@ Known limits (read before running a campaign):
 - **Generator time limit.** Every campaign test arm runs under the keeper's generator time limit, the one the scenario
   pack's batch generator declares (1,200 s per arm when it declares none). In a greedy test campaign on a real GPU an
   arm of a regression set's closing test was killed at 1,211 s: a trained model ran 1.4 to 1.8 times slower than its
-  base model, and a root job started on the same GPU during the closing test (how much it slowed the arm was not
+  base model, and a root job was also running on the same GPU (when it started and how much it slowed the arm were not
   measured), so plan the sets and the decoding for the trained model's speed and a GPU that other jobs may share. A pack
   may declare a longer limit only when it fits the keeper's wait for an evaluation: at most (3,300 s - GPU wait) / 2 per
   arm, which is 1,200 s with the default 900 s GPU wait and grows when the owner lowers `--gpu-wait-s` (0.7.1).

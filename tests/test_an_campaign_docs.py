@@ -142,8 +142,8 @@ class CampaignReleaseNotesTest(unittest.TestCase):
             for word in ("1,200 s", "1,211 s", "1.4 to 1.8 times", "--gpu-wait-s", "second OS user",
                          "per-round GPU budget", "driver-reported hours",
                          # the kill is not put on the trained model alone: a root job shared the GPU (observed)
-                         "base model, and a root job started on the same GPU during the closing test (how much it "
-                         "slowed the arm was not measured)"):
+                         "base model, and a root job was also running on the same GPU (when it started and how "
+                         "much it slowed the arm were not measured)"):
                 self.assertIn(word, flat, (name, word))
             self.assertNotIn("inferred", flat, name)
             self.assertNotIn("several times too low", flat, name)
