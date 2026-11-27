@@ -6,7 +6,7 @@ each rule to its tests.
 
 ## Changes in 0.8.0
 
-Campaigns for the AI-native path, design revision 29 (proposed separately; the owner updates the design set when this
+Campaigns for the AI-native path, design revision 30 (the owner tags `rev-30` of the design set when this
 is released); see [Campaigns](docs/ai-native.md#campaigns). The analysis code version stays
 `gatedtrain 0.3.0`: `gates.py` and the statistics did not change. Scenario packs and the agent that use campaigns pin
 `gatedtrain>=0.8,<0.9`; a keeper older than 0.8.0 does not serve the campaign ops.

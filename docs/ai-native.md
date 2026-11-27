@@ -579,8 +579,8 @@ Rules: AN-9, AN-22 to AN-24, IMG-1 to IMG-9 (see the [test reference](../tests/R
 
 ## Campaigns
 
-A campaign runs several rounds of improving one model against sealed sets that the keeper holds (design revision 29, 05
-section 18; proposed separately; the owner updates the design set when this is released). The
+A campaign runs several rounds of improving one model against sealed sets that the keeper holds (design revision 30, 05
+section 18; the owner tags `rev-30` of the design set when this is released). The
 [README](../README.md#campaigns-preview) lists the person's steps and the defaults; this section says what the keeper
 enforces, what it exports and where the limits are. It needs a keeper (step 2): the
 [quickstart without sudo](sudo-free-quickstart.md) sets up a same-user keeper, and a scenario pack with a batch

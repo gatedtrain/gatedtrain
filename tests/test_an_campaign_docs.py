@@ -1,5 +1,5 @@
 """The campaign feature is documented where a reader looks for it, honestly, and without host paths (design
-revision 29, 05 section 18 campaigns; proposed separately; the owner updates the design set when this is released).
+revision 30, 05 section 18 campaigns; the owner tags `rev-30` of the design set when this is released).
 
 The documents are read as text: the README section lists the person's steps and the limits, the changelog has an
 0.8.0 entry for the behaviour changes, the guide quotes the keeper's current guarantee, and CI and the
@@ -72,7 +72,7 @@ class CampaignDocsTest(unittest.TestCase):
         entry = " ".join(_section(raw, "## Changes in 0.8.0").split())
         for text in ("gatedtrain campaign", "registration.clause.type", "non_inferiority", "equivalence",
                      "campaign_check_regression", "after the close", "report", "FAIL", "INCONCLUSIVE",
-                     "under the campaign root", "LONG_OPS", "design revision 29", "AN-37", "0.0815", "OFFLINE_ROUND_LIMIT"):
+                     "under the campaign root", "LONG_OPS", "design revision 30", "AN-37", "0.0815", "OFFLINE_ROUND_LIMIT"):
             self.assertIn(text, entry, text)
 
     def test_guide_has_a_campaign_section_and_quotes_the_current_guarantee(self):
@@ -99,6 +99,9 @@ class CampaignDocsTest(unittest.TestCase):
         dev = _read("docs", "development.md")
         self.assertIn(f"design set at `rev-{branch.group(1)}`", dev)
         self.assertIn(f"implements revision {branch.group(1)} of", dev)
+        self.assertEqual(branch.group(1), "30")          # the campaign design is revision 30
+        self.assertNotIn("CI stays at", dev)
+        self.assertNotIn("not in a published", dev)
 
 
 INTERNAL_IDS = re.compile(r"\b(D[2-4]|G[1-4]|K-?[0-9]+[a-z]?|AG[0-9]+|V1b)\b")   # work ids of the private plan
@@ -124,17 +127,19 @@ class CampaignReleaseNotesTest(unittest.TestCase):
             self.assertEqual(INTERNAL_IDS.findall(text), [], name)
 
     def test_the_design_revision_is_not_claimed_as_published(self):
-        """Revision 29's text is proposed separately (not in these notes) and the owner updates the design set with it
-        when this is released; every campaign text says so in the same words."""
-        said = "proposed separately; the owner updates the design set when this is released"
+        """The campaign design is revision 30 of the design set; no text says that revision is published, and every
+        campaign text says in the same words that the owner tags `rev-30` when this is released."""
+        said = "the owner tags `rev-30` of the design set when this is released"
         for name, text in _campaign_texts().items():
             flat = " ".join(text.split())
             self.assertNotIn("published with this release", flat, name)
             self.assertNotIn("prepared in the release notes", flat, name)
+            self.assertNotIn("proposed separately", flat, name)
+            self.assertNotIn("revision 29 (", flat, name)            # the pre-release wording
             if name != "README":                       # the README's campaign section names no design revision
                 self.assertIn(said, flat, name)
         entry = " ".join(_campaign_texts()["CHANGELOG"].split())
-        self.assertIn(f"design revision 29 ({said})", entry)
+        self.assertIn(f"design revision 30 ({said})", entry)
 
     def test_known_limits_found_in_review(self):
         texts = {k: " ".join(v.split()) for k, v in _campaign_texts().items() if k != "tests/README"}

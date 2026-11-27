@@ -13,7 +13,7 @@ permissions:
 
 # The revision of the design set the tests read (GATEDTRAIN_DESIGN_DIR).
 env:
-  DESIGN_REVISION: rev-28
+  DESIGN_REVISION: rev-30
 
 jobs:
   test:

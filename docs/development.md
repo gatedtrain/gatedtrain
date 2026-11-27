@@ -13,7 +13,7 @@ the interpreter that runs the suite):
 ```
 
 The full suite takes about 13 minutes on a CPU; `.github/workflows/test.yml` runs it on Python 3.12 and 3.13 for
-every push and pull request, with the design set at `rev-28`. Some tests read external sources and skip, naming the
+every push and pull request, with the design set at `rev-30`. Some tests read external sources and skip, naming the
 variable, when it is unset:
 
 | Variable | Contents |
@@ -41,10 +41,10 @@ mkdocs serve
 
 ## Design references
 
-This version implements revision 28 of [gatedtrain-design](https://github.com/gatedtrain/gatedtrain-design), except
+This version implements revision 30 of [gatedtrain-design](https://github.com/gatedtrain/gatedtrain-design), except
 the training-seed unit of revision 20 (05 §3.3).
-The campaign work (rounds against sealed sets, 05 §18) is revision 29 of the design; its text is not in a published
-revision yet, so CI stays at `rev-28` until the design repository carries `rev-29`.
+The campaign work (rounds against sealed sets, 05 §18) is part of revision 30; the owner tags `rev-30` in the design
+repository when this version is released.
 The local specifications cover the [CPU demo](../MVP-SPEC.md), [Tier B helpers](../TIER-B-SPEC.md) and
 [external adapters](../MULTIMODAL-SPEC.md). The [findings log](findings.md) records design questions and
 regression fixes.
