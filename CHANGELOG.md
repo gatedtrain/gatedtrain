@@ -199,6 +199,11 @@ Known limits (read before running a campaign):
   round shows `crashed` and the next round opens without the crashed project's `report`. Both settle only after the
   checks that do not need the settled round, so an op refused for the owner uid, its arguments, the sentence's
   campaign or round, a missing approval, a used project or the mode policy leaves the attempt open.
+- `campaign round-open` without the person's approval of the next round is refused with the field `approval` before
+  any admission field (`round`, `max_rounds`, `max_consecutive_fails`, `s_wealth`, `r_wealth`, `gpu_hours`), even when
+  the round could not be admitted. A caller that acts on the refusal field gets the approval first and meets the
+  admission refusal only on the next `round-open`; `campaign approve` checks admission itself, so the person sees an
+  admission refusal there before an approval is recorded.
 - Only the sampler, the seeds and the samples per item are pinned across rounds; the other statistical fields of a
   round registration (alpha, interval, planning effect, bootstrap) may differ between rounds.
 - What the agent sees is not a score but is not nothing: the accepted bit, the alpha numbers, the S and C wealth,

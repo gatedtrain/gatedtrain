@@ -259,6 +259,19 @@ class CrashedRoundTest(Close, unittest.TestCase):
         self.assertEqual((p.rule, p.field), (campaign_rules.RULE, "campaign"))
         self.assert_round_1_still_open()
 
+    def test_round_open_without_an_approval_names_the_approval_before_admission(self) -> None:
+        """Round-open checks the approval of round len(rounds)+1 before admission: with round 1 still running and no
+        approval of round 2, the refusal is `approval`, not round 1's `round` (nor `max_rounds` or `gpu_hours`)."""
+        self.campaign(prefixes=("q",))
+        self.round(1, self.model0)                                         # round 1 is planned, not finished
+        pid2 = project_id("round-2")
+        self.st.open_project(pid2)
+        p = self.refused(self.st.campaign_round_open, CID, pid2)
+        self.assertEqual((p.rule, p.field), (campaign_rules.RULE, "approval"))
+        self.st.campaigns.append_record(CID, approval(self.st.key, CID, 2))
+        p = self.refused(self.st.campaign_round_open, CID, pid2)          # approved: admission speaks next
+        self.assertEqual((p.rule, p.field), (campaign_rules.RULE, "round"))
+
     def test_the_round_plan_counts_a_crashed_attempts_gpu_time_so_its_sentence_stays_valid(self) -> None:
         """The plan counts the GPU seconds an open attempt's containers already ran (the ones its settle will sign),
         so the hours left it shows are those approve finds after it settles the crashed round."""

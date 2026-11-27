@@ -171,6 +171,16 @@ class CampaignReleaseNotesTest(unittest.TestCase):
         for name in ("README", "CHANGELOG", "guide"):
             self.assertIn(generic, flat[name], name)
 
+    def test_the_approval_refusal_order_of_round_open_is_stated(self):
+        """A caller that reads the refusal field learns that round-open names a missing approval before any admission
+        field, so it approves first and then meets the admission refusal."""
+        said = ("`campaign round-open` without the person's approval of the next round is refused with the field "
+                "`approval` before any admission field (`round`, `max_rounds`, `max_consecutive_fails`, `s_wealth`, "
+                "`r_wealth`, `gpu_hours`)")
+        flat = {k: " ".join(v.split()) for k, v in _campaign_texts().items()}
+        for name in ("CHANGELOG", "guide"):
+            self.assertIn(said, flat[name], name)
+
     def test_the_rules_lines_name_the_mode_rules(self):
         for name in ("CHANGELOG", "guide"):
             rules = re.search(r"^Rules: (.*?)(?:\n\n|\Z)", _campaign_texts()[name], re.S | re.M).group(1)

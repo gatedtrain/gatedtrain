@@ -771,7 +771,12 @@ keepers, with its separate-user mode.
   settles it as `evaluate`, `gate` and `report` do (gated when its per-item records were stored, else not passed), so
   the crashed project's `report` is not needed before the next round. Both settle only after the checks that do not
   need the settled round (the owner uid, the arguments, the sentence's campaign and round, the round's approval, a new
-  project, the campaign's state and mode policy): an op refused for one of those leaves the attempt open. A round that
+  project, the campaign's state and mode policy): an op refused for one of those leaves the attempt open. So
+  `campaign round-open` without the person's approval of the next round is refused with the field `approval` before
+  any admission field (`round`, `max_rounds`, `max_consecutive_fails`, `s_wealth`, `r_wealth`, `gpu_hours`), even when
+  the round could not be admitted: a caller that acts on the refusal field gets the approval first and meets the
+  admission refusal only on the next `round-open` (`campaign approve` checks admission itself, so the person sees it
+  there before an approval is recorded). A round that
   crashed during the sealed test gets no signed round result; its row says `crashed`.
 - **Decoding mode.** A campaign pins the sampler and the seeds; the confirmation sentence names the decoding mode only
   for a campaign opened with a deployment, and the campaign report always states it. Ordinary projects' reports and
