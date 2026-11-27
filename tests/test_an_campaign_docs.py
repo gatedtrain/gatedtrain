@@ -72,7 +72,7 @@ class CampaignDocsTest(unittest.TestCase):
         entry = " ".join(_section(raw, "## Changes in 0.8.0").split())
         for text in ("gatedtrain campaign", "registration.clause.type", "non_inferiority", "equivalence",
                      "campaign_check_regression", "after the close", "report", "FAIL", "INCONCLUSIVE",
-                     "under the campaign root", "LONG_OPS", "design revision 29", "AN-36", "0.0815", "OFFLINE_ROUND_LIMIT"):
+                     "under the campaign root", "LONG_OPS", "design revision 29", "AN-37", "0.0815", "OFFLINE_ROUND_LIMIT"):
             self.assertIn(text, entry, text)
 
     def test_guide_has_a_campaign_section_and_quotes_the_current_guarantee(self):
@@ -184,7 +184,7 @@ class CampaignReleaseNotesTest(unittest.TestCase):
     def test_the_rules_lines_name_the_mode_rules(self):
         for name in ("CHANGELOG", "guide"):
             rules = re.search(r"^Rules: (.*?)(?:\n\n|\Z)", _campaign_texts()[name], re.S | re.M).group(1)
-            for rule in ("AN-21", "AN-27", "AN-28", "AN-29", "AN-36"):
+            for rule in ("AN-21", "AN-27", "AN-28", "AN-29", "AN-37"):
                 self.assertIn(rule, rules, (name, rule))
 
     def test_changes_an_ordinary_user_meets(self):

@@ -22,12 +22,18 @@ class CampaignRulesTest(unittest.TestCase):
     def test_after_a_pass_four_more(self):
         self.assertEqual(len(cr.failed_bids(0.0975)), 4)
 
+    def test_the_campaign_rule_id_is_not_the_eval_tree_rule_id(self):
+        from gatedtrain.ainative import evaltree
+
+        self.assertEqual(cr.RULE, "AN-37")
+        self.assertNotEqual(cr.RULE, evaltree.RULE)
+
     def test_admitted_when_all_clear(self):
         self.assertEqual(admit(), [])
 
     def test_refuse_when_max_rounds_reached(self):
         problems = admit(rounds_submitted=3)
-        self.assertEqual([p.rule for p in problems], ["AN-36"])
+        self.assertEqual([p.rule for p in problems], ["AN-37"])
         self.assertEqual(problems[0].field, "max_rounds")
 
     def test_refuse_after_two_consecutive_fails(self):
@@ -59,7 +65,7 @@ class CampaignRulesTest(unittest.TestCase):
             for secret in ("0.0051", "0.0104", "0.5"):
                 self.assertNotIn(secret, text)
             self.assertTrue(p.fix)
-            self.assertEqual(p.rule, "AN-36")
+            self.assertEqual(p.rule, "AN-37")
 
 
 if __name__ == "__main__":

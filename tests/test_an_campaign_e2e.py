@@ -274,7 +274,7 @@ class CampaignEndToEndTest(KeeperProject, unittest.TestCase):
         self.assertEqual(self.status(root)["rounds"], [{"n": 1, "state": "settled", "accepted": False}])
         with self.assertRaises(Refused) as cm:                   # no regression check after a round that failed
             trust.check_regression(1, arm(model0), arm(self.read(p1, "train", "model")))
-        self.assertEqual((cm.exception.problems[0].rule, cm.exception.problems[0].field), ("AN-36", "round"))
+        self.assertEqual((cm.exception.problems[0].rule, cm.exception.problems[0].field), ("AN-37", "round"))
         self.refusals.append([pr.line() for pr in cm.exception.problems])
 
         models = self.kp.state / "campaigns" / cid.removeprefix("sha256:") / "models"

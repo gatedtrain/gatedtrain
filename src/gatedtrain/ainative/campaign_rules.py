@@ -1,4 +1,4 @@
-"""AN-36 (campaign): pure admission rules for the next round of a self-rewriting campaign (design section 5.4), and
+"""AN-37 (campaign): pure admission rules for the next round of a self-rewriting campaign (design section 5.4), and
 the one predicate for the file names of a campaign's chain head (`plain_file_name`), which the keeper and the client
 both apply.
 
@@ -14,8 +14,8 @@ from .alpha_investing import bid, can_bid, settle
 
 # The campaign rule id, defined here only; every campaign module imports it. AN-26 is the released greedy-decoding
 # rule (0.6.0), AN-27..AN-34 are the keeper mode and setup rules of 0.7.0 and AN-35 is the keeper's owner-side options
-# rule of 0.7.1 (design revision 28), so the campaign takes AN-36.
-RULE = "AN-36"
+# rule of 0.7.1 (design revision 28) and AN-36 is `setup eval-tree` of 0.7.2, so the campaign takes AN-37.
+RULE = "AN-37"
 # Trust constant (not configurable): the most rounds any campaign may confirm (design section 5.4). Each round spends
 # S alpha and up to one test per regression set; past eight rounds S's alpha-investing bids are too small to pass.
 HARD_CEILING = 8

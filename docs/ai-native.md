@@ -603,10 +603,10 @@ enforces, what it exports and where the limits are. It needs a keeper (step 2).
   These numbers are not scores, but they tell a round that failed on S from one that passed S and failed on R.
   A round project's pipeline asks its own round's base with `campaign_round_base` (`KeeperTrust.chain_head()`,
   addressed by the enrolled project): the file names and sha256 its baseline must list, while the round is planned
-  in an open campaign (AN-36 otherwise), checked against the project's signed `round_open`. The keeper and the client
+  in an open campaign (AN-37 otherwise), checked against the project's signed `round_open`. The keeper and the client
   check its file names with one rule (1 to 255 characters, no path, not `.` or `..`, no control character): a start
   file that breaks it is refused at `campaign_open` before anything is stored, a round candidate's before the grant
-  (AN-36). `campaign create` notes
+  (AN-37). `campaign create` notes
   `--start-model DIR` in `setup.json` as `start_model_dir`, a hint where the start model's bytes are; the stage that
   reads them checks every file's sha256 against that list. The round project's `intake_seal` plan shows the
   campaign's sets, not the generic split (`campaign_round_sizes`, addressed by the enrolled project: S's and C's
@@ -662,7 +662,7 @@ enforces, what it exports and where the limits are. It needs a keeper (step 2).
 - **Ordinary projects cannot register a non-inferiority or an equivalence clause** (`AN-7`, `registration.clause.type`):
   only a campaign's regression sets, which the keeper builds itself, use them.
 - **One namespace of ids.** A campaign id that is a project's id at the keeper, or a project id that is a campaign's,
-  is refused (AN-36) before anything is stored.
+  is refused (AN-37) before anything is stored.
 
 ### Campaign keeper mode
 
@@ -795,7 +795,7 @@ keepers, with its separate-user mode.
 - **Older keepers.** The campaign ops need a 0.8.0 keeper; an older one answers `unknown op`, and the CLI says so.
   Scenario packs and the agent that use campaigns pin `gatedtrain>=0.8,<0.9`.
 
-Rules: AN-6, AN-7, AN-8, AN-12, AN-14 to AN-16, AN-18, AN-21, AN-27, AN-28, AN-29, AN-36 (campaign rules; AN-26 stays
+Rules: AN-6, AN-7, AN-8, AN-12, AN-14 to AN-16, AN-18, AN-21, AN-27, AN-28, AN-29, AN-37 (campaign rules; AN-26 stays
 the greedy-decoding rule).
 
 ## Scenario packs

@@ -57,7 +57,7 @@ round project's and every claim's; the campaign's policy (`require_keeper_mode`,
 project's must be met by it (AN-28).
 
 Failure is refused (AN-14; AN-15 for a ledger that does not replay; AN-28 for a policy the evidence does not meet;
-AN-29 for a claim the kernel contradicts; AN-36 for a campaign that is not closed yet).
+AN-29 for a claim the kernel contradicts; AN-37 for a campaign that is not closed yet).
 Returning without a refusal does not mean verified: a caller decides with `campaign_exit_ok(out)` (no anchor, a
 keeper that is no anchor, a report guarantee or mode warning or a round project not found all leave it false), or
 with `campaign_accepted_weaker(out, accept)` for `--accept-mode same-user`, and shows `campaign_warnings(out)`, as the
@@ -452,7 +452,7 @@ def verify_campaign(root: Path, *, keeper: Path | None, fingerprint: str | None)
     (`keeper_mode`, `effective_mode`, `mode_basis`, `mode_sources` with `round_projects`, `mode_unknown`,
     `receipt_modes`, `mode_note`, `require_keeper_mode`) for a closed campaign whose records pass every check of the
     module docstring; refused otherwise (AN-14, AN-15; AN-28 for a campaign whose policy the evidence does not meet;
-    AN-29 for a keeper whose claim the kernel contradicts; AN-36 before the close)."""
+    AN-29 for a keeper whose claim the kernel contradicts; AN-37 before the close)."""
     root = Path(root).absolute()
     trust = CampaignTrust(root)                    # the binding and the key copy agree, or AN-14
     cid = trust.campaign_id

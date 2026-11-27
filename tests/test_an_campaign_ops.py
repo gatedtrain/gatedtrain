@@ -216,11 +216,11 @@ class CampaignOpsTest(unittest.TestCase):
     def test_second_campaign_on_same_data_refused_open_and_closed(self) -> None:
         r = raw_open(self.st, CID, TARGET)
         p = self.refused(raw_open, self.st, CID2, TARGET)
-        self.assertEqual(p.rule, "AN-36")
+        self.assertEqual(p.rule, "AN-37")
         doc = self.st.campaigns.get(CID)
         self.st.campaigns.update(CID, {**doc, "status": "closed"})
         p = self.refused(raw_open, self.st, CID2, TARGET)
-        self.assertEqual(p.rule, "AN-36")
+        self.assertEqual(p.rule, "AN-37")
         # the same rows in another order (another file) hold sealed inputs: refused by count
         reordered = b"".join(reversed(TARGET.splitlines(keepends=True)))
         p = self.refused(raw_open, self.st, CID2, reordered)
@@ -233,14 +233,14 @@ class CampaignOpsTest(unittest.TestCase):
         r = raw_open(self.st, CID, TARGET)
         # another driver document (other caps) on the same data is another id: still refused, by the target set
         p = self.refused(raw_open, self.st, CID2, TARGET, caps={"max_rounds": 2, "max_consecutive_fails": 1})
-        self.assertEqual(p.rule, "AN-36")
+        self.assertEqual(p.rule, "AN-37")
         self.assertEqual(self.st.campaigns.by_target_set(r["s_sealed_id"]), CID)
         # the same id with other settings is refused, not silently answered with the stored campaign
         p = self.refused(raw_open, self.st, CID, TARGET, gpu_hours=9.0)
-        self.assertEqual(p.rule, "AN-36")
+        self.assertEqual(p.rule, "AN-37")
         # the same id on other data is refused before anything is stored
         p = self.refused(raw_open, self.st, CID, data(6380, "other"))
-        self.assertEqual(p.rule, "AN-36")
+        self.assertEqual(p.rule, "AN-37")
         self.assertEqual(len(self.listing("intakes")), 1)
         self.assertEqual(len(self.listing("sets")), 2)
 
@@ -294,14 +294,14 @@ class CampaignOpsTest(unittest.TestCase):
         for k in range(3):
             raw_regression(self.st, CID, f"r{k}", data(3190, f"r{k}"))
         p = self.refused(raw_regression, self.st, CID, "r3", data(3190, "r3"))
-        self.assertEqual((p.rule, p.field), ("AN-36", "regression"))
+        self.assertEqual((p.rule, p.field), ("AN-37", "regression"))
         self.assertEqual(len(self.listing("sets")), 5)
 
     def test_regression_name_unique(self) -> None:
         raw_open(self.st, CID, TARGET)
         raw_regression(self.st, CID, "math", REGRESSION)
         p = self.refused(raw_regression, self.st, CID, "math", data(3190, "r2"))
-        self.assertEqual((p.rule, p.field), ("AN-36", "name"))
+        self.assertEqual((p.rule, p.field), ("AN-37", "name"))
         self.assertEqual(len(self.listing("sets")), 3)
 
     def test_regression_scorer_is_per_set(self) -> None:
@@ -316,7 +316,7 @@ class CampaignOpsTest(unittest.TestCase):
         self.assertEqual(reg["num"]["scorer_params"], {"rel_tol": 0.0, "abs_tol": 0.5})
         # the same name with another scorer is another set: refused
         p = self.refused(raw_regression, self.st, CID, "math", REGRESSION, scorer="normalised_match")
-        self.assertEqual((p.rule, p.field), ("AN-36", "name"))
+        self.assertEqual((p.rule, p.field), ("AN-37", "name"))
         p = self.refused(raw_regression, self.st, CID, "x", data(3190, "x"), scorer="no_such_scorer")
         self.assertEqual(p.field, "scorer")
         self.assertEqual(len(self.listing("sets")), 4)
@@ -361,7 +361,7 @@ class CampaignOpsTest(unittest.TestCase):
         env = self.st.campaign_confirm(CID, sentence_for(doc), os.getuid())
         self.st.campaigns.update(CID, {**doc, "confirmation": None})     # stopped before the document update
         p = self.refused(self.st.campaign_confirm, CID, sentence_for(doc) + " Yes.", os.getuid())
-        self.assertEqual(p.rule, "AN-36")
+        self.assertEqual(p.rule, "AN-37")
         self.assertEqual(self.st.campaign_confirm(CID, sentence_for(doc), os.getuid()), env)
         kinds = [e["kind"] for e in self.st.campaigns.records(CID)]
         self.assertEqual(kinds.count("campaign_confirmation"), 1)
@@ -402,7 +402,7 @@ class CampaignOpsTest(unittest.TestCase):
         self.assertIn(env, self.st.campaigns.records(CID))
         # fixed from now on
         p = self.refused(raw_regression, self.st, CID, "late", data(3190, "late"))
-        self.assertEqual(p.rule, "AN-36")
+        self.assertEqual(p.rule, "AN-37")
 
     def test_sizes_match_whole_tokens_only(self) -> None:
         raw_open(self.st, CID, TARGET)
@@ -445,7 +445,7 @@ class CampaignOpsTest(unittest.TestCase):
         doc = self.st.campaigns.get(CID)
         self.assertEqual(doc["regression"], "waived")
         p = self.refused(raw_regression, self.st, CID, "math", REGRESSION)
-        self.assertEqual((p.rule, p.field), ("AN-36", "regression"))
+        self.assertEqual((p.rule, p.field), ("AN-37", "regression"))
         good = sentence_for(doc)
         self.assertIn("no-regression-guard", good)
         p = self.refused(self.st.campaign_confirm, CID, good.replace("no-regression-guard", "no guard"),
@@ -457,7 +457,7 @@ class CampaignOpsTest(unittest.TestCase):
         self.assertIsNone(self.st.campaign_status(CID)["wealth"]["r_can_fund"])
         # the waiver is a setting: the same id without it is another campaign document
         p = self.refused(raw_open, self.st, CID, TARGET)
-        self.assertEqual(p.rule, "AN-36")
+        self.assertEqual(p.rule, "AN-37")
 
     def test_accept_inconclusive_must_be_named(self) -> None:
         raw_open(self.st, CID, data(2400), accept_inconclusive=True, no_regression_guard=True)
@@ -496,7 +496,7 @@ class CampaignOpsTest(unittest.TestCase):
 
     def test_unknown_campaign_refused(self) -> None:
         p = self.refused(self.st.campaign_status, CID)
-        self.assertEqual(p.rule, "AN-36")
+        self.assertEqual(p.rule, "AN-37")
 
 
 @skip_unless_linux

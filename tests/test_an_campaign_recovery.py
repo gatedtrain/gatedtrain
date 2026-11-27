@@ -3,7 +3,7 @@
 - R1: a close runs every check a closing test makes before its grant (registrations, generator, evaluator, both models
   copied and hashed) before the campaign turns `closing`, so a refused close leaves it `open`; the person (owner uid)
   can close without the closing test (`skip_closing_test`): headline `closing_test_not_run`, never PASS.
-- R2: the campaign rules are AN-36; the released greedy-decoding rule keeps AN-26.
+- R2: the campaign rules are AN-37; the released greedy-decoding rule keeps AN-26.
 - R4: a stop between storing a campaign or a round and appending its signed open envelope is repaired at start.
 - R6: a confirmation signed before a stop is adopted by the next call and at start.
 - R8: every campaign test runs on the model_0 record the keeper kept at `evaluate`, never on a sent one.
@@ -68,7 +68,7 @@ class CloseRecoveryTest(Close, unittest.TestCase):
         p = self.refused(self.st.campaign_close, CID, skip_closing_test=True)
         self.assertEqual((p.rule, p.field), ("AN-18", "peer"))
         p = self.refused(self.st.campaign_close, CID, skip_closing_test="yes", peer_uid=os.getuid())
-        self.assertEqual((p.rule, p.field), ("AN-36", "skip_closing_test"))
+        self.assertEqual((p.rule, p.field), ("AN-37", "skip_closing_test"))
         self.assertEqual(self.status()["state"], "open")
         rep = self.skip()
         self.assert_skipped(rep, "model_files_unavailable")
@@ -253,11 +253,11 @@ class CloseRecoveryTest(Close, unittest.TestCase):
         # and without a restart: the next call adopts it, then refuses another sentence
         self.st.campaigns.update(CID, {**doc, "confirmation": None})
         p = self.refused(self.st.campaign_confirm, CID, sentence_for(doc) + " Again.", os.getuid())
-        self.assertEqual((p.rule, p.field), ("AN-36", "campaign"))
+        self.assertEqual((p.rule, p.field), ("AN-37", "campaign"))
         self.assertEqual(self.st.campaigns.get(CID)["confirmation"], signing.envelope_sha256(env))
         raw = regression_data("p")
         p = self.refused(self.st.campaign_add_regression, CID, raw, sha256_bytes(raw), name="late")
-        self.assertEqual((p.rule, p.field), ("AN-36", "regression"))
+        self.assertEqual((p.rule, p.field), ("AN-37", "regression"))
 
     def test_confirmation_plan_is_what_the_keeper_signs(self) -> None:
         self.campaign(prefixes=("q",))
@@ -269,7 +269,7 @@ class CloseRecoveryTest(Close, unittest.TestCase):
 
 class RuleIdsTest(unittest.TestCase):
     def test_campaign_rules_are_an_36_and_greedy_keeps_an_26(self) -> None:
-        self.assertEqual(campaign_rules.RULE, "AN-36")
+        self.assertEqual(campaign_rules.RULE, "AN-37")
         # AN-26 (greedy, 0.6.0) and AN-27..AN-35 (keeper modes, setup and owner-side options, 0.7.x) belong to others
         self.assertNotIn(campaign_rules.RULE, {f"AN-{n}" for n in range(26, 36)})
         self.assertIs(campaigns_mod.RULE, campaign_rules.RULE)            # one definition, imported
@@ -279,7 +279,7 @@ class RuleIdsTest(unittest.TestCase):
         problems = campaign_rules.admit_round(
             rounds_submitted=3, consecutive_fails=0, caps=campaign_rules.Caps(), s_wealth=0.0475, r_wealths=[],
             gpu_hours_left=0.0, round_gpu_hours=1.0, closing_gpu_hours=1.0, any_passed=False)
-        self.assertEqual({p.rule for p in problems}, {"AN-36"})
+        self.assertEqual({p.rule for p in problems}, {"AN-37"})
 
     def test_campaign_rule_id_is_written_once_in_the_source(self) -> None:
         """The campaign rule id is a string literal only where it is defined (`campaign_rules.RULE`); every other
@@ -287,7 +287,7 @@ class RuleIdsTest(unittest.TestCase):
         from pathlib import Path
 
         src = Path(campaign_rules.__file__).resolve().parents[1]
-        literal = re.compile(r"""["']AN-36["']""")
+        literal = re.compile(r"""["']AN-37["']""")
         holders = sorted(str(p.relative_to(src)) for p in src.rglob("*.py")
                          if literal.search(p.read_text(encoding="utf-8")))
         self.assertEqual(holders, ["ainative/campaign_rules.py"])

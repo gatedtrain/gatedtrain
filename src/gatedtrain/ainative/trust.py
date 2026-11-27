@@ -221,7 +221,7 @@ class InProcessTrust:
         return json.loads(data.decode("utf-8"))
 
     def chain_head(self) -> list[dict]:
-        """A campaign round's base (`KeeperTrust.chain_head`) is the keeper's: refused here (AN-36)."""
+        """A campaign round's base (`KeeperTrust.chain_head`) is the keeper's: refused here (AN-37)."""
         raise Refused([Problem(CAMPAIGN_RULE, "chain_head", "a campaign's chain head is held by the keeper, and this "
                                "project is not bound to a keeper", "run the round in the project the campaign opened "
                                "it for (`gatedtrain campaign round-open`), bound to the campaign's keeper")])

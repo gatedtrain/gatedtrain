@@ -2,7 +2,7 @@
 
 - A campaign id and a project id share one namespace (the `sha256:` ids of the keeper): a campaign whose id is an
   open project's id is refused at `campaign_open`, and a project whose id is a campaign's at `open_project`, both
-  before anything is stored (AN-36).
+  before anything is stored (AN-37).
 - One predicate for the file names of a chain head (`campaign_rules.plain_file_name`): the keeper refuses at
   `campaign_open`, before anything is stored, a start file name that the client's `chain_head` would later refuse (a
   tab, a newline, any control character, a path, `.`/`..`, more than 255 characters), and a round candidate whose file

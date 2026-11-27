@@ -2,7 +2,7 @@
 
 - `campaign_round_base` (keeper op): an enrolled project's planned round of an open campaign -> `{round, files}`, the
   files the round's baseline must list (round 1: the start files; later: the last accepted round's candidate files);
-  refused (AN-36) for a project that is not enrolled and for a round that is no longer planned. Read-only, and only
+  refused (AN-37) for a project that is not enrolled and for a round that is no longer planned. Read-only, and only
   what `campaign_status` already shows (file names and hashes).
 - `KeeperTrust.chain_head()`: that list for the project's own round; the in-process trust backend refuses.
 - The campaign root keeps `--start-model DIR` as a driver-side hint (`CampaignTrust.start_model_dir`); the bytes are
@@ -83,7 +83,7 @@ class RoundBaseStateTest(Close, unittest.TestCase):
         pid = project_id("standalone")
         self.st.open_project(pid)
         p = self.refused(self.st.campaign_round_base, pid)
-        self.assertEqual((p.rule, p.field), ("AN-36", "project"))
+        self.assertEqual((p.rule, p.field), ("AN-37", "project"))
         self.assertNotIn(CID, f"{p.message} {p.fix}")
         p = self.refused(self.st.campaign_round_base, project_id("never-opened"))
         self.assertEqual((p.rule, p.field), ("AN-12", "project"))
@@ -93,7 +93,7 @@ class RoundBaseStateTest(Close, unittest.TestCase):
         pid, passed = self.submit(1, self.model0, self.candidate(q=HOLD))        # evaluated: no longer planned
         self.assertIs(passed, True)
         p = self.refused(self.st.campaign_round_base, pid)
-        self.assertEqual((p.rule, p.field), ("AN-36", "round"))
+        self.assertEqual((p.rule, p.field), ("AN-37", "round"))
         self.assertNotIn("pass", p.message.lower())                            # no status reason is shown
 
     def test_an_abandoned_round_and_a_closed_campaign_are_refused(self) -> None:
@@ -136,7 +136,7 @@ class RoundBaseOpTest(unittest.TestCase):
             with self.assertRaises(Refused) as cm:
                 trust.chain_head()
         p = cm.exception.problems[0]
-        self.assertEqual((p.rule, p.field), ("AN-36", "chain_head"))
+        self.assertEqual((p.rule, p.field), ("AN-37", "chain_head"))
         self.assertIn("keeper", p.message)
 
 
@@ -164,7 +164,7 @@ class KeeperTrustChainHeadTest(KeeperProject, unittest.TestCase):
         trust = KeeperTrust(proj)
         with self.assertRaises(Refused) as cm:                       # bound, not enrolled yet
             trust.chain_head()
-        self.assertEqual((cm.exception.problems[0].rule, cm.exception.problems[0].field), ("AN-36", "project"))
+        self.assertEqual((cm.exception.problems[0].rule, cm.exception.problems[0].field), ("AN-37", "project"))
         approve(self.kp.client, CID, 1)
         self.kp.client.call("campaign_round_open", CID, {"project_id": driver_project_id(proj)})
         self.assertEqual(trust.chain_head(), START)

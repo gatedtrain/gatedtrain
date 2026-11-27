@@ -705,7 +705,7 @@ class InProcessVerifyTest(Close, unittest.TestCase):
         self.run_campaign()
         os.unlink(self.root / "report.json")
         p = self.refused()
-        self.assertEqual((p.rule, p.field), ("AN-36", "report.json"))
+        self.assertEqual((p.rule, p.field), ("AN-37", "report.json"))
 
 
 @skip_unless_linux

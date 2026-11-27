@@ -23,7 +23,7 @@ New:
   signed `campaign_report`.
 - Keeper op `campaign_round_base`, addressed by an enrolled round project (not by the campaign), and
   `KeeperTrust.chain_head()`: the file names and sha256 the round's baseline must list (round 1: the start files;
-  later: the last accepted round's candidate), refused (AN-36) for a project that is not enrolled or a round that is
+  later: the last accepted round's candidate), refused (AN-37) for a project that is not enrolled or a round that is
   no longer planned. A pipeline stage that only knows its project gets the chain head without a path from the agent;
   the client checks it against the project's own signed `round_open` record (AN-14 on a mismatch), and the
   in-process trust backend refuses it. The keeper and the client check the chain head's file names with one rule (1
@@ -114,9 +114,9 @@ New:
 - `campaign_status` shows `r_can_fund` (one bit for all regression sets) instead of an R wealth.
 - A keeper that stopped between storing a campaign or round and appending its open envelope, or before noting a signed
   confirmation, repairs this when it starts.
-- A campaign id that is a project's id at the keeper, or a project id that is a campaign's, is refused (AN-36) before
+- A campaign id that is a project's id at the keeper, or a project id that is a campaign's, is refused (AN-37) before
   anything is stored: the keeper reads both from one namespace of `sha256:` ids.
-- `campaign_open` refuses (AN-36) a `gpu_hours`, `round_gpu_hours` or `closing_gpu_hours` above 100,000 hours, the
+- `campaign_open` refuses (AN-37) a `gpu_hours`, `round_gpu_hours` or `closing_gpu_hours` above 100,000 hours, the
   GPU-hour ceiling of 0.7.1's host file (`gpu_cap_h`), before anything is stored: a budget above it bounds nothing.
 - `campaign_open`, `campaign_add_regression`, `campaign_check_regression` and `campaign_close` are in `LONG_OPS`; the
   ops that may run several sealed tests (`SEQUENTIAL_TEST_OPS`: those two and `report`) wait one long deadline per test.
@@ -238,7 +238,7 @@ Known limits (read before running a campaign):
   the mode is not pinned until round 1, and only the report states it. Ordinary projects' reports and confirmations
   do not state the decoding mode (the 0.6.0 known limit stays).
 
-Rules: AN-6, AN-7, AN-8, AN-12, AN-14, AN-15, AN-16, AN-18, AN-21, AN-27, AN-28, AN-29, AN-36 (the campaign rules;
+Rules: AN-6, AN-7, AN-8, AN-12, AN-14, AN-15, AN-16, AN-18, AN-21, AN-27, AN-28, AN-29, AN-37 (the campaign rules;
 AN-26 stays the greedy-decoding rule of 0.6.0).
 
 ## Changes in 0.7.2
