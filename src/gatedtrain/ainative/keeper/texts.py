@@ -294,13 +294,14 @@ def decoding_report_line(dep: dict | None) -> str:
 
 
 # Two clauses of the sampled `decoding` limit. The first is SAMPLED-CAMPAIGN-DESIGN section 2.2's "the samples are not
-# bitwise reproducible", with what was observed, in words true for any pack and sampler: every sampled campaign
-# report signs it, so it names no one pack's numbers (those are in docs/ai-native.md, measured for the text pack). The
+# bitwise reproducible", worded as no guarantee rather than a universal claim, with what was observed, in words true
+# for any pack and sampler: every sampled campaign report signs it, so it names no one pack's numbers (those are in
+# docs/ai-native.md, measured for the text pack). The
 # second states the design's risk 5, which the section 2.2 wording omits: the sampled baseline is one frozen draw (the
 # keeper scores a baseline once and reuses it).
-SAMPLED_NOT_REPRODUCIBLE = ("the samples are not bitwise reproducible across runs (observed in a repeated sampled "
-                            "evaluation in a second container), so another run draws a different sample of the same "
-                            "quantity")
+SAMPLED_NOT_REPRODUCIBLE = ("the samples are not guaranteed to be bitwise reproducible across runs (one repeated "
+                            "sampled evaluation in a second container differed), so another run may draw a different "
+                            "sample of the same quantity")
 SAMPLED_BASELINE_CACHED = "the sampled baseline's draw is cached by file hash and reused across rounds"
 
 

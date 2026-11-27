@@ -80,11 +80,11 @@ New:
   max_new_tokens 1024, 4 samples per item (seeds 11, 12, 13, 14); scores estimate the expected score under this
   sampler" (greedy: "decoding: greedy, temperature 0, one sample per item"), which `campaign report` prints; the known
   limit `decoding` says that a sampled score estimates the expected score under the registered sampler, is not a
-  greedy score and is not bitwise reproducible across runs (observed in a repeated sampled evaluation in a second
-  container; the signed text names no pack's numbers, see Known limits), that the sampled baseline's draw is cached
-  by file hash and reused across rounds, and that a greedy score's determinism was checked by one control seed in the
-  same container (AN-26), not across processes. `campaign verify` recomputes both
-  from the deployment the closing and regression tests registered (and the confirmed one) and refuses a report that
+  greedy score and is not guaranteed to be bitwise reproducible across runs (one repeated sampled evaluation in a
+  second container differed; the signed text names no pack's numbers, see Known limits), that the sampled baseline's
+  draw is cached by file hash and reused across rounds, and that a greedy score's determinism was checked by one
+  control seed in the same container (AN-26), not across processes. `campaign verify` recomputes both from the
+  deployment the closing and regression tests registered (and the confirmed one) and refuses a report that
   states another.
 - Every campaign test runs on the model records the keeper kept at `evaluate`; `--final` and `--baseline` of
   `campaign close` are optional and only checked against the chain head's and the start files.
@@ -219,10 +219,10 @@ Known limits (read before running a campaign):
   (an owner uid other than the test user's) or with injected kernel answers, never with a real second OS user and
   keeper (as for the separate-user path of 0.7.0); check it by hand on a host with a real keeper user before relying
   on it.
-- Sampled scores are not bitwise reproducible across runs. Measured for the text pack (its base model, Qwen3-0.6B, on
-  1,595 items that are not sealed, temperature 0.7, 4 samples per item under 4 seeds): two runs of one sampled
-  evaluation in two containers gave bitwise identical prediction lines for 3,404 of 6,380 samples (every sample of
-  the first seed and about 600 of each other seed's), per-item means that differ on 384 of 1,595 items, and
+- Sampled scores are not guaranteed to be bitwise reproducible across runs. Measured for the text pack (its base model,
+  Qwen3-0.6B, on 1,595 items that are not sealed, temperature 0.7, 4 samples per item under 4 seeds): two runs of one
+  sampled evaluation in two containers gave bitwise identical prediction lines for 3,404 of 6,380 samples (every sample
+  of the first seed and about 600 of each other seed's), per-item means that differ on 384 of 1,595 items, and
   accuracies within sampling error. Another pack, model or sampler may differ; the report's signed `decoding` limit
   states the fact without these numbers.
 - The confirmation names the decoding mode only for a campaign created with `--deployment`; otherwise it says that

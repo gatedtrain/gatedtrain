@@ -198,8 +198,8 @@ gatedtrain campaign verify ROOT --keeper SOCKET              # or --fingerprint 
     the other statistical fields of a round's registration (alpha, interval, planning effect, bootstrap) are checked
     per registration only and may differ between rounds. Your confirmation sentence names the decoding mode (sampled
     or greedy) only when the campaign was created with `--deployment`; the closing report always states it and what
-    the scores estimate: under sampled decoding the expected score under the registered sampler, not bitwise
-    reproducible across runs (observed in a repeated sampled evaluation in a second container; the text pack's
+    the scores estimate: under sampled decoding the expected score under the registered sampler, not guaranteed to be
+    bitwise reproducible across runs (one repeated sampled evaluation in a second container differed; the text pack's
     numbers are in [Campaigns](docs/ai-native.md#campaigns)), with the baseline's draw reused across rounds, and not
     comparable with a greedy score.
   - A campaign is not a proof that the model improved for any purpose beyond C and R. The false-pass rate of an agent

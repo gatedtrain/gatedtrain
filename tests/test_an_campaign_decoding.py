@@ -351,15 +351,15 @@ class DeploymentCliTest(unittest.TestCase):
 SAMPLED_LINE = ("decoding: sampled, temperature 0.7, top_p 1, max_new_tokens 1024, 4 samples per item (seeds 11, 12, "
                 "13, 14); scores estimate the expected score under this sampler")
 GREEDY_LINE = "decoding: greedy, temperature 0, one sample per item"
-# The sampled limit keeps the design's words ("the samples are not bitwise reproducible") with a generic statement of
-# what was observed (true for any pack and sampler; one pack's numbers are in docs/ai-native.md), and states the
-# design's risk 5 (the sampled baseline's draw is cached and reused).
+# The sampled limit says that the samples are not guaranteed to be bitwise reproducible, with what was observed in
+# words true for any pack and sampler (one repeated evaluation differed; one pack's numbers are in docs/ai-native.md),
+# and states the design's risk 5 (the sampled baseline's draw is cached and reused).
 SAMPLED_LIMIT = ("sampled decoding: each score is the mean of 4 samples per item at temperature 0.7 and estimates the "
                  "expected score under that sampler as the keeper's inference engine runs it; it is not a greedy score "
-                 "and must not be compared with one; the samples are not bitwise reproducible across runs (observed "
-                 "in a repeated sampled evaluation in a second container), so another run draws a different sample of "
-                 "the same quantity; the interval includes this sampling noise because each item's score already "
-                 "contains it; the sampled baseline's draw is cached by file hash and reused across rounds")
+                 "and must not be compared with one; the samples are not guaranteed to be bitwise reproducible across "
+                 "runs (one repeated sampled evaluation in a second container differed), so another run may draw a "
+                 "different sample of the same quantity; the interval includes this sampling noise because each "
+                 "item's score already contains it; the sampled baseline's draw is cached by file hash and reused across rounds")
 GREEDY_LIMIT = ("greedy decoding: the score is the greedy decoder's score on the sealed items, not comparable with a "
                 "sampled score; determinism was checked by one control seed in the same container (AN-26), not across "
                 "processes")
