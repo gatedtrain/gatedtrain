@@ -231,6 +231,33 @@ class CrashedRoundTest(Close, unittest.TestCase):
         self.assertEqual(p.field, "keeper_mode")
         self.assert_round_1_still_open()
 
+    def test_a_round_open_refused_for_the_campaign_policy_leaves_the_crashed_attempt_open(self) -> None:
+        """Round-open checks the mode policy before it settles (a check moved after the settle fails this test)."""
+        self.crash_round_1()
+        self.st.campaigns.append_record(CID, approval(self.st.key, CID, 2))
+        pid2 = project_id("round-2")
+        self.st.open_project(pid2)
+        with mock.patch.object(KeeperState, "_campaign_mode", return_value="same_user"), \
+                mock.patch.object(KeeperState, "_campaign_require", return_value="separate_user"):
+            p = self.refused(self.st.campaign_round_open, CID, pid2)
+        self.assertEqual(p.field, "keeper_mode")
+        self.assert_round_1_still_open()
+
+    def test_an_op_refused_because_the_campaign_is_not_open_leaves_the_crashed_attempt_open(self) -> None:
+        """Approve and round-open check that the campaign is confirmed and open before they settle."""
+        self.crash_round_1()
+        good = approval_sentence(self.st.campaign_round_plan(CID))
+        pid2 = project_id("round-2")
+        self.st.open_project(pid2)
+        self.st.campaigns.update(CID, {**self.st.campaigns.get(CID), "status": "closing"})   # as a stopped close
+        p = self.refused(self.st.campaign_approve_round, CID, 2, good, os.getuid())
+        self.assertEqual((p.rule, p.field), (campaign_rules.RULE, "campaign"))
+        self.assert_round_1_still_open()
+        self.st.campaigns.append_record(CID, approval(self.st.key, CID, 2))       # round-open's own check
+        p = self.refused(self.st.campaign_round_open, CID, pid2)
+        self.assertEqual((p.rule, p.field), (campaign_rules.RULE, "campaign"))
+        self.assert_round_1_still_open()
+
     def test_a_crash_in_the_middle_of_an_abandon_pending_close_is_finished_by_the_next_close(self) -> None:
         """The person's `abandon_pending` close stops after the round's final state was committed and before its
         round result was signed: the next close (without the flag) signs that round result once and closes."""
