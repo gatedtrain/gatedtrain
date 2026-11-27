@@ -746,7 +746,9 @@ keepers, with its separate-user mode.
   so an under-reported budget shows. The per-round GPU cap (1.5 times the estimate) and the backend budget setting are
   the driver's job and not wired yet. The GPU hours that `campaign_status` and `campaign_round_plan` show include the
   keeper's own inference time, which grows when it tests the regression sets, so they reveal that a round passed S (as
-  the alpha numbers do). The GPU budget is fixed at the confirmation; a larger budget needs a new campaign. The keeper's
+  the alpha numbers do). They also count the containers an attempt left open by a crash already ran (the rows its
+  settle will sign), so the hours left that `campaign_round_plan` shows are the ones `campaign approve` finds after it
+  settles that attempt. The GPU budget is fixed at the confirmation; a larger budget needs a new campaign. The keeper's
   default round and closing estimates (the budget's share at the plan's anchors, 0.8 and 0.5 hours) know no scenario
   pack: the text pack needed about twice as much in a greedy test campaign on a real GPU (1.77 GPU hours per round, 0.82
   for the closing test); take `--gpu-hours`, `--round-gpu-hours` and `--closing-gpu-hours` from the pack's README for

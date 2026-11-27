@@ -1328,12 +1328,17 @@ class KeeperState:
 
     def _gpu_seconds(self, doc: dict) -> tuple[int, int]:
         """(driver-reported, keeper) GPU seconds the campaign used so far: the driver's running total of every round,
-        abandoned rounds too (`campaign_account_gpu`), and the keeper's own inference GPU seconds from the signed gate
-        records of every gated attempt on S, C and the regression sets (`_keeper_compute`, as the report sums
-        them)."""
+        abandoned rounds too (`campaign_account_gpu`), and the keeper's own inference GPU seconds of every granted
+        attempt on S, C and the regression sets: a gated one's from its signed gate record (`_keeper_compute`, as the
+        report sums them), an open one's from the containers it ran so far, which are the rows its settle will sign.
+        So the hours a plan shows before a crashed attempt is settled are those `campaign_approve_round` finds after
+        it settles that attempt, and the approval sentence does not go stale."""
         driver = sum(int(r.get("driver_gpu_seconds") or 0) for r in self.campaigns.rounds(doc["campaign_id"]))
-        gated = [a for x in self._campaign_sets(doc) for a in self._attempts(x) if a.get("gate_record") is not None]
-        return driver, _keeper_compute(gated)["gpu_seconds"]
+        atts = [a for x in self._campaign_sets(doc) for a in self._attempts(x)]
+        gated = [a for a in atts if a.get("gate_record") is not None]
+        running = sum(int(r.get("gpu_seconds") or 0) for a in atts if a.get("gate_record") is None
+                      for r in (a.get("inference") or []))
+        return driver, _keeper_compute(gated)["gpu_seconds"] + running
 
     def _round_gpu_hours(self, doc: dict) -> tuple[float, float, float]:
         """(GPU hours left, one round's hours, the closing arms' hours) for `admit_round`'s GPU reserve (design

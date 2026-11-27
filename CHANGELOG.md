@@ -58,7 +58,10 @@ New:
   hours never reached the keeper (the report stage could not send them, or the round stopped before it) counts 0 and is
   listed: `campaign_round_plan` `driver_gpu_not_reported` (round numbers), `campaign status` `gpu.driver_not_reported`
   and the line "round N: driver GPU hours not reported" in `status` and `approve`, so an under-reported budget shows. A
-  first total of 0 seconds is recorded as reported.
+  first total of 0 seconds is recorded as reported. The keeper's own hours in `status`, the round plan and the GPU
+  reserve also count the containers an attempt left open by a crash already ran (the rows its settle will sign), so
+  the round plan's hours left do not change when `campaign approve` settles that attempt and the approval sentence
+  stays valid.
 - Keeper op `campaign_round_sizes`, addressed by an enrolled round project, and `KeeperTrust.round_sizes()`: the
   campaign's set sizes (S, C, each R set, the released rows; counts only, as confirmed). An enrolled round project's
   `intake_seal` plan shows them instead of the generic split of an ordinary project, which a greedy test campaign showed
