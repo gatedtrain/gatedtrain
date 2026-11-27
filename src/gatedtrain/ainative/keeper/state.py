@@ -1330,9 +1330,11 @@ class KeeperState:
         """(driver-reported, keeper) GPU seconds the campaign used so far: the driver's running total of every round,
         abandoned rounds too (`campaign_account_gpu`), and the keeper's own inference GPU seconds of every granted
         attempt on S, C and the regression sets: a gated one's from its signed gate record (`_keeper_compute`, as the
-        report sums them), an open one's from the containers it ran so far, which are the rows its settle will sign.
-        So the hours a plan shows before a crashed attempt is settled are those `campaign_approve_round` finds after
-        it settles that attempt, and the approval sentence does not go stale."""
+        report sums them), an open one's (any open attempt on these sets, whichever project or campaign test holds
+        it) from the containers it ran so far, which are the rows its settle will sign. So status shows the hours
+        rising after each arm's container, before the settle, and the hours a plan shows before an open attempt is
+        settled are those `campaign_approve_round` finds after it settles that attempt: the approval sentence does
+        not go stale."""
         driver = sum(int(r.get("driver_gpu_seconds") or 0) for r in self.campaigns.rounds(doc["campaign_id"]))
         atts = [a for x in self._campaign_sets(doc) for a in self._attempts(x)]
         gated = [a for a in atts if a.get("gate_record") is not None]

@@ -746,15 +746,16 @@ keepers, with its separate-user mode.
   so an under-reported budget shows. The per-round GPU cap (1.5 times the estimate) and the backend budget setting are
   the driver's job and not wired yet. The GPU hours that `campaign_status` and `campaign_round_plan` show include the
   keeper's own inference time, which grows when it tests the regression sets, so they reveal that a round passed S (as
-  the alpha numbers do). They also count the containers an attempt left open by a crash already ran (the rows its
-  settle will sign), so the hours left that `campaign_round_plan` shows are the ones `campaign approve` finds after it
-  settles that attempt. The GPU budget is fixed at the confirmation; a larger budget needs a new campaign. The keeper's
-  default round and closing estimates (the budget's share at the plan's anchors, 0.8 and 0.5 hours) know no scenario
-  pack: the text pack needed about twice as much in a greedy test campaign on a real GPU (1.77 GPU hours per round, 0.82
-  for the closing test); take `--gpu-hours`, `--round-gpu-hours` and `--closing-gpu-hours` from the pack's README for
-  the decoding used. `campaign create` prints the estimates it used and whether they were given or are the default
-  split. The driver does not yet set a per-round GPU budget on the round project (the design's hours left, capped at 1.5
-  times the round estimate); the keeper's reserve rule uses driver-reported hours.
+  the alpha numbers do). They also count the containers an open attempt on S, C or R (of any project or campaign test)
+  already ran (the rows its settle will sign), so `campaign status` shows the hours rising after each arm's container,
+  before the settle, and the hours left that `campaign_round_plan` shows are the ones `campaign approve` finds after it
+  settles an open attempt. The GPU budget is fixed at the confirmation; a larger budget needs a new campaign. The
+  keeper's default round and closing estimates (the budget's share at the plan's anchors, 0.8 and 0.5 hours) know no
+  scenario pack: the text pack needed about twice as much in a greedy test campaign on a real GPU (1.77 GPU hours per
+  round, 0.82 for the closing test); take `--gpu-hours`, `--round-gpu-hours` and `--closing-gpu-hours` from the pack's
+  README for the decoding used. `campaign create` prints the estimates it used and whether they were given or are the
+  default split. The driver does not yet set a per-round GPU budget on the round project (the design's hours left,
+  capped at 1.5 times the round estimate); the keeper's reserve rule uses driver-reported hours.
 - **Generator time limit.** Every campaign test arm runs under the keeper's generator time limit, the one the scenario
   pack's batch generator declares (1,200 s per arm when it declares none). In a greedy test campaign on a real GPU an
   arm of a regression set's closing test was killed at 1,211 s: a trained model ran 1.4 to 1.8 times slower than its

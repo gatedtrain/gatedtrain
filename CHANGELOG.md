@@ -59,8 +59,9 @@ New:
   listed: `campaign_round_plan` `driver_gpu_not_reported` (round numbers), `campaign status` `gpu.driver_not_reported`
   and the line "round N: driver GPU hours not reported" in `status` and `approve`, so an under-reported budget shows. A
   first total of 0 seconds is recorded as reported. The keeper's own hours in `status`, the round plan and the GPU
-  reserve also count the containers an attempt left open by a crash already ran (the rows its settle will sign), so
-  the round plan's hours left do not change when `campaign approve` settles that attempt and the approval sentence
+  reserve also count the containers an open attempt on S, C or R (of any project or campaign test) already ran (the
+  rows its settle will sign), so `status` shows the hours rising after each arm's container, before the settle, and
+  the round plan's hours left do not change when `campaign approve` settles an open attempt: the approval sentence
   stays valid.
 - Keeper op `campaign_round_sizes`, addressed by an enrolled round project, and `KeeperTrust.round_sizes()`: the
   campaign's set sizes (S, C, each R set, the released rows; counts only, as confirmed). An enrolled round project's

@@ -272,16 +272,18 @@ class CrashedRoundTest(Close, unittest.TestCase):
         p = self.refused(self.st.campaign_round_open, CID, pid2)          # approved: admission speaks next
         self.assertEqual((p.rule, p.field), (campaign_rules.RULE, "round"))
 
-    def test_the_round_plan_counts_a_crashed_attempts_gpu_time_so_its_sentence_stays_valid(self) -> None:
-        """The plan counts the GPU seconds an open attempt's containers already ran (the ones its settle will sign),
-        so the hours left it shows are those approve finds after it settles the crashed round."""
+    def test_the_round_plan_counts_an_open_attempts_gpu_time_so_its_sentence_stays_valid(self) -> None:
+        """The plan and status count the GPU seconds an open attempt's containers already ran (the ones its settle
+        will sign; a CPU-only container adds wall seconds but no GPU seconds), so the hours left the plan shows are
+        those approve finds after it settles the crashed round."""
         self.crash_round_1()
         (att,) = self.set_attempts(self.s_id)
         path = self.dir / "sets" / self.s_id.removeprefix("sha256:") / "attempts" / f"{att['j']:06d}.json"
         doc = json.loads(path.read_bytes())
-        doc["inference"] = [{"arm": "baseline", "seconds": 1800, "gpu_seconds": 1800},
-                            {"arm": "candidate", "seconds": 1800, "gpu_seconds": 1800}]   # what ran before the crash
+        doc["inference"] = [{"arm": "baseline", "seconds": 3600, "gpu_seconds": 3600},
+                            {"arm": "candidate", "seconds": 1800, "gpu_seconds": 0}]     # what ran before the crash
         path.write_text(json.dumps(doc), encoding="utf-8")
+        self.assertEqual(self.st.campaign_status(CID)["gpu_hours_used"], 1.0)    # GPU seconds, not wall seconds
         before = self.st.campaign_round_plan(CID)
         env = self.st.campaign_approve_round(CID, 2, approval_sentence(before), os.getuid())   # settles round 1
         self.assertIsNotNone(self.set_attempts(self.s_id)[0].get("settle"))
@@ -290,6 +292,7 @@ class CrashedRoundTest(Close, unittest.TestCase):
                          (after["gpu_hours_left"], after["keeper_gpu_hours"]))
         self.assertEqual(before["keeper_gpu_hours"], 1.0)
         self.assertEqual(env["record"]["gpu_hours_left"], before["gpu_hours_left"])
+        self.assertEqual(self.st.campaign_status(CID)["gpu_hours_used"], 1.0)    # unchanged by the settle
 
     def test_a_crash_in_the_middle_of_an_abandon_pending_close_is_finished_by_the_next_close(self) -> None:
         """The person's `abandon_pending` close stops after the round's final state was committed and before its
