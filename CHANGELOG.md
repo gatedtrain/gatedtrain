@@ -14,6 +14,9 @@ each rule to its tests.
   vision pack and NeMo RL are advanced), same-user as the quick start, separate-user recommended when an agent operates
   the project, a table of what a PASS supports and does not support in each mode (the separate-user guarantee with its
   rootful Docker condition and its limits), and what `gatedtrain verify` prints and exits in each case.
+- `gatedtrain setup guide --pack NAME [--base-dir ID=DIR] [--image REF]`: prints the ordered next steps for this host
+  (administrator items first) and the pack's pipeline file with the parameters it can discover filled in; print-only,
+  it writes and pulls nothing. Rule: AN-19. Tests: `tests/test_an_setup_guide.py`.
 
 ## Changes in 0.8.0
 
