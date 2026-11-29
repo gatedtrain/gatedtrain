@@ -21,6 +21,8 @@ import yaml
 
 from _support import FIXTURES
 
+from gatedtrain.ainative.trust import UNSEALED_GUARANTEE
+
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = FIXTURES / "ainative" / "pypi_smoke.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "pypi-smoke.yml"
@@ -55,9 +57,12 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(doc["gate"], "PASS")
         report = Path(doc["report"])
         self.assertTrue(report.is_file(), report)
-        self.assertIn("PASS", report.read_text(encoding="utf-8"))
-        # Step 1 has no keeper: the report must say so (claims match the mode, standards 7).
-        self.assertIn("unsealed (step 1)", report.read_text(encoding="utf-8"))
+        # Step 1 has no keeper: the structured report states exactly the library's unsealed text (standards 7), and
+        # the driver imports that text instead of keeping a copy of it.
+        self.assertEqual(doc["sealed_guarantee"], UNSEALED_GUARANTEE)
+        self.assertIn(UNSEALED_GUARANTEE, report.read_text(encoding="utf-8"))
+        self.assertEqual(doc["report_status"], "PASS")
+        self.assertNotIn("unsealed (step 1)", DRIVER.read_text(encoding="utf-8"))
 
     def test_two_runs_give_the_same_result(self) -> None:
         first, second = (summary_of(run_driver(self.tmp / n)) for n in ("a", "b"))
@@ -89,6 +94,11 @@ class DriverTest(unittest.TestCase):
 
 
 class WorkflowTest(unittest.TestCase):
+    """The workflow is read as data, one step at a time: a property that holds only over all `run` texts joined would
+    still pass when the right command sits in the wrong step."""
+
+    VENV_PYTHON = '"$RUNNER_TEMP/smoke-venv/bin/python"'
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.text = WORKFLOW.read_text(encoding="utf-8")
@@ -97,42 +107,76 @@ class WorkflowTest(unittest.TestCase):
         cls.triggers = cls.doc.get("on", cls.doc.get(True))
         cls.job = cls.doc["jobs"]["pypi-smoke"]
         cls.steps = cls.job["steps"]
-        cls.runs = "\n".join(s.get("run", "") for s in cls.steps)
+
+    def step(self, name: str) -> dict:
+        found = [s for s in self.steps if s.get("name") == name]
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    @staticmethod
+    def command(step: dict) -> str:
+        """The step's script with line continuations joined, one command per line."""
+        return re.sub(r"\\\n\s*", " ", step["run"])
 
     def test_triggers_cover_pull_requests_main_schedule_and_manual(self) -> None:
         for key in ("pull_request", "push", "schedule", "workflow_dispatch"):
             self.assertIn(key, self.triggers)
+        self.assertNotIn("pull_request_target", self.triggers)
+        self.assertNotIn("pull_request_target", self.text)
 
-    def test_it_installs_from_pypi_in_a_clean_venv_not_from_the_checkout(self) -> None:
-        self.assertIn("-m venv", self.runs)
-        self.assertRegex(self.runs, r"pip install[^\n]*\bgatedtrain\b")
-        self.assertNotRegex(self.runs, r"pip install[^\n]*(\s-e\b|\s\.(\[|\s|$)|--editable)")
+    def test_the_venv_is_created_and_gatedtrain_is_installed_by_that_venvs_python_from_pypi(self) -> None:
+        install = self.step("Install gatedtrain from PyPI")
+        lines = [ln.strip() for ln in self.command(install).splitlines() if ln.strip()]
+        self.assertIn('python -m venv "$RUNNER_TEMP/smoke-venv"', lines)
+        self.assertIn(f'{self.VENV_PYTHON} -m pip install "gatedtrain${{VERSION:+==$VERSION}}"', lines)
+        # Nothing in the install step reads the checkout or another index.
+        for line in lines:
+            if "pip install" in line:
+                self.assertNotRegex(line, r"(\s-e\b|--editable|\s\.(\[|\s|$)|-r |--index-url|--extra-index-url|--find-links)")
+
+    def test_the_driver_runs_with_exactly_the_venv_python_and_requires_an_installed_distribution(self) -> None:
+        walk = self.step("Walk the synthetic pack to a report")
+        lines = [ln.strip() for ln in self.command(walk).splitlines() if "pypi_smoke.py" in ln]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertEqual(lines[0], f'{self.VENV_PYTHON} tests/fixtures/ainative/pypi_smoke.py "${{args[@]}}"')
+        base = [ln.strip() for ln in walk["run"].splitlines() if ln.strip().startswith("args=(")]
+        self.assertEqual(base, ['args=(--work "$RUNNER_TEMP/smoke-work" --require-installed)'])
+
+    def test_no_import_path_back_door(self) -> None:
         self.assertNotIn("PYTHONPATH", self.text)
-
-    def test_it_runs_the_driver_with_the_venv_python_and_requires_an_installed_distribution(self) -> None:
-        self.assertIn("pypi_smoke.py", self.runs)
-        self.assertIn("--require-installed", self.runs)
-        self.assertRegex(self.runs, r"\.venv/bin/python|\$VENV/bin/python|venv/bin/python")
+        self.assertNotIn("PYTHONHOME", self.text)
+        for step in self.steps:
+            self.assertNotIn("working-directory", step)
 
     def test_the_version_input_reaches_the_shell_only_through_the_environment(self) -> None:
         for step in self.steps:
             self.assertNotIn("${{", step.get("run", ""), step.get("name"))
+        for name in ("Install gatedtrain from PyPI", "Walk the synthetic pack to a report"):
+            self.assertEqual(self.step(name)["env"], {"VERSION": "${{ inputs.version }}"})
 
-    def test_actions_are_pinned_by_sha_and_permissions_are_read_only(self) -> None:
+    def test_the_expected_version_is_passed_as_one_argument_not_split_by_the_shell(self) -> None:
+        run = self.step("Walk the synthetic pack to a report")["run"]
+        self.assertNotRegex(run, r"\$expect\b|\$\{expect\}")                  # an unquoted word-split variable
+        self.assertIn('"${args[@]}"', run)
+        self.assertIn('args+=(--expect-version "$VERSION")', run)
+
+    def test_permissions_are_read_only_at_the_workflow_and_the_job_and_no_token_or_secret_is_used(self) -> None:
         self.assertEqual(self.doc["permissions"], {"contents": "read"})
-        for step in self.steps:
-            uses = step.get("uses")
-            if uses:
-                self.assertRegex(uses, r"@[0-9a-f]{40}$", uses)
+        self.assertEqual(self.job.get("permissions", {"contents": "read"}), {"contents": "read"})
+        self.assertNotRegex(self.text, r"(?i)(secrets\.|GITHUB_TOKEN|id-token|: *write)")
+        self.assertNotIn("environment", self.job)
 
-    def test_the_pins_match_the_test_workflow(self) -> None:
+    def test_every_action_is_pinned_by_sha_to_a_pin_the_test_workflow_also_uses(self) -> None:
         other = (ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
-        for step in self.steps:
-            if step.get("uses"):
-                self.assertIn(step["uses"], other, step["uses"])
+        uses = [s["uses"] for s in self.steps if "uses" in s]
+        self.assertEqual(len(uses), 2)
+        for ref in uses:
+            self.assertRegex(ref, r"@[0-9a-f]{40}$", ref)
+            self.assertIn(ref, other, ref)
+        checkout = next(s for s in self.steps if s.get("uses", "").startswith("actions/checkout@"))
+        self.assertIs(checkout["with"]["persist-credentials"], False)
 
-    def test_no_secrets_and_no_network_beyond_pypi(self) -> None:
-        self.assertNotIn("secrets.", self.text)
+    def test_no_network_beyond_pypi(self) -> None:
         self.assertNotRegex(self.text, r"git clone|curl |wget |download\.pytorch")
         self.assertNotIn("--index-url", self.text)
         self.assertNotIn("--extra-index-url", self.text)

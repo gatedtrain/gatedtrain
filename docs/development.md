@@ -29,6 +29,11 @@ environment with only `pip install gatedtrain` from PyPI it runs `tests/fixtures
 the synthetic scenario pack to a report (CPU, no keeper). Run the same file with any interpreter to see what it checks;
 `--require-installed` makes it refuse a source checkout. It does not cover `gatedtrain-agent do`, Docker or a GPU.
 
+Two limits of that workflow. It installs the latest release from PyPI (or the version given by hand), so a failure can
+come from a release or from a dependency rather than from the commit under review: it must not be a required check for
+merging a pull request. Its weekly run has no notifier: nobody is notified of a failure, so look at the Actions tab, or
+add a notifier before anyone relies on the run.
+
 `GATEDTRAIN_SKIP_SLOW=1` skips the slow end-to-end runs. The suite uses a synthetic adapter. See the
 [test reference](../tests/README.md) for coverage and fixture details.
 

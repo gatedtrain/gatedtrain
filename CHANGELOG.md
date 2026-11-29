@@ -9,10 +9,11 @@ each rule to its tests.
 - CI job `pypi-smoke` (`.github/workflows/pypi-smoke.yml`): installs gatedtrain from PyPI into a clean virtual
   environment and walks the synthetic scenario pack from `project create` to `project report` on the CPU (step 1: no
   keeper, container or GPU), on every pull request, on main, weekly and by hand for a chosen version. It does not run
-  `gatedtrain-agent do` (the agent is not on PyPI and its pin excludes the current release), Docker or a GPU.
+  `gatedtrain-agent do` (this job does not install the agent), Docker or a GPU.
 - The [quickstart without sudo](docs/sudo-free-quickstart.md) starts with "Start here": the text pack first (the
   vision pack and NeMo RL are advanced), same-user as the quick start, separate-user recommended when an agent operates
-  the project, and a table of what a PASS supports and does not support in each mode.
+  the project, a table of what a PASS supports and does not support in each mode (the separate-user guarantee with its
+  rootful Docker condition and its limits), and what `gatedtrain verify` prints and exits in each case.
 
 ## Changes in 0.8.0
 
