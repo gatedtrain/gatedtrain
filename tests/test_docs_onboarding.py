@@ -1,6 +1,8 @@
 """The onboarding page says, before anything else, which pack to start with, which keeper mode to use for what, and which
-claim each mode supports (AI-native slice 2, milestone M0, item C1). The claims are the ones the keeper prints
-(`docs/ai-native.md` "Guarantee"); a mode is never described with the words of a stronger one (engineering standards 7).
+claim each mode supports (AI-native slice 2, milestone M0, item C1). The claims are the ones the keeper prints; a mode
+is never described with the words of a stronger one (engineering standards 7). So the quoted phrases are asserted
+against the library's own text constants, not only against the page: when the library changes a guarantee, this test
+fails until the page follows.
 
 The documents are read as text, like `test_an_campaign_docs.py`.
 """
@@ -10,6 +12,11 @@ from __future__ import annotations
 import re
 import unittest
 from pathlib import Path
+
+from gatedtrain.ainative.keeper import texts
+from gatedtrain.ainative.trust import UNSEALED_GUARANTEE
+from gatedtrain.ainative.verify import CONSISTENCY_ONLY
+from gatedtrain.ainative.verify_mode import ACCEPT_SAME_USER, ACCEPTED_WEAKER_MODE
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST_PATH = re.compile(r"(/home/|/Users/|/mnt/)")
@@ -23,6 +30,24 @@ def _section(text: str, heading: str) -> str:
     match = re.search(rf"{re.escape(heading)} (.*?)(?= ## |\Z)", text, re.S)
     assert match, f"no section {heading!r}"
     return match.group(1)
+
+
+def _row(section: str, start: str) -> str:
+    """One row of the claim table in the (whitespace-normalised) section, from its first cell up to the next row."""
+    match = re.search(rf"\| {re.escape(start)}.*?(?= \| (?:No keeper|Same-user keeper|Separate-user keeper)\b|$)",
+                      section)
+    assert match, f"no table row starting {start!r}"
+    return match.group(0)
+
+
+# Fragments of the separate-user guarantee (texts.KEEPER_GUARANTEE) that the page must quote as they are.
+GUARANTEE_HELD = "held by a separate OS user running code the user's account cannot change"
+GUARANTEE_CONDITION = ("the keeper found no rootful Docker or containerd access by the user's account, nor the account "
+                       "in the docker, lxd, incus-admin or disk group, when this was stated or at any earlier check on "
+                       "this sealed set (sudo is not checked)")
+GUARANTEE_PER_ITEM = "a scenario pack's per-item generator runs the candidate inside the keeper process"
+GUARANTEE_ROOT = "a root user, also one reached through sudo, or the keeper's own account can break all of it"
+DOWNGRADED = "nothing is sealed from the user's account"      # texts.KEEPER_ROOT_DOCKER_GUARANTEE and the same-user text
 
 
 class StartHereTest(unittest.TestCase):
@@ -39,12 +64,19 @@ class StartHereTest(unittest.TestCase):
         self.assertIn("gatedtrain-pack-text-gsm8k", text)
         self.assertRegex(text, r"(?i)text pack first")
         self.assertRegex(text, r"(?i)gatedtrain-pack-vlm-clevr[^.]*advanced|advanced[^.]*gatedtrain-pack-vlm-clevr")
-        self.assertRegex(text, r"(?i)NeMo")
+        self.assertIn("rootless-nemo-rl.md", text)
 
-    def test_it_says_what_the_text_pack_is_today(self) -> None:
-        """Honest about scope: the published text pack is one task, and each pack names the versions it needs."""
-        self.assertRegex(self.section, r"(?i)GSM8K")
+    def test_packs_are_named_not_linked_by_org_or_repo_url(self) -> None:
+        """Standards 1: no org or repo URLs in docs; a pack is referred to by its distribution name."""
+        self.assertNotRegex(self.section, r"https?://")
+        self.assertNotIn("github.com", self.section)
+
+    def test_claims_about_other_repositories_are_limited_to_what_this_repository_can_check(self) -> None:
+        """The text pack's image, trainer and version pins are its own README's to state."""
+        for word in ("TRL", "CUDA", "digest", "0.6", "pinned image", "derived"):
+            self.assertNotIn(word, self.section)
         self.assertRegex(self.section, r"(?i)README")
+        self.assertRegex(self.section, r"(?i)GSM8K")
 
     def test_same_user_is_the_quick_start_and_separate_user_is_recommended_for_an_agent(self) -> None:
         text = self.section
@@ -52,30 +84,65 @@ class StartHereTest(unittest.TestCase):
         self.assertRegex(text, r"(?i)agent operates[^.]*separate-user|separate-user[^.]*agent operates")
         self.assertRegex(text, r"(?i)recommend")
 
-    def test_every_mode_names_its_claim_and_what_it_does_not_support(self) -> None:
-        text = self.section
-        for mode in ("no keeper", "same-user", "separate-user"):
-            self.assertIn(mode, text.lower())
-        # What each mode supports, in the words of the keeper's guarantee texts.
-        self.assertIn("procedure was followed", text)
-        self.assertIn("sealed data stayed unseen", text)
-        self.assertRegex(text, r"(?i)does not (protect|support|seal)")
-        # The weakest claims are stated as weaker, never as the stronger one.
-        self.assertIn("It does not seal anything", text)
-        self.assertIn("sudo", text)
+    def test_every_mode_has_a_row(self) -> None:
+        for start in ("No keeper", "Same-user keeper", "Separate-user keeper"):
+            self.assertIn(f"| {start}", self.section)
 
-    def test_the_agent_must_not_confirm_and_the_limits_of_separate_user_are_named(self) -> None:
-        text = self.section
-        self.assertIn("keeper confirm", text)
-        self.assertRegex(text, r"(?i)root|sudo")
-        self.assertRegex(text, r"(?i)cooperative|only as strong as")
+    def test_the_no_keeper_row_says_nothing_is_sealed_and_names_the_library_text(self) -> None:
+        row = _row(self.section, "No keeper")
+        self.assertIn("It does not seal anything", row)
+        self.assertIn(UNSEALED_GUARANTEE.split(":")[0], row)         # "unsealed (step 1)", the report's own words
 
-    def test_it_links_to_the_pypi_smoke_check_scope(self) -> None:
-        """What CI proves about this path, and what it does not (no Docker, no keeper, no GPU)."""
-        self.assertIn("pypi-smoke", _read("docs", "development.md"))
+    def test_the_same_user_row_is_the_weaker_claim_in_the_keepers_words(self) -> None:
+        row = _row(self.section, "Same-user keeper")
+        self.assertIn("The procedure was followed", row)
+        self.assertIn("does not show that the sealed data stayed unseen", row)
+        for phrase in ("followed the procedure", "does not protect the sealed items, the labels, the alpha ledger"):
+            self.assertIn(phrase, texts.KEEPER_OWNER_RUN_GUARANTEE)
+        self.assertIn("An agent with your shell can read them", row)
+
+    def test_the_separate_user_row_quotes_the_guarantee_with_its_condition_and_its_limits(self) -> None:
+        for phrase in (GUARANTEE_HELD, GUARANTEE_CONDITION, GUARANTEE_PER_ITEM, GUARANTEE_ROOT):
+            self.assertIn(phrase, texts.KEEPER_GUARANTEE, "the page quotes a phrase the library no longer states")
+            self.assertIn(phrase, _row(self.section, "Separate-user keeper"), phrase)
+
+    def test_the_separate_user_row_says_what_a_rootful_docker_finding_does(self) -> None:
+        """The condition has a consequence: the keeper states the downgraded text and `verify` exits 1."""
+        row = _row(self.section, "Separate-user keeper")
+        self.assertIn(DOWNGRADED, texts.KEEPER_ROOT_DOCKER_GUARANTEE)
+        self.assertIn(DOWNGRADED, row)
+        self.assertRegex(row, r"verify[^.]*exits? 1|exit 1")
+
+    def test_the_separate_user_row_does_not_claim_more_than_the_guarantee(self) -> None:
+        row = _row(self.section, "Separate-user keeper")
+        self.assertNotIn("stayed unseen", row)                        # the row quotes the guarantee, it adds no claim
+
+    def test_verify_is_described_for_no_keeper_and_for_same_user_with_the_exact_flag_and_line(self) -> None:
+        text = self.section
+        self.assertIn(CONSISTENCY_ONLY, text)
+        self.assertRegex(text, r"consistent: \d* ?records|`consistent:")
+        self.assertIn(f"--accept-mode {ACCEPT_SAME_USER}", text)
+        self.assertIn(ACCEPTED_WEAKER_MODE.split(":")[0], text)        # "ACCEPTED WEAKER MODE"
+        self.assertRegex(text, r"(?i)exits? 1")
+
+    def test_the_page_says_what_ci_covers_and_where_that_is_written(self) -> None:
+        """The link to the CI check lives on this page, so this page is what is tested."""
+        self.assertIn("pypi-smoke", self.section)
+        self.assertIn("development.md", self.section)
+        self.assertRegex(self.section, r"(?i)no keeper")
 
     def test_no_host_paths_or_machine_facts(self) -> None:
         self.assertIsNone(HOST_PATH.search(self.section))
+
+
+class DevelopmentNotesTest(unittest.TestCase):
+    def test_the_smoke_check_limits_are_documented(self) -> None:
+        text = _read("docs", "development.md")
+        self.assertIn("pypi-smoke", text)
+        self.assertRegex(text, r"(?i)not (be )?a required check|must not be a required check")
+        self.assertRegex(text, r"(?i)latest")
+        self.assertRegex(text, r"(?i)no notif|nobody is notified|not notified")
+        self.assertRegex(text, r"(?i)weekly")
 
 
 class ChangelogTest(unittest.TestCase):

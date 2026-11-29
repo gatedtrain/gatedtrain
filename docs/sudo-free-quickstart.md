@@ -16,24 +16,30 @@ separate-user mode (one sudo; see [Hardening](#hardening-separate-user-mode)). T
 
 ## Start here
 
-**Pack: text pack first.** Start with the text pack, [`gatedtrain-pack-text-gsm8k`](https://github.com/gatedtrain/gatedtrain-pack-text-gsm8k):
-it trains with TRL in a CUDA image that you pull into your own rootless daemon, and needs no NeMo RL. Today it is one
-task (GSM8K, grade-school math); each pack's README names the gatedtrain versions it needs, so read it before you
-install. The vision pack (`gatedtrain-pack-vlm-clevr`) is advanced: it needs the derived NeMo RL image under one of
-gatedtrain's pinned image IDs, which you build yourself, so read [NeMo RL on a rootless host](rootless-nemo-rl.md) first.
+**Pack: text pack first.** Start with the text pack, `gatedtrain-pack-text-gsm8k`. Today it is one task (GSM8K,
+grade-school math). Its README, not this page, says which gatedtrain versions it needs and what image and GPU it uses,
+so read it before you install. The vision pack (`gatedtrain-pack-vlm-clevr`) is advanced: it runs on NeMo RL, so read
+[NeMo RL on a rootless host](rootless-nemo-rl.md) first.
 
 **Mode: same-user is the quick start; when an agent operates the project, we recommend separate-user.** Same-user needs
-no sudo and gets you a first result. Separate-user needs one sudo and is the only mode that can support the claim that
-the sealed data stayed unseen by the account that runs the agent. Which claim a report can make:
+no sudo and gets you a first result. Separate-user needs one sudo and is the only mode that can support a claim about
+the sealed data against the account that runs the agent, and only under the conditions below. What a report can claim:
 
 | Mode | What a PASS supports | What it does not support |
 |---|---|---|
-| No keeper (step 1: `project create` without `--keeper`; CPU only, no Docker) | The stage machine and the gate ran as written. | It does not seal anything: every stage runs in your process and can read and rewrite the trust records. A test, or a demo such as the synthetic pack, not evidence about the model. |
+| No keeper (step 1: `project create` without `--keeper`; CPU only, no Docker) | The stage machine and the gate ran as written. The report says "unsealed (step 1)". | It does not seal anything: every stage runs in your process and can read and rewrite the trust records. A test, or a demo such as the synthetic pack, not evidence about the model. |
 | Same-user keeper (the default of `setup keeper`) | The procedure was followed: the registration was signed before training and each sealed attempt spent its alpha before it was scored. | It does not protect the sealed items, the labels, the alpha ledger or the signing key from your account, so it does not show that the sealed data stayed unseen. An agent with your shell can read them. |
-| Separate-user keeper (`setup keeper --mode separate-user`, one sudo) | The procedure was followed, and the sealed items, registrations and ledger are held by another OS user that your account cannot change, so the sealed data stayed unseen by your account (the text in [Guarantee](ai-native.md#guarantee) is the exact claim). | It does not hold against a root user (also one reached through sudo) or the keeper's own account. The original data file, the metric confirmation and a campaign's confirmation are only as strong as your own account, and `keeper confirm` is a step for you, not for an agent. |
+| Separate-user keeper (`setup keeper --mode separate-user`, one sudo) | The procedure was followed, and, in the words of the keeper's guarantee, the sealed items, registrations, claims, ledger and per-item records are "held by a separate OS user running code the user's account cannot change", and every record is signed. That holds on this condition: "the keeper found no rootful Docker or containerd access by the user's account, nor the account in the docker, lxd, incus-admin or disk group, when this was stated or at any earlier check on this sealed set (sudo is not checked)". If the keeper did find such access, the report states a downgraded text ("nothing is sealed from the user's account") and `gatedtrain verify` exits 1. | The guarantee itself says that a scenario pack's per-item generator runs the candidate inside the keeper process (only a batch generator runs in a container), and that a root user, also one reached through sudo, or the keeper's own account can break all of it. The original data file, the metric confirmation and a campaign's confirmation are only as strong as your own account, and `keeper confirm` is a step for you, not for an agent. The full text is in [Guarantee](ai-native.md#guarantee). |
 
-The reports use these words and no stronger ones, and `gatedtrain verify` exits 1 for a same-user keeper unless you
-accept the weaker mode in the call. Quote the mode line of a report in any summary.
+**What `gatedtrain verify` says.** Without a keeper and without `--fingerprint` it prints `consistent: <N> records under
+key <fingerprint>` with the warning "checked consistency only: no keeper and no fingerprint", and exits 1. Against a
+same-user keeper it also exits 1. To accept that weaker mode for one call, add `--accept-mode same-user`: it then exits
+0 and prints "ACCEPTED WEAKER MODE: same-user (procedure followed; sealed data not protected from the user's account)".
+Quote the mode line of a report in any summary.
+
+**What CI covers.** The `pypi-smoke` check installs gatedtrain from PyPI and walks the synthetic pack on the step 1 path
+(no keeper) only; keeper modes, Docker and a GPU are not exercised by it. Its limits are in
+[Development](development.md#tests).
 
 ## Prerequisites
 

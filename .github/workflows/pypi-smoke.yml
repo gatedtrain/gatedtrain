@@ -49,8 +49,6 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          expect=""
-          if [ -n "$VERSION" ]; then expect="--expect-version $VERSION"; fi
-          # shellcheck disable=SC2086
-          "$RUNNER_TEMP/smoke-venv/bin/python" tests/fixtures/ainative/pypi_smoke.py \
-            --work "$RUNNER_TEMP/smoke-work" --require-installed $expect
+          args=(--work "$RUNNER_TEMP/smoke-work" --require-installed)
+          if [ -n "$VERSION" ]; then args+=(--expect-version "$VERSION"); fi
+          "$RUNNER_TEMP/smoke-venv/bin/python" tests/fixtures/ainative/pypi_smoke.py "${args[@]}"

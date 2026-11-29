@@ -10,8 +10,8 @@ entry point), then runs, as `--json` subprocesses, the stages of the pack's pipe
 keeper, no container and no GPU: it is step 1 of the AI-native path ("Without a keeper" in docs/ai-native.md), so what it
 proves is that the stage machine, the gate and the report work from the published package, not anything about sealing.
 
-Not covered: `gatedtrain-agent do` (the agent is not on PyPI, and its pin `gatedtrain>=0.5,<0.6` excludes the current
-release until the agent's pin moves), Docker, a keeper, a GPU.
+Not covered: `gatedtrain-agent do` (the agent is a separate project that this job does not install; the stages are walked
+with `project run`, one by one, as `do` does), Docker, a keeper, a GPU.
 
 The last stdout line is one JSON object (the summary). Exit codes: 0 ok; 1 a stage or a check failed; 2 usage (work
 directory not empty); 3 the environment is not the one required (`--require-installed`, `--expect-version`).
@@ -32,7 +32,6 @@ RUN_CLI = HERE / "run_cli.py"
 TOY = HERE / "toy.jsonl"
 DECISIONS = {"preregister": {"metric_confirmed": True}}   # the person's metric confirmation (a step-1 flag)
 STAGE_TIMEOUT_S = 300                                    # one CLI call; the whole walk takes seconds on a CPU
-UNSEALED_LINE = "unsealed (step 1)"                      # the report's guarantee text for a project without a keeper
 
 
 class SmokeError(Exception):
@@ -104,15 +103,21 @@ def walk(work: Path) -> dict:
         raise SmokeError(f"stages not done: {not_done}")
     if status["gate"] != "PASS":
         raise SmokeError(f"the gate is {status['gate']}, expected PASS on the noise-free synthetic pack")
-    cli("project", "report", str(root))
+    from gatedtrain.ainative.trust import UNSEALED_GUARANTEE       # the library's own text, not a copy of it
+
+    report_doc = cli("project", "report", str(root))["data"]["report"]
+    if report_doc.get("status") != "PASS":
+        raise SmokeError(f"the report status is {report_doc.get('status')!r}, expected 'PASS'")
+    if report_doc.get("sealed_guarantee") != UNSEALED_GUARANTEE:
+        raise SmokeError(f"the report states another guarantee than the step 1 text: {report_doc.get('sealed_guarantee')!r}")
     report = root / "stages" / "report" / "report.md"
     text = report.read_text(encoding="utf-8") if report.is_file() else ""
-    for needle in ("PASS", UNSEALED_LINE):
-        if needle not in text:
-            raise SmokeError(f"{report} lacks {needle!r}")
+    if UNSEALED_GUARANTEE not in text:
+        raise SmokeError(f"{report} is missing or does not state the step 1 guarantee")
     gate = _gate_result(root)
-    return {"stages": stages, "gate": status["gate"], "report": str(report), "delta_hat": gate["delta_hat"],
-            "ci": gate["ci"], "n_items": gate["n_items"]}
+    return {"stages": stages, "gate": status["gate"], "report": str(report), "report_status": report_doc["status"],
+            "sealed_guarantee": report_doc["sealed_guarantee"], "delta_hat": gate["delta_hat"], "ci": gate["ci"],
+            "n_items": gate["n_items"]}
 
 
 def _gate_result(root: Path) -> dict:
