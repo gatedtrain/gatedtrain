@@ -2083,9 +2083,10 @@ def _add_keeper(sub) -> None:
                    help="read-only: verify the tree under --root with the keeper's own rule (AN-13) and exit")
     c.set_defaults(func=cmd_setup_eval_tree)
 
-    from . import cli_setup_check
+    from . import cli_setup_check, cli_setup_guide
 
     cli_setup_check.add_parser(ss)
+    cli_setup_guide.add_parser(ss)
     cli_layout.add_parser(ss)
 
     p = sub.add_parser("verify", help="check a keeper project's signed records against the keeper or a fingerprint "

@@ -75,6 +75,13 @@ AppArmor restriction on user namespaces (Ubuntu 24.04) is the informational row 
 whether rootlesskit may run depends on a profile the check does not evaluate. A context named by `currentContext` in
 the Docker config (`$DOCKER_CONFIG` or `~/.docker`) is noted like `DOCKER_CONTEXT`. Rule: AN-32, AN-33.
 
+Once a scenario pack is installed, `gatedtrain setup guide --pack <name> [--base-dir <id>=<dir>] [--image <ref>]` runs the
+same check, lists the next steps in order (administrator items first, then yours) and prints the pack's pipeline file
+with the parameters it can find out filled in: the host file's `[packs.<name>] runtime_dir`, the interpreter tree the
+runtime venv was made from, the base model directories you name and the image reference you name when your Docker daemon
+holds it. A value it cannot find stays `null` with the reason. It writes nothing and pulls nothing (a missing image is a
+`docker pull` line for you to run); save the YAML at the end of its output to a file for `project create --pipeline`.
+
 ## Set up the keeper (same-user mode)
 
 Install gatedtrain, and the scenario pack you will use, in the Python environment you run `gatedtrain` from: the
