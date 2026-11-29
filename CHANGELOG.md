@@ -4,6 +4,16 @@ Release notes, newest first. Each release lists what is new and what changes for
 "Rules" line at the end of a release names the rules behind the changes; the [test reference](tests/README.md) maps
 each rule to its tests.
 
+## Unreleased
+
+- CI job `pypi-smoke` (`.github/workflows/pypi-smoke.yml`): installs gatedtrain from PyPI into a clean virtual
+  environment and walks the synthetic scenario pack from `project create` to `project report` on the CPU (step 1: no
+  keeper, container or GPU), on every pull request, on main, weekly and by hand for a chosen version. It does not run
+  `gatedtrain-agent do` (the agent is not on PyPI and its pin excludes the current release), Docker or a GPU.
+- The [quickstart without sudo](docs/sudo-free-quickstart.md) starts with "Start here": the text pack first (the
+  vision pack and NeMo RL are advanced), same-user as the quick start, separate-user recommended when an agent operates
+  the project, and a table of what a PASS supports and does not support in each mode.
+
 ## Changes in 0.8.0
 
 Campaigns for the AI-native path, design revision 30 (the owner tags `rev-30` of the design set when this
