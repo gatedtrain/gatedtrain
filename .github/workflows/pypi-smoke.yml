@@ -1,0 +1,56 @@
+# Install gatedtrain from PyPI into a clean virtual environment and walk the synthetic scenario pack from project
+# creation to a report (CPU only, deterministic, step 1 of the AI-native path: no keeper, container or GPU). It
+# catches packaging and wording drift in what a new user installs; the repository checkout supplies only the driver and
+# its toy data file, never the package. It does not cover `gatedtrain-agent do`, Docker or a GPU (tests/README.md).
+# A weekly run notices a change on PyPI, or in a dependency, that no commit here caused.
+name: pypi-smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "gatedtrain version to install from PyPI (empty: the latest release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  pypi-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      # A new environment that holds only what `pip install gatedtrain` brings; the checkout is not installed or put on
+      # the import path.
+      - name: Install gatedtrain from PyPI
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python -m venv "$RUNNER_TEMP/smoke-venv"
+          "$RUNNER_TEMP/smoke-venv/bin/python" -m pip install "gatedtrain${VERSION:+==$VERSION}"
+          "$RUNNER_TEMP/smoke-venv/bin/python" -m pip list
+      - name: Walk the synthetic pack to a report
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          expect=""
+          if [ -n "$VERSION" ]; then expect="--expect-version $VERSION"; fi
+          # shellcheck disable=SC2086
+          "$RUNNER_TEMP/smoke-venv/bin/python" tests/fixtures/ainative/pypi_smoke.py \
+            --work "$RUNNER_TEMP/smoke-work" --require-installed $expect

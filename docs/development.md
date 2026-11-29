@@ -24,6 +24,11 @@ variable, when it is unset:
 | `GATEDTRAIN_TEST_TIERB_ROOT` | the Tier B host work directory of a host that ran the Tier B run (`bin/gpu-step.sh`, `tierb/`, `runs/`), read only |
 | `GATEDTRAIN_TEST_MM_ROOT` | the runtime and output root of a host that ran the multimodal recipes, read only (for the recipes' tests) |
 
+The `pypi-smoke` workflow (`.github/workflows/pypi-smoke.yml`) is separate from the suite: in a clean virtual
+environment with only `pip install gatedtrain` from PyPI it runs `tests/fixtures/ainative/pypi_smoke.py`, which walks
+the synthetic scenario pack to a report (CPU, no keeper). Run the same file with any interpreter to see what it checks;
+`--require-installed` makes it refuse a source checkout. It does not cover `gatedtrain-agent do`, Docker or a GPU.
+
 `GATEDTRAIN_SKIP_SLOW=1` skips the slow end-to-end runs. The suite uses a synthetic adapter. See the
 [test reference](../tests/README.md) for coverage and fixture details.
 
