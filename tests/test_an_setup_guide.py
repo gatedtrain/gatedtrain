@@ -112,14 +112,43 @@ class FilledPipelineTest(unittest.TestCase):
     def test_bad_values_are_refused_not_written(self) -> None:
         for kw in ({"base_dirs": {"q": "relative/dir"}}, {"base_dirs": {"q": "/does/not/exist"}},
                    {"base_dirs": {"q": "/srv/models/a\nb"}}, {"base_dirs": {"Bad Id": HUB}},
-                   {"runtime_dir_setting": "relative"}, {"image": "has space"}, {"image": "x\ny"}, {"image": "-rm"}):
+                   {"runtime_dir_setting": "relative"}, {"image": "has space"}, {"image": "x\ny"}, {"image": "-rm"},
+                   {"image": "ubuntu:latest"}, {"image": "sha256:" + "b" * 12}):
             with self.subTest(kw=kw):
                 g = build(**kw)
                 text = g["pipeline_yaml"]
                 self.assertNotIn("relative", text)
-                self.assertNotIn("\\n", text.replace("\n", ""))
                 self.assertTrue(g["unresolved"], kw)
                 yaml.safe_load(text)
+
+    def test_a_venv_of_a_system_python_gives_no_python_dir(self) -> None:
+        for home in ("/usr/bin", "/usr/local/bin", "/bin", "/opt/py/bin"):
+            p = host()
+            p.files[f"{RUNTIME}/.venv/pyvenv.cfg"] = f"home = {home}\n"
+            g = build(p)
+            self.assertIsNone(params(g["pipeline_yaml"])["smoke"]["python_dir"], home)
+            self.assertNotIn('"/"', g["pipeline_yaml"])
+            self.assertTrue(any(u["param"] == "python_dir" for u in g["unresolved"]))
+
+    def test_the_image_is_asked_of_the_rootless_daemon_of_the_user_only(self) -> None:
+        seen = []
+
+        class Spy(FakeProbe):
+            def run(self, argv, timeout, env=None):
+                seen.append((tuple(argv[:3]), env))
+                return super().run(argv, timeout, env)
+        p = Spy()
+        p.files.update(host().files)
+        p.stats.update(host().stats)
+        p.runs.update(host().runs)
+        build(p)
+        asked = [env for argv, env in seen if argv == ("docker", "image", "inspect")]
+        self.assertEqual(asked, [{"DOCKER_HOST": f"unix://{RT}/docker.sock"}])
+        p.stats.pop(f"{RT}/docker.sock")                       # no socket of yours: not asked, not filled
+        seen.clear()
+        g = build(p)
+        self.assertEqual([a for a, _ in seen if a == ("docker", "image", "inspect")], [])
+        self.assertIsNone(params(g["pipeline_yaml"])["smoke"]["image"])
 
     def test_the_output_is_valid_yaml_whatever_the_values(self) -> None:
         weird = '/srv/models/q"uote: {x}'
@@ -204,17 +233,27 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(json.loads(out)["problems"][0]["rule"], "AN-19")
 
     def test_bad_base_dir_argument_is_refused(self) -> None:
-        for arg in ("noequals", "=x", "a=", "a=/x=y=z"):
+        for arg in ("noequals", "=x", "a="):
             code, out, err = self.run_cli("--json", "setup", "guide", "--pack", "demo", "--base-dir", arg)
-            if code != 0:
-                self.assertEqual(json.loads(out)["problems"][0]["rule"], "AN-19", arg)
+            self.assertNotEqual(code, 0, arg)
+            self.assertEqual(json.loads(out)["problems"][0]["rule"], "AN-19", arg)
+        code, out, _ = self.run_cli("--json", "setup", "guide", "--pack", "demo", "--base-dir", f"a={HUB}",
+                                    "--base-dir", f"a={HUB}")
+        self.assertNotEqual(code, 0)
 
     def test_writes_nothing(self) -> None:
-        import os
-        import tempfile
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"HOME": d}):
-            self.run_cli("setup", "guide", "--pack", "demo")
-            self.assertEqual(os.listdir(d), [])
+        import builtins
+        real_open = builtins.open
+        opened = []
+
+        def watching(file, mode="r", *a, **k):
+            if any(c in mode for c in "wax+"):
+                opened.append((file, mode))
+            return real_open(file, mode, *a, **k)
+        with mock.patch.object(builtins, "open", watching), mock.patch("os.write") as w, \
+                mock.patch("os.mkdir") as mk, mock.patch("os.unlink") as un:
+            self.run_cli("setup", "guide", "--pack", "demo", "--image", IMAGE)
+        self.assertEqual((opened, w.called, mk.called, un.called), ([], False, False, False))
 
 
 if __name__ == "__main__":

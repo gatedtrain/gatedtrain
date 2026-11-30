@@ -23,8 +23,12 @@ def load_pack_pipeline(name: str) -> str | None:
     names no pipeline."""
     for ep in metadata.entry_points(group=SCENARIO_ENTRY_POINT_GROUP):
         if ep.name == name:
-            path = getattr(ep.load(), "pipeline", None)
-            return Path(path).read_text(encoding="utf-8") if path else None
+            try:
+                path = getattr(ep.load(), "pipeline", None)
+                return Path(path).read_text(encoding="utf-8") if path else None
+            except Exception as exc:                        # noqa: BLE001 - a pack that fails to import is a refusal
+                raise Refused([Problem(RULE, "--pack", f"the scenario pack {name!r} could not be loaded "
+                                       f"({type(exc).__name__})", "reinstall the pack")]) from None
     return None
 
 
@@ -81,8 +85,9 @@ def cmd_setup_guide(args) -> int:
     except Refused as exc:
         return _krefuse(args, exc.problems)
     except sg.GuideError as exc:
-        return _krefuse(args, [Problem(RULE, "pipeline", str(exc), "report this: the pack's pipeline file is not one "
-                                       "the guide can fill")])
+        return _krefuse(args, [Problem(RULE, "pipeline", str(exc), "the pack's pipeline file writes a param in a form "
+                                       "the guide cannot place (a `~`, a quoted key, or a value inside a string): fill that "
+                                       "param by hand")])
     return _kfinish(args, guide, human(guide), ok=True, exit_code=EXIT_OK)
 
 

@@ -26,7 +26,10 @@ from . import setup_check as sc
 # The pipeline params the guide knows how to fill (a pack names them the same way in every pipeline file).
 FILL_KEYS = ("image", "runtime_dir", "python_dir", "base_model_dirs")
 _BASE_ID = re.compile(r"[a-z0-9.\-]{1,32}")
-_IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}")
+# A digest-pinned reference: the pack refuses any other, and a tag or an image-ID prefix would let the daemon answer for
+# a different image than the one the pack pins.
+_IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,200}@sha256:[0-9a-f]{64}")
+_UV_TREE = re.compile(r"cpython-[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9._+-]*")
 MAX_PATH = 4096
 DAEMON_TIMEOUT_S = 30
 
@@ -75,11 +78,15 @@ def discover(probe: sc.HostProbe, *, pack: str, runtime_dir_setting: str | None,
             if key.strip() == "home" and value.strip():
                 home = value.strip()
         tree = os.path.dirname(home) if home and not _path_problem(home) else None
-        python_dir = os.path.dirname(tree) if tree and not _path_problem(tree) else None
+        # Only a uv-managed interpreter tree (`<dir>/cpython-<version>-<platform>`) names a python_dir: a venv made from
+        # a system python has `home = /usr/bin`, whose parent directories are not an interpreter directory to mount.
+        python_dir = (os.path.dirname(tree) if tree and not _path_problem(tree)
+                      and _UV_TREE.fullmatch(os.path.basename(tree)) else None)
         if python_dir and _is_dir(probe, python_dir):
             facts["python_dir"] = python_dir
         else:
-            reasons["python_dir"] = "the runtime directory has no built venv (its .venv/pyvenv.cfg names no interpreter tree)"
+            reasons["python_dir"] = ("the runtime directory has no venv made from a uv-managed interpreter "
+                                     "(.venv/pyvenv.cfg names no `cpython-<version>-<platform>` tree)")
             steps.append(f"build the runtime venv in the runtime directory {facts['runtime_dir']} as the pack's README says "
                          "(a build downloads packages: your action)")
     # base_model_dirs: only the ids and directories the person named
@@ -106,14 +113,21 @@ def discover(probe: sc.HostProbe, *, pack: str, runtime_dir_setting: str | None,
     if image is None:
         reasons["image"] = "pass --image REF with the digest-pinned reference the pack's README names"
     elif not _IMAGE.fullmatch(image):
-        reasons["image"] = "the --image reference is not a plain image reference"
+        reasons["image"] = "the --image reference is not digest-pinned (name@sha256:<64 hex>)"
         steps.append("fix the --image argument")
     else:
-        got = probe.run(["docker", "image", "inspect", "--format", "{{.Id}}", image], DAEMON_TIMEOUT_S)
+        # Ask the rootless daemon `setup check` validates (the socket of yours), never the ambient context or DOCKER_HOST.
+        uid = probe.uid()
+        owned = [s for s in sc.docker_socket_candidates(probe, uid)
+                 if (st := probe.stat(s)) is not None and stat.S_ISSOCK(st[1]) and st[0] == uid]
+        got = (probe.run(["docker", "image", "inspect", "--format", "{{.Id}}", image], DAEMON_TIMEOUT_S,
+                         env={"DOCKER_HOST": f"unix://{owned[0]}"}) if owned else None)
         if got is not None and got[0] == 0:
             facts["image"] = image
+        elif not owned:
+            reasons["image"] = "no rootless Docker socket of yours was found, so the image cannot be checked"
         else:
-            reasons["image"] = "your Docker daemon does not hold this image"
+            reasons["image"] = "your rootless Docker daemon does not hold this image"
             steps.append(f"docker pull {image}   (printed, not run: a pull is your action)")
     return facts, reasons, steps
 
