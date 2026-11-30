@@ -11,7 +11,7 @@ keeper, no container and no GPU: it is step 1 of the AI-native path ("Without a 
 proves is that the stage machine, the gate and the report work from the published package, not anything about sealing.
 
 Not covered: `gatedtrain-agent do` (the agent is a separate project that this job does not install; the stages are walked
-with `project run`, one by one, as `do` does), Docker, a keeper, a GPU.
+with `project run`, one by one), Docker, a keeper, a GPU.
 
 The last stdout line is one JSON object (the summary). Exit codes: 0 ok; 1 a stage or a check failed; 2 usage (work
 directory not empty); 3 the environment is not the one required (`--require-installed`, `--expect-version`).
@@ -31,6 +31,9 @@ HERE = Path(__file__).resolve().parent
 RUN_CLI = HERE / "run_cli.py"
 TOY = HERE / "toy.jsonl"
 DECISIONS = {"preregister": {"metric_confirmed": True}}   # the person's metric confirmation (a step-1 flag)
+# Words the step 1 report must state, kept here as literals next to the library's own text: a change of the library's
+# constant that dropped the unsealed statement would otherwise pass, since the walk compares with that constant.
+UNSEALED_PHRASES = ("unsealed (step 1)", "can read the sealed items")
 STAGE_TIMEOUT_S = 300                                    # one CLI call; the whole walk takes seconds on a CPU
 
 
@@ -112,6 +115,9 @@ def walk(work: Path) -> dict:
         raise SmokeError(f"the report states another guarantee than the step 1 text: {report_doc.get('sealed_guarantee')!r}")
     report = root / "stages" / "report" / "report.md"
     text = report.read_text(encoding="utf-8") if report.is_file() else ""
+    for phrase in UNSEALED_PHRASES:
+        if phrase not in report_doc["sealed_guarantee"] or phrase not in text:
+            raise SmokeError(f"the report does not say {phrase!r}")
     if UNSEALED_GUARANTEE not in text:
         raise SmokeError(f"{report} is missing or does not state the step 1 guarantee")
     gate = _gate_result(root)

@@ -135,6 +135,56 @@ class StartHereTest(unittest.TestCase):
         self.assertIsNone(HOST_PATH.search(self.section))
 
 
+class ClaimDisciplineTest(unittest.TestCase):
+    """Each exit statement, and the limits on the agent, are asserted in their own sentence, so changing one of them
+    (exit 1 to exit 0, "not for an agent" removed) fails a test, and the page makes no claim stronger than the keeper's
+    own text."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        section = _section(_read("docs", "sudo-free-quickstart.md"), "## Start here")
+        cls.section = section
+        cls.sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z`*])", section)
+
+    def sentence(self, start: str) -> str:
+        found = [x for x in self.sentences if start in x]
+        self.assertEqual(len(found), 1, f"{start!r}: {found}")
+        return found[0]
+
+    def test_no_keeper_verify_exits_1(self) -> None:
+        sentence = self.sentence("Without a keeper and without `--fingerprint`")
+        self.assertIn("exits 1", sentence)
+        self.assertNotIn("exits 0", sentence)
+
+    def test_same_user_keeper_verify_exits_1_in_its_own_sentence(self) -> None:
+        self.assertEqual(self.sentence("Against a same-user keeper"), "Against a same-user keeper it also exits 1.")
+
+    def test_accepting_the_weaker_mode_is_the_only_exit_0_and_names_the_flag(self) -> None:
+        sentence = self.sentence("To accept that weaker mode for one call")
+        self.assertIn(f"--accept-mode {ACCEPT_SAME_USER}", sentence)
+        self.assertIn("exits 0", sentence)
+        self.assertEqual(len(re.findall(r"exits 0", self.section)), 1)
+
+    def test_the_rootful_finding_makes_verify_exit_1_in_the_separate_user_row(self) -> None:
+        row = _row(self.section, "Separate-user keeper")
+        sentence = next(x for x in re.split(r"(?<=[.!?])\s+(?=[A-Z])", row) if "did find such access" in x)
+        self.assertIn("`gatedtrain verify` exits 1", sentence)
+
+    def test_keeper_confirm_is_a_step_for_the_person_not_for_an_agent(self) -> None:
+        sentence = next(x for x in self.sentences if "keeper confirm" in x)
+        self.assertIn("`keeper confirm` is a step for you, not for an agent", sentence)
+
+    def test_no_claim_stronger_than_the_guarantee(self) -> None:
+        for pattern in (r"only mode that (guarantees|ensures|proves|seals)", r"\b(guarantees|ensures|proves) (that )?(the )?(sealed|data|labels)",
+                        r"cannot be (read|seen|tampered)", r"fully (sealed|secure)", r"tamper-?proof", r"\bsecure\b",
+                        r"(?<!not )show(s)? that the sealed data stayed unseen"):
+            self.assertNotRegex(self.section, rf"(?i){pattern}")
+        # The only mode named as able to support a claim is qualified by its conditions in the same sentence.
+        sentence = self.sentence("Separate-user needs one sudo")
+        self.assertRegex(sentence, r"only mode that can support a claim")
+        self.assertIn("under the conditions below", sentence)
+
+
 class DevelopmentNotesTest(unittest.TestCase):
     def test_the_smoke_check_limits_are_documented(self) -> None:
         text = _read("docs", "development.md")

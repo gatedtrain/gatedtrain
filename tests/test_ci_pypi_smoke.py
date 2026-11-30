@@ -62,7 +62,16 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(doc["sealed_guarantee"], UNSEALED_GUARANTEE)
         self.assertIn(UNSEALED_GUARANTEE, report.read_text(encoding="utf-8"))
         self.assertEqual(doc["report_status"], "PASS")
-        self.assertNotIn("unsealed (step 1)", DRIVER.read_text(encoding="utf-8"))
+        # The driver also keeps its own literal words of that text, so a change of the library's text that drops the
+        # unsealed statement still fails the walk (the library's constant alone would follow the change).
+        source = DRIVER.read_text(encoding="utf-8")
+        for phrase in ("unsealed (step 1)", "can read the sealed items"):
+            self.assertIn(f'"{phrase}"', source)
+            self.assertIn(phrase, UNSEALED_GUARANTEE)
+            self.assertIn(phrase, doc["sealed_guarantee"])
+
+    def test_the_driver_docstring_makes_no_claim_about_another_project(self) -> None:
+        self.assertNotRegex(DRIVER.read_text(encoding="utf-8"), r"as `do` does")
 
     def test_two_runs_give_the_same_result(self) -> None:
         first, second = (summary_of(run_driver(self.tmp / n)) for n in ("a", "b"))
