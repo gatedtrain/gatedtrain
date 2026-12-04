@@ -54,7 +54,7 @@ from .. import ANALYSIS_CODE_VERSION, gates
 from ..canonical import sha256_bytes
 from ..errors import Problem, Refused
 from ..registration import check_contents, resolved_evaluator_hash
-from . import alpha_investing, image_provenance, samplerkinds, scorers, sealed_eval, signing
+from . import alpha_investing, image_provenance, samplerkinds, scorers, sealed_eval, signing, trainingref
 from .batch import BatchGenerator
 from .keeper import modes, texts as keeper_texts
 from .project import ArtifactRef, Project, _refuse_links, _utc_now, _write_atomic
@@ -133,8 +133,11 @@ def _read_data(project: Project) -> tuple[bytes, str]:
 
 
 def _split(project: Project, planning_alpha: float = DEFAULT_ALPHA) -> dict:
-    """`sealed_eval.split_data` of the project's data file."""
+    """`sealed_eval.split_data` of the project's data file; for a project whose training data are by reference
+    (AN-42) `sealed_eval.seal_all`: the whole file is sealed."""
     raw, digest = _read_data(project)
+    if project.training_data is not None:
+        return sealed_eval.seal_all(raw, digest, planning_alpha=planning_alpha)
     return sealed_eval.split_data(raw, digest, planning_alpha=planning_alpha)
 
 
@@ -153,7 +156,12 @@ class IntakeSeal:
             return self._plan_round(sizes)
         planning_alpha = ctx.ledger.planning_alpha
         s = _split(ctx.project, planning_alpha)
-        if s["conclusive"]:
+        if ctx.project.training_data is not None:             # AN-42: the whole file is sealed, training is by reference
+            summary = (f"{s['n_unique']} distinct labelled examples will all be sealed for the final test; the "
+                       "training data are the user's own and the keeper holds only a hash of their statement"
+                       + (f"; the test can detect a gain of {s['mde']:.2g} or more." if s["conclusive"] else
+                          f"; the test will most likely be INCONCLUSIVE (it needs {s['n_needed']} examples)."))
+        elif s["conclusive"]:
             summary = (f"{s['n_unique']} distinct labelled examples: {s['n_sealed']} will be sealed for the final "
                        f"test and {len(s['train'])} are for training; the test can detect a gain of "
                        f"{s['mde']:.2g} or more.")
@@ -186,6 +194,7 @@ class IntakeSeal:
     def run(self, ctx: StageContext, decision: dict) -> dict[str, ArtifactRef]:
         if _keeper(ctx):
             return self._run_keeper(ctx, decision)
+        refuse_reference_in_process(ctx.project)
         planning_alpha = ctx.ledger.planning_alpha
         s = _split(ctx.project, planning_alpha)
         if not s["conclusive"] and decision.get("accept_inconclusive") is not True:
@@ -214,7 +223,9 @@ class IntakeSeal:
         """The keeper splits and seals (AN-6, AN-16); the records are the ones it returned. Too small data are refused
         by the keeper unless the user accepted an INCONCLUSIVE test."""
         raw, digest = _read_data(ctx.project)
-        res = ctx.trust.intake(raw, digest, accept_inconclusive=decision.get("accept_inconclusive") is True)
+        tr = ctx.project.training_data
+        extra = {} if tr is None else {"training": {**tr, "key_hashes": ctx.project.read_training_keys()}}
+        res = ctx.trust.intake(raw, digest, accept_inconclusive=decision.get("accept_inconclusive") is True, **extra)
         rows = res.get("train_rows") if isinstance(res, dict) else None
         summary, power = (res.get("sealed_summary"), res.get("power")) if isinstance(res, dict) else (None, None)
         if not (isinstance(rows, list) and isinstance(summary, dict) and isinstance(power, dict)
@@ -444,7 +455,7 @@ def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served:
                   evaluator: dict | None = None, signed_by: str = "prototype-unsigned", *,
                   clause: dict | None = None, generator_assets: dict | None = None,
                   environment_sha256: str | None = None, baseline_asset: str | None = None,
-                  sampler_schema_sha256: str | None = None) -> dict:
+                  sampler_schema_sha256: str | None = None, training_data: dict | None = None) -> dict:
     """`evaluator` is the `scorers.evaluator_entry` of the scorer; absent, exact match without parameters.
     `signed_by` is `KEEPER_SIGNED_BY` in keeper mode. `clause` replaces the superiority clause; only the keeper's
     campaign code passes it (the non-inferiority test of a regression set, design section 5.2 change 5, 5.6), and
@@ -488,6 +499,8 @@ def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served:
         reg["baseline_asset"] = baseline_asset
     if sampler_schema_sha256 is not None:
         reg["sampler_schema_sha256"] = sampler_schema_sha256
+    if training_data is not None:                  # AN-42: `{manifest_sha256, size, n_files, items_public}`
+        reg["training_data"] = dict(training_data)
     return reg
 
 
@@ -578,8 +591,14 @@ class Preregister:
             raise _refuse7("inputs.base_model.generator", f"no installed scenario pack serves the generator {gen!r}",
                            "install the scenario pack that serves the base model, or fix the model reference")
         dep = _deployment(ctx)
+        sealed = _sealed_summary(ctx)
+        if not _keeper(ctx) and pack in scenario_training_declarations():
+            raise _refuse("AN-42", "inputs.base_model.generator", "the pack declares training data by reference, and "
+                          "the in-process trust backend protects nothing", "run the project under a keeper")
         base_sha, extra = capability_registration(ctx, scenario_batch_generators().get(gen), dep["sampler"],
                                                   ctx.inputs["base_model"].sha256)
+        if sealed.get("training_data") is not None:                   # AN-42, from the keeper's intake
+            extra["training_data"] = {**sealed["training_data"], "items_public": sealed.get("items_public") is True}
         base = _registration(v, item_hash, dep, base_sha, (pack, gen),
                              scorers.evaluator_entry(spec, params),
                              KEEPER_SIGNED_BY if _keeper(ctx) else "prototype-unsigned", **extra)
@@ -663,7 +682,7 @@ def _scenario_entry_points() -> list[Any]:
 # mutable `generators` dict is copied once and never re-read. Enforcement against hostile in-process code comes with
 # the step-2 keeper, which runs the sealed evaluation outside the stages' process.
 _SCENARIO_SNAPSHOT: tuple[MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
-                          MappingProxyType, MappingProxyType] | None = None
+                          MappingProxyType, MappingProxyType, MappingProxyType] | None = None
 
 
 def _reset_scenario_snapshot() -> None:
@@ -673,9 +692,10 @@ def _reset_scenario_snapshot() -> None:
 
 
 def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
-                                  MappingProxyType, MappingProxyType]:
+                                  MappingProxyType, MappingProxyType, MappingProxyType]:
     """(generator name -> function, generator name -> pack name, scorer name -> (pack name, declaration), batch
-    generator name -> `BatchGenerator`, sampler kind -> (pack name, frozen schema), sampler kind -> schema sha256)
+    generator name -> `BatchGenerator`, sampler kind -> (pack name, frozen schema), sampler kind -> schema sha256, pack
+    name -> training data declaration, for packs that declare `training_data: "reference"`)
     of every installed scenario pack, loaded once per process and frozen; the
     pack names cover per-item and batch generators alike. A pack that fails to load, has no `generators` mapping of
     callables or reuses a generator name is refused (`AN-8`) without echoing its message; a pack whose
@@ -692,6 +712,7 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
     pack_scorers: dict[str, tuple[str, MappingProxyType]] = {}
     kinds: dict[str, tuple[str, MappingProxyType]] = {}
     kind_hashes: dict[str, str] = {}
+    training_decls: dict[str, Any] = {}
     for ep in _scenario_entry_points():
         try:
             pack = ep.load()
@@ -738,6 +759,9 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
                 raise _refuse("AN-17", f"entry point {ep.name}", f"scorer {name!r} is provided by two scenario packs",
                               "give each pack scorer a unique name")
             pack_scorers[name] = (ep.name, MappingProxyType(dict(decl)))
+        decl = trainingref.read_declaration(ep.name, pack)       # AN-42
+        if decl is not None:
+            training_decls[ep.name] = decl
         schemas = getattr(pack, "sampler_schemas", None)      # AN-39: validated and frozen when the packs load
         schemas = {} if schemas is None else schemas
         if not isinstance(schemas, Mapping):
@@ -749,7 +773,8 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
             kinds[kind] = (ep.name, samplerkinds.freeze(plain))
             kind_hashes[kind] = samplerkinds.schema_sha256(plain)
     _SCENARIO_SNAPSHOT = (MappingProxyType(fns), MappingProxyType(packs), MappingProxyType(pack_scorers),
-                          MappingProxyType(batches), MappingProxyType(kinds), MappingProxyType(kind_hashes))
+                          MappingProxyType(batches), MappingProxyType(kinds), MappingProxyType(kind_hashes),
+                          MappingProxyType(training_decls))
     return _SCENARIO_SNAPSHOT
 
 
@@ -765,6 +790,21 @@ def scenario_batch_generators() -> Mapping[str, BatchGenerator]:
 def scenario_sampler_schemas() -> Mapping[str, tuple[str, Mapping]]:
     """Sampler kind -> (pack name, frozen schema) of the installed scenario packs (AN-39)."""
     return _scenario_snapshot()[4]
+
+
+def scenario_training_declarations() -> Mapping[str, Mapping]:
+    """Pack name -> `{overlap_key, public_items_sha256}` of the installed packs that declare `training_data:
+    "reference"` (AN-42); a pack that declares nothing, or `intake`, is not in it."""
+    return _scenario_snapshot()[6]
+
+
+def refuse_reference_in_process(project: Project) -> None:
+    """AN-42: a project whose training data are by reference exists under the keeper only (the in-process backend
+    protects nothing, and only the keeper checks the overlap)."""
+    if project.training_data is not None:
+        raise _refuse("AN-42", "project.training_data", "this project's training data are by reference, and the "
+                      "in-process trust backend protects nothing; the keeper's overlap check is the only one",
+                      "run the project under a keeper (`gatedtrain keeper serve`)")
 
 
 def sampler_schema_sha256(kind: str) -> str:

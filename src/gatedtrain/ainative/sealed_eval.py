@@ -185,6 +185,23 @@ def split_data(raw: bytes, digest: str, *, planning_alpha: float, train_only: fr
             "sealed_input_hashes": [r["ihash"] for r in sealed]}
 
 
+def seal_all(raw: bytes, digest: str, *, planning_alpha: float) -> dict:
+    """The whole data file as the sealed set (AN-42, training data by reference): no split and no training part. The
+    shape is `split_data`'s with `train` empty and `released` nothing; the power statement compares the file's size
+    with the plan's n (`gates.plan` at the file's size), without the share a split leaves to training. A new function,
+    not a flag, so the split's tests stay."""
+    unique, removed = dedup(parse_rows(raw))
+    n = len(unique)
+    pilot = {"sigma": PILOT_SIGMA, "source": PILOT_SOURCE}
+    clause = power_clause(planning_alpha)
+    needed = gates.plan(clause, pilot, n_available=n)["n_required"]
+    achieved = gates.plan(clause, pilot, n_available=n)["mde"]
+    return {"digest": digest, "n_unique": n, "n_removed": removed, "n_needed": needed, "n_sealed": n,
+            "mde": achieved, "conclusive": n >= needed, "more": max(0, needed - n),
+            "sealed": _rows(unique), "train": [], "input_hashes": [r["ihash"] for r in unique],
+            "sealed_input_hashes": [r["ihash"] for r in unique]}
+
+
 def _order(unique: list[dict], digest: str, train_only: frozenset[str]) -> list[dict]:
     """The rows that may be sealed, in the split's hash order (`sha256(digest:ihash)`)."""
     eligible = [r for r in unique if r["ihash"] not in train_only] if train_only else unique

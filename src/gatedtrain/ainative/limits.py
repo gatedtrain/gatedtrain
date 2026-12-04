@@ -28,3 +28,10 @@ MAX_PREDICTIONS_BYTES = 256 * MIB
 # 8 is twice the four samples per item its sampled-decoding example uses (05 §18.12.4), and the time budget of the
 # registration bounds the work further. A trust constant, like the others here: not a setting.
 MAX_SAMPLED_DRAWS = 8
+
+# The most hashed example keys one `intake` op may carry for a project whose training data are by reference (AN-42),
+# and the most bytes of their canonical JSON. The design names the two constants and leaves their values to the
+# implementation: 200,000 keys at 71 bytes is 14.2 MB, inside 16 MiB and far inside the request cap
+# (`MAX_REQUEST_BYTES`) next to a sealed-item file of up to `MAX_DATA_BYTES`. A trust constant: not a setting.
+MAX_OVERLAP_KEYS = 200_000
+MAX_OVERLAP_KEY_BYTES = 16 * MIB

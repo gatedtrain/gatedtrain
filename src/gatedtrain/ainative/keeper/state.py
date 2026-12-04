@@ -130,7 +130,7 @@ from ...registration import check_contents, check_deployment, resolved_evaluator
 # The largest GPU budget or estimate a campaign takes: 0.7.1's ceiling for the host file's `gpu_cap_h` (more than one
 # 8-GPU node can burn in a year), so a campaign budget above it bounds nothing; a larger value is refused (AN-37).
 from ...ext.launch import MAX_GPU_CAP_H
-from .. import alpha_investing as ai, image_provenance, samplerkinds, scorers, sealed_eval, signing
+from .. import alpha_investing as ai, image_provenance, samplerkinds, scorers, sealed_eval, signing, trainingref
 from ..campaign_rules import (DEFAULT_MAX_CONSECUTIVE_FAILS, DEFAULT_MAX_ROUNDS, HARD_CEILING, RULE as CAMPAIGN_RULE,
                               MAX_FILE_NAME_CHARS, Caps, admit_round, plain_file_name, r_can_fund)
 from ..batch import BatchGenerator, BatchRunner
@@ -140,7 +140,7 @@ from ..limits import MAX_DATA_TEXT
 from ..trust_stages import (KEEPER_SIGNED_BY, MAX_DATA_BYTES, MAX_MARGIN, SCHEMA_POWER, SCHEMA_REPORT,
                             SCHEMA_SEALED_SUMMARY, _registration, custom_kind, registered_base, registered_generator,
                             sampler_schema_sha256, scenario_batch_generators, scenario_generators, scenario_pack_of,
-                            scenario_sampler_schemas)
+                            scenario_sampler_schemas, scenario_training_declarations)
 from . import envcheck, modes, texts
 from . import protocol
 from .protocol import RefusedAfterSpend
@@ -571,10 +571,12 @@ class KeeperState:
         return rec
 
     def intake(self, project_id: str, raw: bytes, data_sha256: str, *, accept_inconclusive: bool = False,
-               peer_uid: int | None = None) -> dict:
+               training: dict | None = None, peer_uid: int | None = None) -> dict:
         """Split and seal the data file (AN-16); returns `{sealed_id, train_rows, sealed_summary, power, reused}`.
         New data whose split would most likely be INCONCLUSIVE are refused (AN-6) unless `accept_inconclusive`,
-        before anything is stored, so the same rows plus more can be taken in afterwards."""
+        before anything is stored, so the same rows plus more can be taken in afterwards. With `training` (AN-42: the
+        hashed key list of the user's training examples and their manifest) the whole file is sealed, with no split and
+        no training part, after the keeper's own overlap check; no argument accepts an overlap."""
         with self._mutex:
             doc = self._project(project_id)
             if not isinstance(accept_inconclusive, bool):
@@ -587,6 +589,7 @@ class KeeperState:
             if sha256_bytes(raw) != data_sha256:
                 raise _problem("AN-16", "data_sha256", "the data received do not have the sha256 that was sent",
                                "send the data file and its sha256 unchanged")
+            ref = self._check_training(training) if training is not None else None
             if doc["data_sha256"] is not None:
                 if doc["data_sha256"] != data_sha256:
                     raise _problem("AN-16", "data", "this project has already taken in another data file",
@@ -595,6 +598,7 @@ class KeeperState:
                 if rec is None:
                     raise _damaged(f"{self._project_rel(project_id)}/project.json")
                 self._intake_guard(doc, rec)
+                self._check_reference_mode(rec, ref)
                 self._begin(project_id, rec["sealed_id"], peer_uid, enforce=True)       # AN-28
                 self._check_set(rec["sealed_id"])
                 return self._intake_result(rec, doc["reused"])
@@ -604,12 +608,21 @@ class KeeperState:
                 if self._closed(rec["sealed_id"]):
                     raise _problem("AN-16", "data", "the sealed set of these data was closed by a report",
                                    NEW_DATA_FIX)
+                self._check_reference_mode(rec, ref)
                 reused = rec["first_project_id"] != project_id
+                if ref is not None and reused:               # this project's own list: its own overlap check
+                    self._refuse_overlap(*self._overlap(
+                        [item["input"] for item in self._items(rec["sealed_id"])], ref))
             else:
-                rec = self._seal_new(project_id, raw, data_sha256, accept_inconclusive)
+                if ref is not None:
+                    rec = self._seal_reference(project_id, raw, data_sha256, accept_inconclusive, ref)
+                else:
+                    rec = self._seal_new(project_id, raw, data_sha256, accept_inconclusive)
                 reused = False
             self._begin(project_id, rec["sealed_id"], peer_uid, enforce=True)     # AN-28: before the project takes it
             doc.update(data_sha256=data_sha256, sealed_id=rec["sealed_id"], reused=reused)
+            if ref is not None:
+                doc["training_data"] = ref["record"]
             self._save_project(doc)
             self._check_set(rec["sealed_id"])
             return self._intake_result(rec, reused)
@@ -2041,6 +2054,7 @@ class KeeperState:
             raise _problem("AN-7", "registration.clause", "the keeper takes a registration with one clause",
                            "register one superiority clause")
         campaign = regression is not None or closing is not None or doc.get("enrolment") is not None
+        self._check_training_reference(doc, rec, reg, campaign=campaign)
         self._check_sampler_kind(doc, reg, campaign=campaign)
         self._check_generator_assets(reg, campaign=campaign)
         if regression is None and clause.get("type") != "superiority":
@@ -2120,6 +2134,140 @@ class KeeperState:
                            "is an amendment (attempts differ only in the candidate)",
                            f"register it with post_hoc true and amends {latest}")
         return digest, spec
+
+    # ---- training data by reference (AN-42) -----------------------------------------------------------------------
+
+    _TRAINING_KEYS = frozenset({"manifest_sha256", "size", "n_files", "overlap_key", "public_items_sha256",
+                                "key_hashes"})
+
+    @classmethod
+    def _check_training(cls, training: Any) -> dict:
+        """The intake op's training statement: exact fields, whole numbers, a field name or None, a public hash or
+        None, and a sorted key list within the caps whose hash is the manifest the project holds."""
+        def bad(message: str) -> Refused:
+            return _problem("AN-42", "training", message, "send the statement the project holds (its manifest, the "
+                            "hashed key list and the pack's key and public hash)")
+        if not (isinstance(training, dict) and set(training) == cls._TRAINING_KEYS):
+            raise bad("the training statement is not {manifest_sha256, size, n_files, overlap_key, "
+                      "public_items_sha256, key_hashes}")
+        for key in ("size", "n_files"):
+            if isinstance(training[key], bool) or not isinstance(training[key], int) or training[key] < 0:
+                raise bad(f"{key} is not a whole number from 0")
+        field = training["overlap_key"]
+        if field is not None and not (isinstance(field, str) and trainingref.FIELD_RE.fullmatch(field)):
+            raise bad("overlap_key is not a field name or null")
+        public = training["public_items_sha256"]
+        if public is not None and not (isinstance(public, str) and trainingref.SHA_RE.fullmatch(public)):
+            raise bad("public_items_sha256 is not sha256:<64 hex> or null")
+        try:
+            sha, _ = trainingref.manifest(training["key_hashes"])
+        except ValueError as exc:
+            raise bad(str(exc)) from None
+        if sha != training["manifest_sha256"]:
+            raise bad("the key list does not have the manifest hash the project holds")
+        return {"record": {k: training[k] for k in ("manifest_sha256", "size", "n_files")}, "keys": training["key_hashes"],
+                "field": field, "public": public}
+
+    @staticmethod
+    def _check_reference_mode(rec: dict, ref: dict | None) -> None:
+        """A sealed set made by reference and one made by a split are not interchangeable, in either direction."""
+        if (rec.get("training_data") is not None) != (ref is not None):
+            raise _problem("AN-42", "training", "these data were sealed " + ("with" if ref is None else "without") +
+                           " the user's training statement, so they cannot be taken in the other way",
+                           "send the same kind of intake that sealed them, or " + NEW_DATA_FIX)
+
+    @staticmethod
+    def _overlap(inputs: list, ref: dict) -> tuple[int, int, str]:
+        try:
+            checked, over = trainingref.overlap(inputs, ref["keys"], ref["field"])
+        except ValueError:
+            raise _problem("AN-42", "data", "a sealed input has no key field the pack's overlap_key names",
+                           "check the pack's overlap_key against the data") from None
+        return checked, over, trainingref.key_name(ref["field"])
+
+    @staticmethod
+    def _refuse_overlap(checked: int, over: int, _key: str) -> None:
+        if over:
+            raise _problem("AN-42", "data", f"{over} of the {checked} sealed inputs have a key in the training "
+                           "statement; this keeper has no way to accept an overlap",
+                           "remove those items from one side and take in new data")
+
+    def _seal_reference(self, project_id: str, raw: bytes, data_sha256: str, accept_inconclusive: bool,
+                        ref: dict) -> dict:
+        """Seal the whole data file (AN-42): AN-16's rule that an input the training side has seen is never sealed
+        (released inputs and earlier sealed ones, by count), the keeper's overlap check, the power statement at the
+        file's size; nothing is stored before every refusal."""
+        s = sealed_eval.seal_all(raw, data_sha256, planning_alpha=PLANNING_ALPHA)
+        inputs = set(s["input_hashes"])
+        released, again = len(inputs & self._released), len(inputs & self._sealed)
+        if released or again:
+            raise _problem("AN-16", "data", f"{released} of the {len(inputs)} distinct inputs were released as training "
+                           f"in an earlier intake and {again} were sealed in an earlier sealed set (the item is the "
+                           "input; a changed label or order does not make it new)", NEW_DATA_FIX)
+        checked, over, key = self._overlap([r["input"] for r in s["sealed"]], ref)
+        self._refuse_overlap(checked, over, key)
+        if not s["conclusive"] and not accept_inconclusive:
+            raise _problem("AN-6", "accept_inconclusive",
+                           f"the data are too small: the final test will most likely be INCONCLUSIVE "
+                           f"({s['n_sealed']} sealed examples, {s['n_needed']} needed); about {s['more']} more "
+                           "labelled examples would make it conclusive",
+                           "add labelled examples, or send accept_inconclusive true to go on")
+        items = canonical_json(s["sealed"])
+        sealed_id = sha256_bytes(items)
+        self._write(f"sets/{_hex(sealed_id)}/items.json", items)
+        public = ref["public"] is not None and ref["public"] == data_sha256     # the declared hash decides; no flag
+        record = dict(ref["record"])
+        rec = {"schema": SCHEMA_INTAKE, "schema_version": STATE_SCHEMA_VERSION, "data_sha256": data_sha256,
+               "sealed_id": sealed_id, "first_project_id": project_id, "utc": _utc_now(), "train_rows": [],
+               "sealed_summary": {"n": s["n_sealed"], "manifest_sha256": sealed_id, "label_counts": {},
+                                  "label_counts_other": s["n_sealed"], "training_data": record,
+                                  "items_public": public},
+               "power": {**sealed_eval.power_record(s, planning_alpha=PLANNING_ALPHA),
+                         "planning_alpha": PLANNING_ALPHA},
+               "training_data": record, "overlap": {"key": key, "n_checked": checked, "n_overlap": over},
+               "items_public": public, "sealed_input_hashes": sorted(inputs), "released_input_hashes": []}
+        self._write_json(f"intakes/{_hex(data_sha256)}.json", rec)       # the commit point
+        self._index_intake(rec)
+        return rec
+
+    def _check_training_reference(self, doc: dict, rec: dict, reg: dict, *, campaign: bool) -> None:
+        """AN-42 at `register`: the pack's declaration and the sealed set agree in both directions (the intake stage
+        stated the training statement; the pack is named only now), and a by-reference registration carries the
+        keeper's own record. A campaign takes no project of this kind."""
+        def refuse(field: str, message: str, fix: str) -> None:
+            raise _problem("AN-42", f"registration.{field}", message, fix)
+        if campaign:
+            if "training_data" in reg or rec.get("training_data") is not None:
+                refuse("training_data", "a campaign takes no project whose training data are by reference",
+                       "run the pack as a project")
+            return
+        served = registered_generator(reg)
+        decl = scenario_training_declarations().get(served[0]) if served else None
+        by_reference = rec.get("training_data") is not None
+        if (decl is not None) != by_reference:
+            refuse("training_data", "the pack " + ("declares" if decl is not None else "does not declare") +
+                   " training data by reference and the sealed set was " +
+                   ("sealed with a split" if decl is not None else "sealed by reference"),
+                   "take in the data the way the pack declares, or " + NEW_DATA_FIX)
+        if not by_reference:
+            if "training_data" in reg:
+                refuse("training_data", "the registration holds training_data and the set was sealed with a split",
+                       "remove `training_data`")
+            return
+        mine = doc.get("training_data")
+        got = reg.get("training_data")
+        if not isinstance(got, dict) or mine != {k: got.get(k) for k in ("manifest_sha256", "size", "n_files")}:
+            refuse("training_data", "the registered training_data is not the statement this project's intake took "
+                   "(manifest, size, files)", "build the registration with `preregister`")
+        if got.get("items_public") is not rec["items_public"]:
+            refuse("training_data.items_public", "items_public is not what the keeper's intake recorded",
+                   "build the registration with `preregister`")
+        if rec["overlap"]["key"] != trainingref.key_name(decl["overlap_key"]):
+            refuse("overlap_key", "the pack's overlap_key is not the key the intake's overlap check used",
+                   "take in the data again with the pack's key (new data)")
+        if (decl["public_items_sha256"] == rec["data_sha256"]) is not rec["items_public"]:
+            refuse("training_data.items_public", "the pack's declared public hash and the intake's items_public "
+                   "disagree about whether the sealed file is the public benchmark", NEW_DATA_FIX)
 
     # ---- sampler kinds (AN-39) ------------------------------------------------------------------------------------
 
