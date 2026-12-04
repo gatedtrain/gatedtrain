@@ -215,9 +215,9 @@ def _generator_assets(keeper: Keeper, project: str | None, args: dict, peer: int
     if keeper.state is None:
         raise protocol.refused("state", "this keeper serves no state", "start the keeper with `keeper serve`")
     names = _args(args, ("names",))["names"]
-    if not (isinstance(names, list) and names and all(isinstance(n, str) for n in names)):
-        raise protocol.refused("args.names", "names is not a non-empty list of asset names",
-                               "send the asset names the generator declares")
+    if not (isinstance(names, list) and all(isinstance(n, str) for n in names)):
+        raise protocol.refused("args.names", "names is not a list of asset names (empty: a project with no assets "
+                               "asks for the environment hash only)", "send the asset names the generator declares")
     return keeper.state.generator_assets(names)
 
 

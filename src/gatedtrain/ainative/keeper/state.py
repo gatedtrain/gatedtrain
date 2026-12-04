@@ -130,7 +130,7 @@ from ...registration import check_contents, check_deployment, resolved_evaluator
 # The largest GPU budget or estimate a campaign takes: 0.7.1's ceiling for the host file's `gpu_cap_h` (more than one
 # 8-GPU node can burn in a year), so a campaign budget above it bounds nothing; a larger value is refused (AN-37).
 from ...ext.launch import MAX_GPU_CAP_H
-from .. import alpha_investing as ai, image_provenance, scorers, sealed_eval, signing
+from .. import alpha_investing as ai, image_provenance, samplerkinds, scorers, sealed_eval, signing
 from ..campaign_rules import (DEFAULT_MAX_CONSECUTIVE_FAILS, DEFAULT_MAX_ROUNDS, HARD_CEILING, RULE as CAMPAIGN_RULE,
                               MAX_FILE_NAME_CHARS, Caps, admit_round, plain_file_name, r_can_fund)
 from ..batch import BatchGenerator, BatchRunner
@@ -138,8 +138,9 @@ from ..alpha_investing import PLANNING_ALPHA
 from ..project import _utc_now, _write_atomic
 from ..limits import MAX_DATA_TEXT
 from ..trust_stages import (KEEPER_SIGNED_BY, MAX_DATA_BYTES, MAX_MARGIN, SCHEMA_POWER, SCHEMA_REPORT,
-                            SCHEMA_SEALED_SUMMARY, _registration, registered_base, registered_generator,
-                            scenario_batch_generators, scenario_generators, scenario_pack_of)
+                            SCHEMA_SEALED_SUMMARY, _registration, custom_kind, registered_base, registered_generator,
+                            sampler_schema_sha256, scenario_batch_generators, scenario_generators, scenario_pack_of,
+                            scenario_sampler_schemas)
 from . import envcheck, modes, texts
 from . import protocol
 from .protocol import RefusedAfterSpend
@@ -949,6 +950,9 @@ class KeeperState:
         """A deployment given at `campaign_open`, in the pinned form (`_deployment`), checked with the registration's
         sampler and seed rules (`registration.check_deployment`); refused under the campaign rule naming the first
         problem (its own rule in the message)."""
+        if isinstance(dep, dict) and custom_kind(dep.get("sampler")) is not None:
+            raise _problem(CAMPAIGN_RULE, "deployment.sampler.kind", "a campaign takes no pack that declares a sampler "
+                           "kind (AN-39)", "open the campaign with an LLM sampler")
         problems = check_deployment(dep)
         if problems:
             p = problems[0]
@@ -2036,8 +2040,9 @@ class KeeperState:
         if not isinstance(clause, dict):
             raise _problem("AN-7", "registration.clause", "the keeper takes a registration with one clause",
                            "register one superiority clause")
-        self._check_generator_assets(reg, campaign=regression is not None or closing is not None
-                                     or doc.get("enrolment") is not None)
+        campaign = regression is not None or closing is not None or doc.get("enrolment") is not None
+        self._check_sampler_kind(doc, reg, campaign=campaign)
+        self._check_generator_assets(reg, campaign=campaign)
         if regression is None and clause.get("type") != "superiority":
             raise _problem("AN-7", "registration.clause.type", "the keeper takes one superiority clause from a "
                            "project; a non-inferiority test runs only as a campaign's own regression check",
@@ -2116,6 +2121,69 @@ class KeeperState:
                            f"register it with post_hoc true and amends {latest}")
         return digest, spec
 
+    # ---- sampler kinds (AN-39) ------------------------------------------------------------------------------------
+
+    def _check_sampler_kind(self, doc: dict, reg: dict, *, campaign: bool) -> None:
+        """AN-39 at `register`: a sampler without `kind`, or with `kind: llm`, is today's (checked as before). Another
+        kind is one an installed pack declares: its schema hash is the registered one, its keys, types and bounds hold,
+        the generator is a batch generator of that pack, the evaluation seeds fit its determinism and `max_draws`, and
+        the time budget `n_sealed * passes * seconds_per_item_seed` fits the generator's time limit (one more pass for
+        the control run of a `seed_free` kind). A campaign takes no pack that declares a kind."""
+        kind = custom_kind(reg.get("sampler"))
+        if kind is None:
+            return
+
+        def refuse(field: str, message: str, fix: str) -> None:
+            raise _problem("AN-39", field, message, fix)
+        if campaign:
+            refuse("registration.sampler.kind", "a campaign takes no pack that declares a sampler kind",
+                   "run the pack as a project, or use a pack without sampler kinds")
+        found = scenario_sampler_schemas().get(kind)
+        if found is None:
+            refuse("registration.sampler.kind", f"no installed scenario pack declares the sampler kind {kind!r}",
+                   "install the scenario pack that declares it, or register the LLM sampler")
+        pack_name, schema = found
+        if reg.get("sampler_schema_sha256") != sampler_schema_sha256(kind):
+            refuse("registration.sampler_schema_sha256", "the registered sampler_schema_sha256 is not the hash of the "
+                   "installed pack's declared schema (the pack changed since the registration was built)",
+                   "build the registration again with `preregister`")
+        problems = samplerkinds.check_sampler(reg["sampler"], schema)
+        if problems:
+            raise Refused(problems)
+        served = registered_generator(reg)
+        gen = scenario_batch_generators().get(served[1]) if served else None
+        if gen is None or served[0] != pack_name:
+            refuse("registration.base_model.generator", "a sampler kind needs a batch generator of the pack that "
+                   "declares it", "register the pack's batch generator")
+        seeds = (reg.get("clause") or {}).get("eval_seeds")
+        if not (isinstance(seeds, list) and seeds):
+            refuse("registration.clause.eval_seeds", "the registration has no evaluation seeds", "register seeds")
+        seed_free = schema["determinism"] == samplerkinds.SEED_FREE
+        if seed_free and len(seeds) != 1:
+            refuse("registration.clause.eval_seeds", f"a seed_free sampler kind has exactly one evaluation seed (AN-26's "
+                   "control-seed check runs on it)", "register one evaluation seed")
+        if len(seeds) > schema["max_draws"]:
+            refuse("registration.clause.eval_seeds", f"{len(seeds)} evaluation seeds are more than the pack's "
+                   f"max_draws of {schema['max_draws']} for this kind", f"register at most {schema['max_draws']} seeds")
+        passes = len(seeds) + (1 if seed_free else 0)
+        n = len(self._items(doc["sealed_id"]))
+        need = n * passes * schema["seconds_per_item_seed"]
+        if need > gen.time_limit_s:
+            refuse("registration.sampler.kind", f"{n} items x {passes} passes x the pack's seconds_per_item_seed of "
+                   f"{schema['seconds_per_item_seed']:g} s is {need:g} s, more than the generator's time limit of "
+                   f"{gen.time_limit_s} s; the attempt could not finish and would spend alpha",
+                   "register fewer seeds, or ask the pack's owner for a longer time limit")
+
+    @staticmethod
+    def _seed_free(full: dict) -> bool | None:
+        """The determinism of a registered sampler kind as the installed pack declares it (True for `seed_free`), or
+        None for the LLM sampler, whose control check keys on `decoding: greedy`."""
+        kind = custom_kind(full.get("sampler"))
+        found = scenario_sampler_schemas().get(kind) if kind is not None else None
+        if kind is None:
+            return None
+        return True if found is None else found[1]["determinism"] == samplerkinds.SEED_FREE
+
     # ---- generator assets (AN-38) ---------------------------------------------------------------------------------
 
     def _asset_view(self, names: tuple[str, ...]) -> dict[str, str]:
@@ -2127,6 +2195,8 @@ class KeeperState:
     def generator_assets(self, names: list[str]) -> dict:
         """The manifest hash the keeper holds for each named asset and its environment hash (the read-only op that
         `preregister` uses to build `generator_assets` and `environment_sha256`); Refused (AN-38) for an unlocked name."""
+        if not names:                       # a project that uses a sampler kind only: just the environment hash
+            return {"generator_assets": {}, "environment_sha256": self.environment_sha256, "records": []}
         held = self._asset_view(tuple(names))
         records = self.inference.asset_records(list(names))
         return {"generator_assets": held, "environment_sha256": self.environment_sha256, "records": records}
@@ -2145,11 +2215,18 @@ class KeeperState:
         that identifies the base model. A campaign takes no pack that declares assets."""
         gen, declared = self._declared_assets(reg)
         keys = [k for k in ("generator_assets", "environment_sha256", "baseline_asset") if k in reg]
+        kind_used = custom_kind(reg.get("sampler")) is not None
 
         def refuse(field: str, message: str, fix: str) -> None:
             raise _problem("AN-38", f"registration.{field}", message, fix)
         if not declared:
-            if keys:
+            if kind_used:                    # a sampler kind: the environment hash, and no assets
+                for key in ("generator_assets", "baseline_asset"):
+                    if key in reg:
+                        refuse(key, f"the registered generator declares no assets, so `{key}` has no meaning",
+                               f"remove `{key}`")
+                self._check_environment_hash(reg)
+            elif keys:
                 refuse(keys[0], f"the registered generator declares no assets, so `{keys[0]}` has no meaning",
                        f"remove `{keys[0]}`")
             return
@@ -2168,10 +2245,7 @@ class KeeperState:
             if held[name] != given[name]:
                 refuse(f"generator_assets.{name}", f"the manifest registered for asset {name!r} is not the one the "
                        "keeper holds", "register the manifest hash the keeper reports (preregister asks it)")
-        if reg.get("environment_sha256") is None or reg["environment_sha256"] != self.environment_sha256:
-            refuse("environment_sha256", "the registered environment_sha256 is not the keeper's environment hash "
-                   "(a pack upgrade or a changed script since the registration was built)",
-                   "build the registration again with `preregister`")
+        self._check_environment_hash(reg)
         if reg.get("baseline_asset") != gen.baseline_asset:
             refuse("baseline_asset", "the registered baseline_asset is not the one the generator declares",
                    "register the base_weights asset the pack names, or none when it names none")
@@ -2194,6 +2268,13 @@ class KeeperState:
                            "a base_weights asset (design 05 §18.13.1 does not say how the container sees it)",
                            "use a baseline that lists model files")
 
+    def _check_environment_hash(self, reg: dict) -> None:
+        """AN-38: a project that uses a capability of revision 31 registers the keeper's environment hash."""
+        if reg.get("environment_sha256") is None or reg["environment_sha256"] != self.environment_sha256:
+            raise _problem("AN-38", "registration.environment_sha256", "the registered environment_sha256 is not the "
+                           "keeper's environment hash (a pack upgrade or a changed script since the registration was "
+                           "built)", "build the registration again with `preregister`")
+
     def _check_assets_for_evaluate(self, full: dict, gen: BatchGenerator | None) -> None:
         """AN-38, before the grant: the registered assets and environment hash are the generator's and the keeper's
         now. (The stat comparison of the directories is `inference.ready`'s.)"""
@@ -2204,6 +2285,11 @@ class KeeperState:
             if registered is not None:
                 raise _problem("AN-38", "registration.generator_assets", "the registration holds assets and the "
                                "installed generator declares none", "register again")
+            if custom_kind(full.get("sampler")) is not None and \
+                    full.get("environment_sha256") != self.environment_sha256:
+                raise _problem("AN-38", "registration.environment_sha256", "the keeper's environment hash is not the "
+                               "registered environment_sha256 (a pack upgrade may have changed the sampler kind's "
+                               "schema); this costs no alpha", "build the registration again with `preregister`")
             return
         if not isinstance(registered, dict) or set(registered) != set(gen.assets):
             raise _problem("AN-38", "registration.generator_assets", "the registered assets are not the installed "
@@ -2801,7 +2887,8 @@ class KeeperState:
         self.inference.last_run = None
         try:
             records = sealed_eval.score_arm(items, None, rec, full, score, score_range=spec.score_range,
-                                            scorer_name=spec.name, batch=batch, runner=self.inference)
+                                            scorer_name=spec.name, batch=batch, runner=self.inference,
+                                            seed_free=self._seed_free(full))
         finally:                       # a crashed container counts too: the settle signs what ran
             run = self.inference.last_run
             if run is not None:

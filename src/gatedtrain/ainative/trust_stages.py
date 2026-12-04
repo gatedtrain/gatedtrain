@@ -54,7 +54,7 @@ from .. import ANALYSIS_CODE_VERSION, gates
 from ..canonical import sha256_bytes
 from ..errors import Problem, Refused
 from ..registration import check_contents, resolved_evaluator_hash
-from . import alpha_investing, image_provenance, scorers, sealed_eval, signing
+from . import alpha_investing, image_provenance, samplerkinds, scorers, sealed_eval, signing
 from .batch import BatchGenerator
 from .keeper import modes, texts as keeper_texts
 from .project import ArtifactRef, Project, _refuse_links, _utc_now, _write_atomic
@@ -313,13 +313,16 @@ def _metric(decision: dict) -> dict:
     return {"scorer": scorer, "direction": direction, "margin": float(margin)}
 
 
-def keeper_confirmation(decision: dict, n_sealed: int) -> tuple[dict, str]:
+def keeper_confirmation(decision: dict, n_sealed: int, sampling: str | None = None) -> tuple[dict, str]:
     """AN-18: what `gatedtrain keeper confirm` asks the keeper to record for a preregister decision (its `scorer`,
     `scorer_params` and `margin`; the direction is the scorer's) and the plan sentence it shows first, the one
-    `preregister` states in keeper mode. The keeper matches a registration against exactly these values."""
+    `preregister` states in keeper mode. The keeper matches a registration against exactly these values. `sampling`
+    (AN-39): the clause that names a pack's sampler kind, its determinism, every value and the samples per item."""
     v = _metric(decision)
     _, params = _scorer(decision)
     sentence = _sentence({**v, "alpha": alpha_investing.PLANNING_ALPHA}, n_sealed, keeper=True)
+    if sampling:
+        sentence = f"{sentence.rstrip('.')}; {sampling}."
     return {"scorer": v["scorer"], "scorer_params": params, "direction": v["direction"], "margin": v["margin"]}, \
         sentence
 
@@ -383,6 +386,20 @@ def _deployment(ctx: StageContext) -> dict:
     return {"sampler": dep["sampler"], "eval_seeds": seeds}
 
 
+def custom_kind(sampler: Any) -> str | None:
+    """The sampler's non-LLM kind (AN-39), or None for today's LLM sampler (no `kind`, or `kind: llm`)."""
+    kind = sampler.get("kind") if isinstance(sampler, dict) else None
+    return None if kind in (None, samplerkinds.LLM_KIND) else kind
+
+
+def _sampling_clause(dep: dict) -> str | None:
+    """The confirmation clause of a deployment whose sampler is a pack's kind, else None (an unknown kind is refused
+    by `preregister` itself)."""
+    kind = custom_kind(dep.get("sampler"))
+    found = scenario_sampler_schemas().get(kind) if kind is not None else None
+    return None if found is None else samplerkinds.clause(dep["sampler"], found[1], dep["eval_seeds"])
+
+
 def registered_base(full: dict) -> str | None:
     """The `sha256:<hex>` of the base model reference a registration binds (the `base_model` field)."""
     bm = full.get("base_model")
@@ -393,14 +410,16 @@ def registered_base(full: dict) -> str | None:
 def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served: tuple[str, str] | None = None,
                   evaluator: dict | None = None, signed_by: str = "prototype-unsigned", *,
                   clause: dict | None = None, generator_assets: dict | None = None,
-                  environment_sha256: str | None = None, baseline_asset: str | None = None) -> dict:
+                  environment_sha256: str | None = None, baseline_asset: str | None = None,
+                  sampler_schema_sha256: str | None = None) -> dict:
     """`evaluator` is the `scorers.evaluator_entry` of the scorer; absent, exact match without parameters.
     `signed_by` is `KEEPER_SIGNED_BY` in keeper mode. `clause` replaces the superiority clause; only the keeper's
     campaign code passes it (the non-inferiority test of a regression set, design section 5.2 change 5, 5.6), and
     the keeper refuses a project's registration whose clause is not superiority (AN-7). `generator_assets`,
     `environment_sha256` and `baseline_asset` (AN-38) are the keeper-reported asset manifests of the generator's
     declared assets, the keeper's environment hash and the `base_weights` asset that identifies the base model; each
-    key is written only when given, so a registration without them is the one of revision 30, byte for byte."""
+    key is written only when given, so a registration without them is the one of revision 30, byte for byte.
+    `sampler_schema_sha256` (AN-39) is the hash of the pack's declared schema of a non-LLM sampler kind."""
     if evaluator is None:
         evaluator = scorers.evaluator_entry(scorers.library()[DEFAULT_SCORER], {})
     if clause is None:
@@ -434,6 +453,8 @@ def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served:
         reg["environment_sha256"] = environment_sha256
     if baseline_asset is not None:
         reg["baseline_asset"] = baseline_asset
+    if sampler_schema_sha256 is not None:
+        reg["sampler_schema_sha256"] = sampler_schema_sha256
     return reg
 
 
@@ -484,7 +505,11 @@ class Preregister:
         v = _values(ctx, {})
         n = _sealed_summary(ctx)["n"]
         choices = {**v, "available_scorers": _available_scorers(), "n_sealed": n}
-        return Proposal(self.name, _sentence(v, n, _keeper(ctx)), choices, {}, "confirm_metric")
+        sentence = _sentence(v, n, _keeper(ctx))
+        sampling = _sampling_clause(_deployment(ctx))
+        if sampling:                                          # AN-39: the confirmation names the kind
+            sentence = f"{sentence.rstrip('.')}; {sampling}."
+        return Proposal(self.name, sentence, choices, {}, "confirm_metric")
 
     def run(self, ctx: StageContext, decision: dict) -> dict[str, ArtifactRef]:
         if decision.get("metric_confirmed") is not True:
@@ -520,18 +545,32 @@ class Preregister:
             raise _refuse7("inputs.base_model.generator", f"no installed scenario pack serves the generator {gen!r}",
                            "install the scenario pack that serves the base model, or fix the model reference")
         base_sha, extra = ctx.inputs["base_model"].sha256, {}
-        bgen = scenario_batch_generators().get(gen)
-        if bgen is not None and bgen.assets:             # AN-38: the keeper reports the hashes it holds for the assets
+        dep = _deployment(ctx)
+        kind = custom_kind(dep["sampler"])
+        if kind is not None:                             # AN-39: a pack's sampler kind exists under the keeper only
             if not _keeper(ctx):
-                raise _refuse("AN-38", "inputs.base_model.generator", "the generator declares assets, and the "
-                              "in-process trust backend protects nothing; assets exist under the keeper only",
-                              "run the project under a keeper (`gatedtrain keeper serve`) that holds the asset lock")
-            held = ctx.trust.generator_assets(list(bgen.assets))
-            extra = {"generator_assets": held["generator_assets"], "environment_sha256": held["environment_sha256"]}
-            if bgen.baseline_asset is not None:
-                extra["baseline_asset"] = bgen.baseline_asset
-                base_sha = held["generator_assets"][bgen.baseline_asset]      # the base model is the asset's hash
-        base = _registration(v, item_hash, _deployment(ctx), base_sha, (pack, gen),
+                raise _refuse("AN-39", "inputs.deployment.sampler.kind", "the deployment names a sampler kind, and "
+                              "the in-process trust backend protects nothing; kinds exist under the keeper only",
+                              "run the project under a keeper (`gatedtrain keeper serve`)")
+            if kind not in scenario_sampler_schemas():
+                raise _refuse("AN-39", "inputs.deployment.sampler.kind", f"no installed scenario pack declares the "
+                              f"sampler kind {kind!r}", "install the scenario pack that declares it")
+            extra["sampler_schema_sha256"] = sampler_schema_sha256(kind)
+        bgen = scenario_batch_generators().get(gen)
+        assets = tuple(bgen.assets) if bgen is not None else ()
+        if assets and not _keeper(ctx):                  # AN-38: assets exist under the keeper only
+            raise _refuse("AN-38", "inputs.base_model.generator", "the generator declares assets, and the "
+                          "in-process trust backend protects nothing; assets exist under the keeper only",
+                          "run the project under a keeper (`gatedtrain keeper serve`) that holds the asset lock")
+        if assets or kind is not None:                   # the keeper reports the hashes it holds and its environment
+            held = ctx.trust.generator_assets(list(assets))
+            extra["environment_sha256"] = held["environment_sha256"]
+            if assets:
+                extra["generator_assets"] = held["generator_assets"]
+                if bgen.baseline_asset is not None:
+                    extra["baseline_asset"] = bgen.baseline_asset
+                    base_sha = held["generator_assets"][bgen.baseline_asset]      # the base model is the asset's hash
+        base = _registration(v, item_hash, dep, base_sha, (pack, gen),
                              scorers.evaluator_entry(spec, params),
                              KEEPER_SIGNED_BY if _keeper(ctx) else "prototype-unsigned", **extra)
         problems = check_contents(base, greedy_allowed=True)
@@ -613,7 +652,8 @@ def _scenario_entry_points() -> list[Any]:
 # (this snapshot, `_scenario_entry_points`, the scorers). What is closed here is the ordinary path: a pack's own
 # mutable `generators` dict is copied once and never re-read. Enforcement against hostile in-process code comes with
 # the step-2 keeper, which runs the sealed evaluation outside the stages' process.
-_SCENARIO_SNAPSHOT: tuple[MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType] | None = None
+_SCENARIO_SNAPSHOT: tuple[MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
+                          MappingProxyType, MappingProxyType] | None = None
 
 
 def _reset_scenario_snapshot() -> None:
@@ -622,9 +662,11 @@ def _reset_scenario_snapshot() -> None:
     _SCENARIO_SNAPSHOT = None
 
 
-def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType]:
+def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
+                                  MappingProxyType, MappingProxyType]:
     """(generator name -> function, generator name -> pack name, scorer name -> (pack name, declaration), batch
-    generator name -> `BatchGenerator`) of every installed scenario pack, loaded once per process and frozen; the
+    generator name -> `BatchGenerator`, sampler kind -> (pack name, frozen schema), sampler kind -> schema sha256)
+    of every installed scenario pack, loaded once per process and frozen; the
     pack names cover per-item and batch generators alike. A pack that fails to load, has no `generators` mapping of
     callables or reuses a generator name is refused (`AN-8`) without echoing its message; a pack whose
     `batch_generators` is not a mapping of name to `BatchGenerator`, or a name that is both a per-item and a batch
@@ -638,6 +680,8 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
     packs: dict[str, str] = {}
     batches: dict[str, BatchGenerator] = {}
     pack_scorers: dict[str, tuple[str, MappingProxyType]] = {}
+    kinds: dict[str, tuple[str, MappingProxyType]] = {}
+    kind_hashes: dict[str, str] = {}
     for ep in _scenario_entry_points():
         try:
             pack = ep.load()
@@ -684,8 +728,18 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
                 raise _refuse("AN-17", f"entry point {ep.name}", f"scorer {name!r} is provided by two scenario packs",
                               "give each pack scorer a unique name")
             pack_scorers[name] = (ep.name, MappingProxyType(dict(decl)))
+        schemas = getattr(pack, "sampler_schemas", None)      # AN-39: validated and frozen when the packs load
+        schemas = {} if schemas is None else schemas
+        if not isinstance(schemas, Mapping):
+            raise samplerkinds._bad(ep.name, "(the attribute)", "`sampler_schemas` is not a mapping of kind to schema")
+        for kind, raw in dict(schemas).items():
+            plain = samplerkinds.read_schema(ep.name, kind, raw)
+            if kind in kinds:
+                raise samplerkinds._bad(ep.name, kind, "the kind is declared by two scenario packs")
+            kinds[kind] = (ep.name, samplerkinds.freeze(plain))
+            kind_hashes[kind] = samplerkinds.schema_sha256(plain)
     _SCENARIO_SNAPSHOT = (MappingProxyType(fns), MappingProxyType(packs), MappingProxyType(pack_scorers),
-                          MappingProxyType(batches))
+                          MappingProxyType(batches), MappingProxyType(kinds), MappingProxyType(kind_hashes))
     return _SCENARIO_SNAPSHOT
 
 
@@ -696,6 +750,22 @@ def scenario_generators() -> Mapping[str, Callable[..., Any]]:
 def scenario_batch_generators() -> Mapping[str, BatchGenerator]:
     """Batch generator name -> declaration of the installed scenario packs (AN-25)."""
     return _scenario_snapshot()[3]
+
+
+def scenario_sampler_schemas() -> Mapping[str, tuple[str, Mapping]]:
+    """Sampler kind -> (pack name, frozen schema) of the installed scenario packs (AN-39)."""
+    return _scenario_snapshot()[4]
+
+
+def sampler_schema_sha256(kind: str) -> str:
+    """The hash of the declared schema of `kind`, which a registration carries as `sampler_schema_sha256` (KeyError
+    for a kind no installed pack declares)."""
+    return _scenario_snapshot()[5][kind]
+
+
+def sampler_clause(sampler: dict, schema: Mapping, seeds: list) -> str:
+    """The part of the confirmation sentence that names a pack's sampler kind (AN-18, AN-39)."""
+    return samplerkinds.clause(sampler, schema, seeds)
 
 
 def scenario_scorers() -> Mapping[str, tuple[str, Mapping]]:

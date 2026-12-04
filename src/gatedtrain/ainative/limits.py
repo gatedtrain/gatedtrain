@@ -22,3 +22,9 @@ MAX_RESPONSE_BYTES = MAX_REQUEST_BYTES
 
 # The longest predictions file one container run may write (AN-25, AN-9).
 MAX_PREDICTIONS_BYTES = 256 * MIB
+
+# The most evaluation seeds (samples per item) a `sampled` sampler kind of a scenario pack may register (AN-39): the
+# pack's own `max_draws` is bounded by it. The design names the constant and leaves its value to the implementation;
+# 8 is twice the four samples per item its sampled-decoding example uses (05 §18.12.4), and the time budget of the
+# registration bounds the work further. A trust constant, like the others here: not a setting.
+MAX_SAMPLED_DRAWS = 8

@@ -315,6 +315,12 @@ def draw_control_seed(full: dict) -> int:
             return seed
 
 
+def _needs_control(full: dict, seed_free: bool | None) -> bool:
+    """Whether AN-26's control-seed pass runs: for the LLM sampler, when it is registered greedy; for a pack's sampler
+    kind (AN-39), when the kind declares `seed_free` determinism. Never keyed on a key of the sampler."""
+    return seed_free if seed_free is not None else is_greedy(full["sampler"])
+
+
 def _check_control(full: dict, control: Any) -> int:
     """The control seed to use for a greedy registration: `control`, or a fresh one; refused (AN-26) when the
     registration is not one sample per item under one seed, or when `control` is a registered seed."""
@@ -368,7 +374,7 @@ def _control_failure(detail: str) -> Refused:
 
 def item_scorer(generate: Callable[..., Any], model: dict, full: dict, score: Callable[[Any, Any], float], seed: Any,
                 *, score_range: tuple[float, float], scorer_name: str,
-                control_seed: Any = None) -> Callable[[dict], dict]:
+                control_seed: Any = None, seed_free: bool | None = None) -> Callable[[dict], dict]:
     """A function of one sealed item (`{input, label}`) to its `{item_id, seed, score}` record under one seed.
 
     `item_id` is the item's position in the order the function is called in (counted per seed). `generate` is the
@@ -380,9 +386,10 @@ def item_scorer(generate: Callable[..., Any], model: dict, full: dict, score: Ca
     For a greedy registration (`sampler.decoding: greedy`) every item is generated a second time under a control
     seed that `eval_seeds` does not name (`control_seed`, or a fresh one), and a prediction that differs from the
     registered seed's is refused (AN-26) without naming the item's content; only the registered seed's prediction is
-    scored. A sampled registration ignores `control_seed`."""
+    scored. A sampled registration ignores `control_seed`. `seed_free` (AN-39) is the determinism of a pack's
+    sampler kind: True runs the same control pass, False none; None (the LLM sampler) keys on `decoding: greedy`."""
     sampler = full["sampler"]
-    control = _check_control(full, control_seed) if is_greedy(sampler) else None
+    control = _check_control(full, control_seed) if _needs_control(full, seed_free) else None
     counter = [0]
 
     def run(item: dict) -> dict:
@@ -430,7 +437,7 @@ def _score_one(score: Callable[[Any, Any], float], prediction: Any, label: Any, 
 def score_arm(items: list[dict], generate: Callable[..., Any] | None, model: dict, full: dict,
               score: Callable[[Any, Any], float], *, score_range: tuple[float, float], scorer_name: str,
               batch: BatchGenerator | None = None, runner: BatchRunner | None = None,
-              control_seed: Any = None) -> list[dict]:
+              control_seed: Any = None, seed_free: bool | None = None) -> list[dict]:
     """One `{item_id, seed, score}` record per registered seed and item (seeds outer, items in the given order) of
     one arm: `items` are the sealed `{input, label}` items, `generate` the registered generator, `model` the arm's
     model reference, `full` the registration (its `sampler` and `clause.eval_seeds`), `score` the bound registered
@@ -446,25 +453,25 @@ def score_arm(items: list[dict], generate: Callable[..., Any] | None, model: dic
     order) and refuses an arm whose predictions differ; only the registered seed's records are returned."""
     if batch is not None:
         return _score_arm_batch(items, model, full, score, batch, runner, score_range=score_range,
-                                scorer_name=scorer_name, control_seed=control_seed)
+                                scorer_name=scorer_name, control_seed=control_seed, seed_free=seed_free)
     records: list[dict] = []
     for seed in eval_seeds(full):
         run = item_scorer(generate, model, full, score, seed, score_range=score_range, scorer_name=scorer_name,
-                          control_seed=control_seed)
+                          control_seed=control_seed, seed_free=seed_free)
         records.extend(run(dict(item)) for item in items)
     return records
 
 
 def _score_arm_batch(items: list[dict], model: dict, full: dict, score: Callable[[Any, Any], float],
                      gen: BatchGenerator, runner: BatchRunner | None, *, score_range: tuple[float, float],
-                     scorer_name: str, control_seed: Any = None) -> list[dict]:
+                     scorer_name: str, control_seed: Any = None, seed_free: bool | None = None) -> list[dict]:
     if runner is None:
         raise _refuse("AN-8", "generate", "a batch generator runs in the keeper's inference container",
                       "bind the project to a keeper")
     seeds = eval_seeds(full)
     run_seeds = list(seeds)
     control = None
-    if is_greedy(full["sampler"]):
+    if _needs_control(full, seed_free):
         control = _check_control(full, control_seed)
         run_seeds = [control, seeds[0]] if secrets.randbelow(2) else [seeds[0], control]
     predictions = generate_batch(gen, dict(model), [{"input": item["input"]} for item in items],
