@@ -771,6 +771,8 @@ class RegistrationTest(unittest.TestCase):
             server.OPS["generator_assets"](keeper, None, {"names": ["nope"]}, os.getuid())
         with self.assertRaises(Refused):
             server.OPS["generator_assets"](keeper, None, {"names": "ocr"}, os.getuid())
+        none = server.OPS["generator_assets"](keeper, None, {"names": []}, os.getuid())     # a kind-only project
+        self.assertEqual((none["generator_assets"], none["environment_sha256"]), ({}, ENV_SHA))
         with self.assertRaises(Refused):
             server.OPS["generator_assets"](keeper, None, {"names": ["ocr"], "extra": 1}, os.getuid())
 

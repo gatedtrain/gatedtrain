@@ -509,6 +509,24 @@ declares them. A `base_weights` asset named as `baseline_asset` identifies the b
 baseline arm from it is not implemented yet (the design does not say how the container sees it), and `evaluate`
 refuses it.
 
+**Sampler kinds (AN-39, design revision 31).** A scenario pack may declare sampler kinds that are not an LLM sampler (a
+diffusion sampler, a control policy): `sampler_schemas = {kind: {keys, determinism, max_draws, seconds_per_item_seed,
+provenance}}`. `keys` is a closed set of names with a type (`int` or `number` with `min` and `max`, `bool`, `enum`; no
+nested value, no free text); `name`, `kind`, `decoding`, `temperature`, `max_new_tokens`, `top_p`, `enable_thinking` and
+`seeds` are reserved, and a kind named `llm` is refused when the pack loads. The registration holds
+`sampler: {kind, ...keys}` and `sampler_schema_sha256`, the hash of the declared schema, so a pack cannot widen its keys
+afterwards; the keeper refuses an unknown kind, an unknown, missing or ill-typed key, a value out of bounds and a schema
+hash that differs from the installed pack's. `determinism: seed_free` means the output does not depend on the seed: the
+registration holds one evaluation seed and AN-26's control-seed check runs on both arms (a seed-dependent generator
+registered as `seed_free` fails its first evaluation, after the grant). `determinism: sampled` means it does: one to
+`max_draws` seeds (at most `limits.MAX_SAMPLED_DRAWS`), no control check, and the baseline's draw is cached and shared
+by later attempts. A project that uses a kind registers `environment_sha256` too (as one with assets does), and
+`evaluate` refuses, before the grant and without cost, a keeper whose environment hash differs (a pack upgrade may
+have changed the schema). `register` refuses, before any alpha is spent, a registration whose `n_sealed x passes x
+seconds_per_item_seed` exceeds the generator's time limit. The person's confirmation sentence names the kind, its
+determinism, every value and the samples per item. A sampler without `kind`, or with `kind: llm`, is the LLM sampler as
+before, and a campaign refuses a pack that declares a kind.
+
 ### Trainer images and the image lock
 
 gatedtrain names a container image by a logical name (`nemo-rl/tierb`, `nemo-rl/tierb-uid1000`,

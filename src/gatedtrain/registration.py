@@ -104,8 +104,8 @@ UNITS = {"item": "item", "prompt": "item"}          # `prompt` is the legacy ali
 # optionality: design choice, R11A-29).
 OPTIONAL_KEYS = ("pairing", "min_paired", "amends", "post_hoc", "created_at", "baseline_pilot_mean", "constraint_set",
                  "judge_qualification", "contamination", "clauses", "base_model",
-                 "rename_proof", "generator_assets", "environment_sha256", "baseline_asset"
-                 ) + tuple(d["field"] for d in _DISCLOSURES)   # rename_proof: R17-3; the last three: AN-38 (rev 31)
+                 "rename_proof", "generator_assets", "environment_sha256", "baseline_asset",
+                 "sampler_schema_sha256") + tuple(d["field"] for d in _DISCLOSURES)   # rename_proof: R17-3; revision 31: AN-38 generator_assets, environment_sha256, baseline_asset; AN-39 sampler_schema_sha256
 # Design revision 15 (05 section 6.1, R15-1; tests/README.md section 11.20, EXT-127): a construct-aligned deciding
 # evaluator (its registry row declares `construct_aligned`) needs the registration to state what a pass shows, in
 # `construct_alignment` (a non-empty text; name: design choice). Design revision 16 (05 section
@@ -469,15 +469,37 @@ def scorer_rename_problems(prior: dict, reg: dict, base: Path) -> list[str]:
 
 
 def is_greedy(sampler: Any) -> bool:
-    """True for a sampler registered as greedy decoding (`decoding: greedy`, 05 section 18.3, AN-26)."""
-    return isinstance(sampler, dict) and sampler.get("decoding") == "greedy"
+    """True for a sampler registered as greedy decoding (`decoding: greedy`, 05 section 18.3, AN-26). It is the test
+    of the LLM sampler only (AN-39): a sampler of another kind never is, whatever keys it holds, so a pack's key cannot
+    switch AN-26's control-seed check on or off (that check keys on the kind's declared determinism)."""
+    return (isinstance(sampler, dict) and sampler.get("kind") in (None, LLM_KIND)
+            and sampler.get("decoding") == "greedy")
 
 
 GREEDY_RULE = "REG-GREEDY"
+LLM_KIND = "llm"                  # AN-39: a sampler without `kind`, or with `kind: llm`, is the LLM sampler
+SAMPLER_KIND_RULE = "AN-39"
 
 
 ASSET_RULE = "AN-38"
 _ASSET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")      # one directory name; the same rule as `assetlock.NAME_RE`
+
+
+def _check_kind_sampler(sampler: dict, reg: dict, bad: Callable[..., None]) -> None:
+    """AN-39, the generic part: a sampler of a pack's kind is `{kind: text, ...scalar values}` and its registration
+    carries `sampler_schema_sha256`. The keys, types, bounds and the schema's hash are the keeper's check against the
+    installed pack; this module knows no pack."""
+    if not (isinstance(sampler["kind"], str) and sampler["kind"]):
+        bad("sampler.kind", "the sampler kind is not a non-empty text", "name the pack's sampler kind",
+            SAMPLER_KIND_RULE)
+    for key in sorted(sampler, key=str):
+        v = sampler[key]
+        if not (isinstance(key, str) and isinstance(v, (str, int, float, bool))):
+            bad(f"sampler.{key}", "a sampler value is a text, a number or a bool, never nested (AN-39)",
+                "register the kind's values as plain scalars", SAMPLER_KIND_RULE)
+    if "sampler_schema_sha256" not in reg:
+        bad("sampler_schema_sha256", "a sampler kind is registered with the hash of its pack's declared schema",
+            "register `sampler_schema_sha256`", SAMPLER_KIND_RULE)
 
 
 def _check_generator_assets(reg: dict, bad: Callable[..., None]) -> None:
@@ -643,7 +665,15 @@ def check_contents(reg: dict, *, evaluator_id: str | None = None, greedy_allowed
     policy_keys = (_ext_rows.get(evaluator_id) or {}).get("sampler_keys") if isinstance(evaluator_id, str) else None
     if multi:
         policy_keys = _multi_policy_keys(reg)
-    if "sampler" in reg and policy_keys is not None:
+    custom = isinstance(sampler, dict) and sampler.get("kind") not in (None, LLM_KIND)
+    if "sampler_schema_sha256" in reg and not (custom and isinstance(reg["sampler_schema_sha256"], str)
+                                               and SHA_RE.fullmatch(reg["sampler_schema_sha256"])):
+        bad("sampler_schema_sha256", "sampler_schema_sha256 is a sha256:<64 hex> hash and goes with a sampler kind "
+            "a scenario pack declares, and only with one (AN-39)",
+            "remove it, or register the pack's sampler kind", SAMPLER_KIND_RULE)
+    if custom and policy_keys is None:
+        _check_kind_sampler(sampler, reg, bad)
+    elif "sampler" in reg and policy_keys is not None:
         if not isinstance(sampler, dict):
             bad("sampler", "sampler is not a mapping", f"give {{{', '.join(policy_keys)}}}")
         else:
@@ -674,7 +704,7 @@ def check_contents(reg: dict, *, evaluator_id: str | None = None, greedy_allowed
                     "thinking must be off on both sides: the prototype trains and evaluates on NeMo Evaluator's "
                     "GSM8K prompt with enable_thinking false (interim rule G-15)", "set `enable_thinking: false`")
             for key in sorted(set(sampler) - {"name", "temperature", "max_new_tokens", "top_p", "enable_thinking",
-                                              "decoding"}, key=str):
+                                              "decoding", "kind"}, key=str):
                 bad(f"sampler.{key}", "unknown sampler field",
                     "use name, temperature, max_new_tokens, top_p, enable_thinking, decoding")
             if is_greedy(sampler):

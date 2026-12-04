@@ -51,6 +51,16 @@ class TrustConstantsArePinned(unittest.TestCase):
         self.assertEqual(sealed_eval.CONTROL_SEED_LIMIT, 2 ** 31)
         self.assertEqual(trust_stages.MAX_MARGIN, 0.5)
 
+    def test_scenario_capability_limits(self) -> None:
+        """Design revision 31: the sampler-kind limits are trust constants, named once (AN-39)."""
+        from gatedtrain.ainative import limits, samplerkinds
+        self.assertEqual(limits.MAX_SAMPLED_DRAWS, 8)
+        self.assertEqual(samplerkinds.RESERVED_KEYS, ("name", "kind", "decoding", "temperature", "max_new_tokens",
+                                                       "top_p", "enable_thinking", "seeds"))
+        self.assertEqual(samplerkinds.DETERMINISMS, ("seed_free", "sampled"))
+        self.assertEqual(samplerkinds.KEY_TYPES, ("int", "number", "bool", "enum"))
+        self.assertEqual(samplerkinds.RULE, "AN-39")
+
     def test_smoke_verdict_thresholds(self) -> None:
         """EXT-29: the verdict is recomputed from the record with these rules."""
         self.assertEqual((smoke.MEAN_MARGIN, smoke.MODE_SHARE, smoke.OFF_BOUND_SHARE, smoke.OFF_BOUND_MIN),
