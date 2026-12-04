@@ -60,6 +60,9 @@ class TrustConstantsArePinned(unittest.TestCase):
         self.assertEqual(samplerkinds.DETERMINISMS, ("seed_free", "sampled"))
         self.assertEqual(samplerkinds.KEY_TYPES, ("int", "number", "bool", "enum"))
         self.assertEqual(samplerkinds.RULE, "AN-39")
+        from gatedtrain.ainative import trainingref
+        self.assertEqual((limits.MAX_OVERLAP_KEYS, limits.MAX_OVERLAP_KEY_BYTES), (200_000, 16 * 1024 * 1024))
+        self.assertEqual((trainingref.RULE, trainingref.INTAKE, trainingref.REFERENCE), ("AN-42", "intake", "reference"))
 
     def test_smoke_verdict_thresholds(self) -> None:
         """EXT-29: the verdict is recomputed from the record with these rules."""

@@ -105,7 +105,7 @@ UNITS = {"item": "item", "prompt": "item"}          # `prompt` is the legacy ali
 OPTIONAL_KEYS = ("pairing", "min_paired", "amends", "post_hoc", "created_at", "baseline_pilot_mean", "constraint_set",
                  "judge_qualification", "contamination", "clauses", "base_model",
                  "rename_proof", "generator_assets", "environment_sha256", "baseline_asset",
-                 "sampler_schema_sha256") + tuple(d["field"] for d in _DISCLOSURES)   # rename_proof: R17-3; revision 31: AN-38 generator_assets, environment_sha256, baseline_asset; AN-39 sampler_schema_sha256
+                 "sampler_schema_sha256", "training_data") + tuple(d["field"] for d in _DISCLOSURES)   # rename_proof: R17-3; revision 31: AN-38 generator_assets, environment_sha256, baseline_asset; AN-39 sampler_schema_sha256; AN-42 training_data
 # Design revision 15 (05 section 6.1, R15-1; tests/README.md section 11.20, EXT-127): a construct-aligned deciding
 # evaluator (its registry row declares `construct_aligned`) needs the registration to state what a pass shows, in
 # `construct_alignment` (a non-empty text; name: design choice). Design revision 16 (05 section
@@ -502,6 +502,21 @@ def _check_kind_sampler(sampler: dict, reg: dict, bad: Callable[..., None]) -> N
             "register `sampler_schema_sha256`", SAMPLER_KIND_RULE)
 
 
+def _check_training_data(reg: dict, bad: Callable[..., None]) -> None:
+    """AN-42: `training_data` is `{manifest_sha256, size, n_files, items_public}` (the keeper checks it against its
+    intake record and the installed pack)."""
+    if "training_data" not in reg:
+        return
+    td = reg["training_data"]
+    ok = (isinstance(td, dict) and set(td) == {"manifest_sha256", "size", "n_files", "items_public"}
+          and isinstance(td["manifest_sha256"], str) and SHA_RE.fullmatch(td["manifest_sha256"])
+          and all(isinstance(td[k], int) and not isinstance(td[k], bool) and td[k] >= 0 for k in ("size", "n_files"))
+          and isinstance(td["items_public"], bool))
+    if not ok:
+        bad("training_data", "training_data is not {manifest_sha256, size, n_files, items_public} (AN-42)",
+            "register the keeper's intake record of the training statement", "AN-42")
+
+
 def _check_generator_assets(reg: dict, bad: Callable[..., None]) -> None:
     """AN-38: `generator_assets` is `{name: sha256:<64 hex>}` (names as the owner's lock holds them),
     `environment_sha256` is a `sha256:<64 hex>` and `baseline_asset` names one of the registered assets. Whether they
@@ -637,6 +652,7 @@ def check_contents(reg: dict, *, evaluator_id: str | None = None, greedy_allowed
             bad("base_model", "base_model is not {model_ref_sha256: sha256:<64 hex>} (with optional scenario_pack and "
                 "generator names, both or neither)",
                 "give `base_model: {model_ref_sha256: sha256:<64 hex>}` or remove it")
+    _check_training_data(reg, bad)         # AN-42 (revision 31)
     _check_generator_assets(reg, bad)      # AN-38 (revision 31): the registered assets and environment hash
     if "created_at" in reg and _utc_time(reg["created_at"]) is None:
         bad("created_at", f"created_at {reg['created_at']!r} is not an RFC 3339 UTC time (05 section 3.7, R13-7)",

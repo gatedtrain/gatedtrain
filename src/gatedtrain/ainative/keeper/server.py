@@ -183,7 +183,8 @@ def _data(args: dict) -> bytes:
 
 def _intake(state: KeeperState, project: str, args: dict, peer: int) -> dict:
     return state.intake(project, _data(args), args["data_sha256"],
-                        accept_inconclusive=args.get("accept_inconclusive", False), peer_uid=peer)
+                        accept_inconclusive=args.get("accept_inconclusive", False), training=args.get("training"),
+                        peer_uid=peer)
 
 
 def _campaign_open(state: KeeperState, campaign: str, args: dict, peer: int) -> dict:
@@ -225,7 +226,7 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     "hello": _hello,
     "open_project": _state_op(lambda st, pr, a, peer: st.open_project(pr, a.get("require_keeper_mode"), peer), (),
                               ("require_keeper_mode",)),
-    "intake": _state_op(_intake, ("data_b64", "data_sha256"), ("accept_inconclusive",)),
+    "intake": _state_op(_intake, ("data_b64", "data_sha256"), ("accept_inconclusive", "training")),
     "generator_assets": _generator_assets,
     "sealed_summary": _state_op(lambda st, pr, a, peer: st.sealed_summary(pr, peer)),
     "confirm_metric": _state_op(_confirm, ("scorer", "direction", "margin", "sentence"), ("scorer_params",)),

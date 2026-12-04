@@ -527,6 +527,19 @@ seconds_per_item_seed` exceeds the generator's time limit. The person's confirma
 determinism, every value and the samples per item. A sampler without `kind`, or with `kind: llm`, is the LLM sampler as
 before, and a campaign refuses a pack that declares a kind.
 
+**Training data by reference (AN-42, design revision 31).** A scenario pack may declare `training_data: "reference"`
+(with `overlap_key`, a field name or none, and `public_items_sha256`). The user's training data then stay with the user:
+the project holds a manifest (the hash of the sorted list of each example's hashed key) and the hashed key list, and
+`intake_seal` sends only the sealed-item file, which the keeper seals whole, with no split and no training part. The
+keeper's own function intersects the sealed inputs with the hashed key list (inputs only, never labels) and refuses a
+nonzero overlap with the count; nothing accepts an overlap, not even `accept_inconclusive`. A reference intake also
+refuses, by count, an input that an earlier ordinary intake released as training or an earlier sealed set holds, so a
+public benchmark is sealed once. `items_public` is true when the sealed file's sha256 is the one the pack declares;
+no caller flag sets it. The registration carries `training_data` and the keeper checks it against its intake record and
+the installed pack in both directions. The keeper cannot see what a training job reads, and the overlap check finds
+exact key matches only; a campaign and the in-process backend refuse such a project. The report's qualifier and limits
+come with report schema 4.
+
 ### Trainer images and the image lock
 
 gatedtrain names a container image by a logical name (`nemo-rl/tierb`, `nemo-rl/tierb-uid1000`,

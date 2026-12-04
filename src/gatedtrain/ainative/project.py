@@ -94,6 +94,8 @@ class Project:
         self.budget: dict[str, Any] = dict(doc["budget"])
         self.created_at: str = doc["created_at"]
         self.pipeline_sha256: str | None = doc.get("pipeline_sha256")
+        td = doc.get("training_data")
+        self.training_data: dict | None = dict(td) if isinstance(td, dict) else None      # AN-42
 
     @classmethod
     def load(cls, root: Path) -> "Project":
@@ -119,7 +121,25 @@ class Project:
                "pipeline": self.pipeline, "budget": self.budget, "created_at": self.created_at}
         if self.pipeline_sha256 is not None:
             doc["pipeline_sha256"] = self.pipeline_sha256
+        if self.training_data is not None:
+            doc["training_data"] = self.training_data
         return doc
+
+    def read_training_keys(self) -> list[str]:
+        """The hashed key list of a by-reference project (AN-42), refused unless its hash is the recorded manifest."""
+        from . import trainingref
+        if self.training_data is None:
+            raise _refuse("training", "this project holds no training data record", "create it with `training`")
+        _refuse_links(self.root, TRAINING_KEYS_FILE)
+        try:
+            keys = json.loads((self.root / TRAINING_KEYS_FILE).read_bytes().decode("utf-8"))
+            sha, _ = trainingref.manifest(keys)
+        except (OSError, UnicodeDecodeError, ValueError):
+            sha = None
+        if sha != self.training_data["manifest_sha256"]:
+            raise _refuse(TRAINING_KEYS_FILE, "the key list is missing, malformed or no longer has the recorded "
+                          "manifest hash", "create a new project for the changed training data")
+        return keys
 
     def write_artifact(self, stage: str, name: str, obj: dict | list, schema: str) -> ArtifactRef:
         _check_name("stage", stage)
@@ -209,12 +229,17 @@ def read_jsonl(root: Path, rel: str) -> list[dict]:
 
 
 PIPELINE_COPY = "pipeline.yaml"
+TRAINING_KEYS_FILE = "training_keys.json"      # AN-42: the hashed key list of a by-reference project (hashes only)
+_TRAINING_FIELDS = ("manifest_sha256", "size", "n_files", "overlap_key", "public_items_sha256")
 
 
 def create_project(root: Path, *, goal: str, data: Path, pipeline: str, budget: dict,
-                   pipeline_bytes: bytes | None = None) -> Project:
+                   pipeline_bytes: bytes | None = None, training: dict | None = None) -> Project:
     """With `pipeline_bytes`, the pipeline is copied to `<root>/pipeline.yaml` and its sha256 recorded as
-    `pipeline_sha256`; `pipeline` is then the copy's name and the machine refuses a copy that changed."""
+    `pipeline_sha256`; `pipeline` is then the copy's name and the machine refuses a copy that changed. With
+    `training` (AN-42, a pack's tool computes it: `{manifest_sha256, size, n_files, overlap_key, public_items_sha256,
+    key_hashes}`), `data` is the sealed-item file, the project holds the manifest of the user's training examples and
+    keeps the hashed key list in `training_keys.json` (hashes only: no path and no example text)."""
     root = Path(root)
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
         raise _refuse(str(root), "the project root exists and is not an empty directory",
@@ -230,7 +255,25 @@ def create_project(root: Path, *, goal: str, data: Path, pipeline: str, budget: 
     doc = {"schema": PROJECT_SCHEMA, "schema_version": SCHEMA_VERSION, "goal": goal,
            "data": {"path": str(data), "sha256": digest}, "pipeline": pipeline,
            "budget": {"gpu_hours": budget["gpu_hours"], "llm_usd": budget["llm_usd"]}, "created_at": _utc_now()}
+    keys = None
+    if training is not None:
+        from . import trainingref
+        try:
+            keys = list(training["key_hashes"])
+            sha, _ = trainingref.manifest(keys)
+            held = {k: training[k] for k in _TRAINING_FIELDS}
+            ok = sha == held["manifest_sha256"] and all(
+                isinstance(held[k], int) and not isinstance(held[k], bool) and held[k] >= 0 for k in ("size", "n_files"))
+        except (KeyError, TypeError, ValueError):
+            ok = False
+        if not ok:
+            raise _refuse("training", "the training data record is not {manifest_sha256, size, n_files, overlap_key, "
+                          "public_items_sha256, key_hashes} with a sorted key list whose hash is the manifest",
+                          "build it with the pack's tool (`trainingref.manifest` hashes the sorted key list)")
+        doc["training_data"] = held
     root.mkdir(parents=True, exist_ok=True)
+    if keys is not None:
+        _write_atomic(root / TRAINING_KEYS_FILE, canonical_json(keys))
     if pipeline_bytes is not None:
         _write_atomic(root / PIPELINE_COPY, pipeline_bytes)
         doc["pipeline"], doc["pipeline_sha256"] = PIPELINE_COPY, sha256_bytes(pipeline_bytes)
