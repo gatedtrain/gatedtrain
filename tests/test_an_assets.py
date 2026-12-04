@@ -811,6 +811,61 @@ class PreregisterTest(unittest.TestCase):
                 self.assertTrue(check_contents(reg(**bad), greedy_allowed=True))
 
 
+class CapabilityHashesTest(unittest.TestCase):
+    """`preregister` asks the keeper for the hashes it holds (`trust_stages.capability_registration`)."""
+
+    class Trust:
+        mode = "keeper"
+
+        def __init__(self):
+            self.asked = []
+
+        def generator_assets(self, names):
+            self.asked.append(list(names))
+            return {"generator_assets": {n: "sha256:" + format(i + 1, "x") * 64 for i, n in enumerate(names)},
+                    "environment_sha256": ENV_SHA}
+
+    def ctx(self, keeper=True):
+        trust = self.Trust()
+        if not keeper:
+            trust.mode = "in_process"
+        return SimpleNamespace(trust=trust)
+
+    def test_assets_ask_the_keeper_and_the_baseline_asset_names_the_base(self):
+        gen = dataclasses.replace(pack.BATCH, assets=("ocr", "base"), baseline_asset="base")
+        ctx = self.ctx()
+        base, extra = trust_stages.capability_registration(ctx, gen, {"name": "lookup"}, "sha256:" + "b" * 64)
+        self.assertEqual(ctx.trust.asked, [["ocr", "base"]])
+        self.assertEqual(extra["environment_sha256"], ENV_SHA)
+        self.assertEqual(extra["baseline_asset"], "base")
+        self.assertEqual(base, extra["generator_assets"]["base"])
+
+    def test_a_generator_without_assets_and_no_kind_asks_nothing(self):
+        ctx = self.ctx()
+        base, extra = trust_stages.capability_registration(ctx, pack.BATCH, {"name": "lookup"}, "sha256:" + "b" * 64)
+        self.assertEqual((base, extra, ctx.trust.asked), ("sha256:" + "b" * 64, {}, []))
+
+    def test_in_process_trust_refuses_assets(self):
+        gen = dataclasses.replace(pack.BATCH, assets=("ocr",))
+        with self.assertRaises(Refused) as cm:
+            trust_stages.capability_registration(self.ctx(keeper=False), gen, {"name": "x"}, "sha256:" + "b" * 64)
+        self.assertEqual(cm.exception.problems[0].rule, "AN-38")
+
+    def test_a_kind_asks_for_the_environment_hash_only_and_in_process_refuses_it(self):
+        from test_an_sampler_kinds import SAMPLED, install, _EP
+        install(self, _EP("diffpack", {"diffusion": SAMPLED}))
+        sampler = {"kind": "diffusion"}
+        ctx = self.ctx()
+        _, extra = trust_stages.capability_registration(ctx, pack.BATCH, sampler, "sha256:" + "b" * 64)
+        self.assertEqual(ctx.trust.asked, [[]])
+        self.assertEqual(set(extra), {"environment_sha256", "sampler_schema_sha256"})
+        with self.assertRaises(Refused) as cm:
+            trust_stages.capability_registration(self.ctx(keeper=False), pack.BATCH, sampler, "sha256:" + "b" * 64)
+        self.assertEqual(cm.exception.problems[0].rule, "AN-39")
+        with self.assertRaises(Refused):
+            trust_stages.capability_registration(ctx, pack.BATCH, {"kind": "ghost"}, "sha256:" + "b" * 64)
+
+
 class CliOptionTest(unittest.TestCase):
     """`keeper serve --asset-lock --asset-dir`: both or neither, and only with the inference image."""
 
