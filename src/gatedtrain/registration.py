@@ -60,6 +60,7 @@ import json
 import math
 import re
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import yaml
@@ -103,7 +104,8 @@ UNITS = {"item": "item", "prompt": "item"}          # `prompt` is the legacy ali
 # optionality: design choice, R11A-29).
 OPTIONAL_KEYS = ("pairing", "min_paired", "amends", "post_hoc", "created_at", "baseline_pilot_mean", "constraint_set",
                  "judge_qualification", "contamination", "clauses", "base_model",
-                 "rename_proof") + tuple(d["field"] for d in _DISCLOSURES)   # rename_proof: R17-3
+                 "rename_proof", "generator_assets", "environment_sha256", "baseline_asset"
+                 ) + tuple(d["field"] for d in _DISCLOSURES)   # rename_proof: R17-3; the last three: AN-38 (rev 31)
 # Design revision 15 (05 section 6.1, R15-1; tests/README.md section 11.20, EXT-127): a construct-aligned deciding
 # evaluator (its registry row declares `construct_aligned`) needs the registration to state what a pass shows, in
 # `construct_alignment` (a non-empty text; name: design choice). Design revision 16 (05 section
@@ -474,6 +476,33 @@ def is_greedy(sampler: Any) -> bool:
 GREEDY_RULE = "REG-GREEDY"
 
 
+ASSET_RULE = "AN-38"
+_ASSET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")      # one directory name; the same rule as `assetlock.NAME_RE`
+
+
+def _check_generator_assets(reg: dict, bad: Callable[..., None]) -> None:
+    """AN-38: `generator_assets` is `{name: sha256:<64 hex>}` (names as the owner's lock holds them),
+    `environment_sha256` is a `sha256:<64 hex>` and `baseline_asset` names one of the registered assets. Whether they
+    match the keeper's lock and environment is the keeper's check; a registration that has none of the three is
+    unchanged."""
+    assets = reg.get("generator_assets")
+    if "generator_assets" in reg:
+        if not (isinstance(assets, dict) and assets and all(isinstance(k, str) and _ASSET_NAME_RE.fullmatch(k)
+                                                            and isinstance(v, str) and SHA_RE.fullmatch(v)
+                                                            for k, v in assets.items())):
+            bad("generator_assets", "generator_assets is not {asset name: sha256:<64 hex>} (AN-38)",
+                "register the manifest hash the keeper reports for each asset the generator declares", ASSET_RULE)
+    if "environment_sha256" in reg and not (isinstance(reg["environment_sha256"], str)
+                                            and SHA_RE.fullmatch(reg["environment_sha256"])):
+        bad("environment_sha256", "environment_sha256 is not a sha256:<64 hex> hash (AN-38)",
+            "register the keeper's environment hash", ASSET_RULE)
+    if "baseline_asset" in reg:
+        ok = isinstance(reg["baseline_asset"], str) and isinstance(assets, dict) and reg["baseline_asset"] in assets
+        if not ok:
+            bad("baseline_asset", "baseline_asset does not name one of the registered generator_assets (AN-38)",
+                "name the base_weights asset that identifies the base model, or remove `baseline_asset`", ASSET_RULE)
+
+
 def check_contents(reg: dict, *, evaluator_id: str | None = None, greedy_allowed: bool = False) -> list[Problem]:
     """05 section 3.7 contents and the 05 section 3.1 clause.
 
@@ -586,6 +615,7 @@ def check_contents(reg: dict, *, evaluator_id: str | None = None, greedy_allowed
             bad("base_model", "base_model is not {model_ref_sha256: sha256:<64 hex>} (with optional scenario_pack and "
                 "generator names, both or neither)",
                 "give `base_model: {model_ref_sha256: sha256:<64 hex>}` or remove it")
+    _check_generator_assets(reg, bad)      # AN-38 (revision 31): the registered assets and environment hash
     if "created_at" in reg and _utc_time(reg["created_at"]) is None:
         bad("created_at", f"created_at {reg['created_at']!r} is not an RFC 3339 UTC time (05 section 3.7, R13-7)",
             "set `created_at` to the registration's creation time in RFC 3339 UTC format")

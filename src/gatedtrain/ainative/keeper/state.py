@@ -2036,6 +2036,8 @@ class KeeperState:
         if not isinstance(clause, dict):
             raise _problem("AN-7", "registration.clause", "the keeper takes a registration with one clause",
                            "register one superiority clause")
+        self._check_generator_assets(reg, campaign=regression is not None or closing is not None
+                                     or doc.get("enrolment") is not None)
         if regression is None and clause.get("type") != "superiority":
             raise _problem("AN-7", "registration.clause.type", "the keeper takes one superiority clause from a "
                            "project; a non-inferiority test runs only as a campaign's own regression check",
@@ -2113,6 +2115,108 @@ class KeeperState:
                            "is an amendment (attempts differ only in the candidate)",
                            f"register it with post_hoc true and amends {latest}")
         return digest, spec
+
+    # ---- generator assets (AN-38) ---------------------------------------------------------------------------------
+
+    def _asset_view(self, names: tuple[str, ...]) -> dict[str, str]:
+        if self.inference is None or not hasattr(self.inference, "assets_view"):
+            raise _problem("AN-38", "registration.generator_assets", "this keeper runs no inference container, so it "
+                           "holds no asset lock", "start the keeper with an inference image and the owner's asset lock")
+        return self.inference.assets_view(names)
+
+    def generator_assets(self, names: list[str]) -> dict:
+        """The manifest hash the keeper holds for each named asset and its environment hash (the read-only op that
+        `preregister` uses to build `generator_assets` and `environment_sha256`); Refused (AN-38) for an unlocked name."""
+        held = self._asset_view(tuple(names))
+        records = self.inference.asset_records(list(names))
+        return {"generator_assets": held, "environment_sha256": self.environment_sha256, "records": records}
+
+    def _declared_assets(self, reg: dict) -> tuple[BatchGenerator | None, tuple[str, ...]]:
+        served = registered_generator(reg)
+        gen = scenario_batch_generators().get(served[1]) if served else None
+        if gen is not None and scenario_pack_of(served[1]) != served[0]:
+            gen = None                                   # `evaluate` refuses a pack the keeper does not serve
+        return gen, tuple(gen.assets) if gen is not None else ()
+
+    def _check_generator_assets(self, reg: dict, *, campaign: bool) -> None:
+        """AN-38 at `register`: a generator without assets registers none of `generator_assets`,
+        `environment_sha256` and `baseline_asset`; one with assets registers exactly its names, the keeper's own
+        manifest for each, the keeper's environment hash, and (when the pack declares one) the `base_weights` asset
+        that identifies the base model. A campaign takes no pack that declares assets."""
+        gen, declared = self._declared_assets(reg)
+        keys = [k for k in ("generator_assets", "environment_sha256", "baseline_asset") if k in reg]
+
+        def refuse(field: str, message: str, fix: str) -> None:
+            raise _problem("AN-38", f"registration.{field}", message, fix)
+        if not declared:
+            if keys:
+                refuse(keys[0], f"the registered generator declares no assets, so `{keys[0]}` has no meaning",
+                       f"remove `{keys[0]}`")
+            return
+        if campaign:
+            refuse("generator_assets", "a campaign takes no pack whose generator declares assets",
+                   "run the pack as a project, or use a pack without assets")
+        given = reg.get("generator_assets")
+        if given is None:
+            refuse("generator_assets", "the generator declares assets and the registration has no generator_assets",
+                   "build the registration with `preregister`, which asks the keeper for the hashes")
+        if set(given) != set(declared):
+            refuse("generator_assets", "the registered generator_assets are not the generator's declared assets "
+                   f"({', '.join(sorted(declared))}): a name is missing or surplus", "register exactly the declared assets")
+        held = self._asset_view(declared)
+        for name in declared:
+            if held[name] != given[name]:
+                refuse(f"generator_assets.{name}", f"the manifest registered for asset {name!r} is not the one the "
+                       "keeper holds", "register the manifest hash the keeper reports (preregister asks it)")
+        if reg.get("environment_sha256") is None or reg["environment_sha256"] != self.environment_sha256:
+            refuse("environment_sha256", "the registered environment_sha256 is not the keeper's environment hash "
+                   "(a pack upgrade or a changed script since the registration was built)",
+                   "build the registration again with `preregister`")
+        if reg.get("baseline_asset") != gen.baseline_asset:
+            refuse("baseline_asset", "the registered baseline_asset is not the one the generator declares",
+                   "register the base_weights asset the pack names, or none when it names none")
+        if gen.baseline_asset is not None:
+            kinds = {r["name"]: r["kind"] for r in self.inference.asset_records(list(declared))}
+            if kinds[gen.baseline_asset] != "base_weights":
+                refuse("baseline_asset", "baseline_asset is not an asset of kind base_weights",
+                       "the owner locks the base weights as kind base_weights")
+            if (reg.get("base_model") or {}).get("model_ref_sha256") != given[gen.baseline_asset]:
+                refuse("baseline_asset", "the base model is not identified by the baseline_asset's manifest hash",
+                       "register base_model.model_ref_sha256 as the asset's manifest hash")
+
+    @staticmethod
+    def _refuse_baseline_asset(full: dict) -> None:
+        """AN-38: a registration whose base model is a `base_weights` asset registers, but no baseline arm runs from
+        it yet: design 05 §18.13.1 does not say how the container sees the base weights for the baseline arm. Refused
+        before anything else is compared (fail closed), and reported as an open design question."""
+        if full.get("baseline_asset") is not None:
+            raise _problem("AN-38", "registration.baseline_asset", "this keeper does not yet run a baseline arm from "
+                           "a base_weights asset (design 05 §18.13.1 does not say how the container sees it)",
+                           "use a baseline that lists model files")
+
+    def _check_assets_for_evaluate(self, full: dict, gen: BatchGenerator | None) -> None:
+        """AN-38, before the grant: the registered assets and environment hash are the generator's and the keeper's
+        now. (The stat comparison of the directories is `inference.ready`'s.)"""
+        if gen is None:
+            return
+        registered = full.get("generator_assets")
+        if not gen.assets:
+            if registered is not None:
+                raise _problem("AN-38", "registration.generator_assets", "the registration holds assets and the "
+                               "installed generator declares none", "register again")
+            return
+        if not isinstance(registered, dict) or set(registered) != set(gen.assets):
+            raise _problem("AN-38", "registration.generator_assets", "the registered assets are not the installed "
+                           "generator's declared assets", "register again with the installed pack")
+        held = self._asset_view(tuple(gen.assets))
+        for name, digest in registered.items():
+            if held[name] != digest:
+                raise _problem("AN-38", f"registration.generator_assets.{name}", f"asset {name!r} differs from the "
+                               "registered one (the keeper's lock holds another manifest)", "register again")
+        if full.get("environment_sha256") != self.environment_sha256:
+            raise _problem("AN-38", "registration.environment_sha256", "the keeper's environment hash is not the "
+                           "registered environment_sha256 (a pack upgrade or a changed script); this costs no alpha",
+                           "build the registration again with `preregister`, then evaluate")
 
     def register(self, project_id: str, registration: dict, peer_uid: int | None = None) -> dict:
         """Check, store and sign the registration; it becomes the project's latest. Returns `{hash, envelope}`. The
@@ -2513,6 +2617,7 @@ class KeeperState:
                 raise _problem("AN-8", "registration_hash", "the registration is not the project's latest",
                                "send the hash of the project's latest registration")
             full = self._stored_registration(project_id, registration_hash)["registration"]
+            self._refuse_baseline_asset(full)
             if rnd is not None:                         # spec 5.3: one deployment for every round, before the spend
                 self._check_deployment(self.campaigns.get(doc["enrolment"]["campaign_id"]), full)
             if base_sha != registered_base(full):
@@ -2539,6 +2644,7 @@ class KeeperState:
                                "keeper runs", "register again with the scorer the keeper serves")
             if gen is not None:
                 self._check_batch(base_rec, cand_rec)
+            self._check_assets_for_evaluate(full, gen)         # AN-38: before the copies and the grant
             copies = self.dir / MODELS_DIR / secrets.token_hex(16)      # this attempt's copies (AN-13)
             try:
                 (self.dir / MODELS_DIR).mkdir(mode=0o700, exist_ok=True)
@@ -2622,9 +2728,12 @@ class KeeperState:
         the sha256 of its sorted `[name, sha256]` file set (enrolled rounds, design section 5.2 change 3), so a new
         reference to the same files (another `label` or `job_id`) hits the cache."""
         ident = {"baseline_files_sha256": base_id} if by_files else {"baseline_model_sha256": base_id}
+        # AN-38: a baseline scored with one asset set or one pack version is never reused with another; a
+        # registration without the keys has the key of revision 30
+        assets = {k: full[k] for k in ("generator_assets", "environment_sha256") if k in full}
         return sha256_bytes(canonical_json({**ident, "sampler": full.get("sampler"),
                                             "eval_seeds": (full.get("clause") or {}).get("eval_seeds"),
-                                            "evaluator": ev}))
+                                            "evaluator": ev, **assets}))
 
     def _grant(self, project_id: str | None, sealed_id: str, registration_hash: str, base_sha: str, cand_sha: str,
                wealth: float, j: int, full: dict, ev: dict, *, files: dict | None = None,
@@ -2640,7 +2749,9 @@ class KeeperState:
             if campaign is None else {"attempt_id": attempt_id, "j": j, **campaign, "sealed_id": sealed_id}
         claim = signing.sign(self.key, "claim", {**ident, "registration_hash": registration_hash,
                                                  "baseline_model_sha256": base_sha, "candidate_model_sha256": cand_sha,
-                                                 "alpha": alpha, "utc": utc, "keeper_mode": self._mode_now})
+                                                 "alpha": alpha, "utc": utc, "keeper_mode": self._mode_now,
+                                                 **{k: full[k] for k in ("generator_assets", "environment_sha256")
+                                                    if k in full}})
         grant = signing.sign(self.key, "ledger_entry", {"entry": "grant", **ident, "alpha": alpha,
                                                         "wealth_before": wealth, "utc": utc})
         if files is None:
@@ -2694,7 +2805,10 @@ class KeeperState:
         finally:                       # a crashed container counts too: the settle signs what ran
             run = self.inference.last_run
             if run is not None:
-                att.setdefault("inference", []).append({**run, "arm": arm})      # the state sets the arm
+                row = {**run, "arm": arm}                                          # the state sets the arm
+                if "environment_sha256" in full:                                   # AN-38: the run names it
+                    row["environment_sha256"] = full["environment_sha256"]
+                att.setdefault("inference", []).append(row)
                 self.inference.last_run = None
         self._write_json(self._attempt_rel(att["sealed_id"], att["j"]), att)   # before the arm's records
         return records
@@ -3152,6 +3266,9 @@ class KeeperState:
             raise _problem("AN-8", "registration.evaluators[0]", "the registered evaluator is not the scorer the "
                            "keeper runs", "add the regression set with a scorer the keeper serves")
         if gen is not None:
+            if gen.assets:
+                raise _problem("AN-38", "registration.base_model.generator", "a campaign takes no pack whose "
+                               "generator declares assets", "run the pack as a project, or use a pack without assets")
             self._check_batch(base_rec, cand_rec)
         return fn, gen, found, ev
 

@@ -423,6 +423,16 @@ class KeeperTrust:
                           "check the keeper")
         return digest
 
+    def generator_assets(self, names: list[str]) -> dict:
+        """AN-38: the manifest hash the keeper holds for each asset name and the keeper's environment hash, to build
+        a registration. Read only; `register` checks the registered values against the keeper's own again."""
+        out = self._call("generator_assets", {"names": list(names)})
+        if not (isinstance(out, dict) and isinstance(out.get("generator_assets"), dict)
+                and isinstance(out.get("environment_sha256"), str)):
+            raise _anchor("generator_assets", "the keeper's answer is not {generator_assets, environment_sha256}",
+                          "check the keeper")
+        return out
+
     def registration_envelope(self, hash: str) -> dict:
         """The keeper's signed envelope of the registration `hash` (verified, appended to the receipts)."""
         out = self._call("registration", {"hash": hash})
