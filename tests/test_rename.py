@@ -61,7 +61,7 @@ class TestAnalysisVersion(unittest.TestCase):
     registration, unchanged."""
 
     def test_does_not_follow_the_package_version(self):
-        self.assertEqual(__version__, "0.8.0")
+        self.assertEqual(__version__, "0.8.1")
         self.assertEqual(ANALYSIS_VERSION, "0.3.0")
         self.assertEqual(ANALYSIS_CODE_VERSION, f"{PACKAGE} {ANALYSIS_VERSION}")
         self.assertNotEqual(ANALYSIS_CODE_VERSION, f"{PACKAGE} {__version__}")
@@ -73,7 +73,7 @@ class TestAnalysisVersion(unittest.TestCase):
         match = re.search(r'^version = "([^"]+)"', text, re.M)
         self.assertIsNotNone(match)
         self.assertEqual(match.group(1), __version__)
-        self.assertEqual(__version__, "0.8.0")
+        self.assertEqual(__version__, "0.8.1")
 
     def test_analysis_code_version_is_the_one_of_the_public_0_6_0_release(self):
         """The campaign work changed no statistic: the literal is the value at public v0.6.0 (commit 6ca8c3c)."""

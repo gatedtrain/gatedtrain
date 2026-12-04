@@ -196,9 +196,9 @@ class DevelopmentNotesTest(unittest.TestCase):
 
 
 class ChangelogTest(unittest.TestCase):
-    def test_unreleased_entry_names_the_ci_job_and_the_docs_change(self) -> None:
+    def test_release_entry_names_the_ci_job_and_the_docs_change(self) -> None:
         text = _read("CHANGELOG.md")
-        entry = _section(text, "## Unreleased")
+        entry = _section(text, "## Changes in 0.8.1")
         self.assertIn("pypi-smoke", entry)
         self.assertIn("quickstart", entry.lower())
         self.assertRegex(entry, r"(?i)gatedtrain-agent")           # what the CI job does not cover

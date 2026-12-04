@@ -4,7 +4,12 @@ Release notes, newest first. Each release lists what is new and what changes for
 "Rules" line at the end of a release names the rules behind the changes; the [test reference](tests/README.md) maps
 each rule to its tests.
 
-## Unreleased
+## Changes in 0.8.1
+
+An additive release: one new print-only command, a CI job and documentation. Nothing that exists changes behaviour;
+scenario packs and the agent keep pinning `gatedtrain>=0.8,<0.9`. The analysis code version stays `gatedtrain 0.3.0`.
+
+New:
 
 - CI job `pypi-smoke` (`.github/workflows/pypi-smoke.yml`): installs gatedtrain from PyPI into a clean virtual
   environment and walks the synthetic scenario pack from `project create` to `project report` on the CPU (step 1: no
@@ -17,6 +22,15 @@ each rule to its tests.
 - `gatedtrain setup guide --pack NAME [--base-dir ID=DIR] [--image REF]`: prints the ordered next steps for this host
   (administrator items first) and the pack's pipeline file with the parameters it can discover filled in; print-only,
   it writes and pulls nothing. Rule: AN-19. Tests: `tests/test_an_setup_guide.py`.
+
+Known limits (also true of 0.8.0):
+
+- A same-user keeper follows the procedure but does not protect the sealed data from your own account: a PASS is a
+  consistency result, and `gatedtrain verify` exits 1 for it by design. Use a separate-user keeper for the claim that an
+  agent could not read the sealed items.
+- `gatedtrain keeper confirm` shows the same plan sentence whatever the scorer parameters and the margin are, so the
+  person does not see them there: a design defect of the framework, still open.
+- `setup guide` is print-only and discovers what it can from the host; it does not install, pull or start anything.
 
 ## Changes in 0.8.0
 
