@@ -392,6 +392,39 @@ def custom_kind(sampler: Any) -> str | None:
     return None if kind in (None, samplerkinds.LLM_KIND) else kind
 
 
+def capability_registration(ctx: Any, bgen: BatchGenerator | None, sampler: dict, base_sha: str) -> tuple[str, dict]:
+    """The registration fields that the capabilities of design revision 31 add, and the base model hash to register
+    (AN-38, AN-39). Assets and sampler kinds exist under the keeper only (the in-process backend protects nothing:
+    refused). The keeper reports the manifest hash of each declared asset and its environment hash
+    (`trust.generator_assets`); a `baseline_asset` makes that asset's manifest the base model's identity. Returns
+    `(base_sha, extra)`; `extra` is empty for a generator and sampler that use nothing."""
+    extra: dict = {}
+    kind = custom_kind(sampler)
+    if kind is not None:
+        if getattr(ctx.trust, "mode", None) != "keeper":
+            raise _refuse("AN-39", "inputs.deployment.sampler.kind", "the deployment names a sampler kind, and the "
+                          "in-process trust backend protects nothing; kinds exist under the keeper only",
+                          "run the project under a keeper (`gatedtrain keeper serve`)")
+        if kind not in scenario_sampler_schemas():
+            raise _refuse("AN-39", "inputs.deployment.sampler.kind", f"no installed scenario pack declares the "
+                          f"sampler kind {kind!r}", "install the scenario pack that declares it")
+        extra["sampler_schema_sha256"] = sampler_schema_sha256(kind)
+    assets = tuple(bgen.assets) if bgen is not None else ()
+    if assets and getattr(ctx.trust, "mode", None) != "keeper":
+        raise _refuse("AN-38", "inputs.base_model.generator", "the generator declares assets, and the in-process "
+                      "trust backend protects nothing; assets exist under the keeper only",
+                      "run the project under a keeper (`gatedtrain keeper serve`) that holds the asset lock")
+    if assets or kind is not None:
+        held = ctx.trust.generator_assets(list(assets))
+        extra["environment_sha256"] = held["environment_sha256"]
+        if assets:
+            extra["generator_assets"] = held["generator_assets"]
+            if bgen.baseline_asset is not None:
+                extra["baseline_asset"] = bgen.baseline_asset
+                base_sha = held["generator_assets"][bgen.baseline_asset]       # the base model is the asset's hash
+    return base_sha, extra
+
+
 def _sampling_clause(dep: dict) -> str | None:
     """The confirmation clause of a deployment whose sampler is a pack's kind, else None (an unknown kind is refused
     by `preregister` itself)."""
@@ -544,32 +577,9 @@ class Preregister:
         if pack is None:
             raise _refuse7("inputs.base_model.generator", f"no installed scenario pack serves the generator {gen!r}",
                            "install the scenario pack that serves the base model, or fix the model reference")
-        base_sha, extra = ctx.inputs["base_model"].sha256, {}
         dep = _deployment(ctx)
-        kind = custom_kind(dep["sampler"])
-        if kind is not None:                             # AN-39: a pack's sampler kind exists under the keeper only
-            if not _keeper(ctx):
-                raise _refuse("AN-39", "inputs.deployment.sampler.kind", "the deployment names a sampler kind, and "
-                              "the in-process trust backend protects nothing; kinds exist under the keeper only",
-                              "run the project under a keeper (`gatedtrain keeper serve`)")
-            if kind not in scenario_sampler_schemas():
-                raise _refuse("AN-39", "inputs.deployment.sampler.kind", f"no installed scenario pack declares the "
-                              f"sampler kind {kind!r}", "install the scenario pack that declares it")
-            extra["sampler_schema_sha256"] = sampler_schema_sha256(kind)
-        bgen = scenario_batch_generators().get(gen)
-        assets = tuple(bgen.assets) if bgen is not None else ()
-        if assets and not _keeper(ctx):                  # AN-38: assets exist under the keeper only
-            raise _refuse("AN-38", "inputs.base_model.generator", "the generator declares assets, and the "
-                          "in-process trust backend protects nothing; assets exist under the keeper only",
-                          "run the project under a keeper (`gatedtrain keeper serve`) that holds the asset lock")
-        if assets or kind is not None:                   # the keeper reports the hashes it holds and its environment
-            held = ctx.trust.generator_assets(list(assets))
-            extra["environment_sha256"] = held["environment_sha256"]
-            if assets:
-                extra["generator_assets"] = held["generator_assets"]
-                if bgen.baseline_asset is not None:
-                    extra["baseline_asset"] = bgen.baseline_asset
-                    base_sha = held["generator_assets"][bgen.baseline_asset]      # the base model is the asset's hash
+        base_sha, extra = capability_registration(ctx, scenario_batch_generators().get(gen), dep["sampler"],
+                                                  ctx.inputs["base_model"].sha256)
         base = _registration(v, item_hash, dep, base_sha, (pack, gen),
                              scorers.evaluator_entry(spec, params),
                              KEEPER_SIGNED_BY if _keeper(ctx) else "prototype-unsigned", **extra)
