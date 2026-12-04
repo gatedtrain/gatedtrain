@@ -52,7 +52,8 @@ from pathlib import Path
 from ...canonical import canonical_json
 from ...errors import Problem, Refused
 from ...ext import launch
-from ..batch import (CONTAINER_ITEMS, CONTAINER_MODEL, CONTAINER_OUT, CONTAINER_SAMPLER, CONTAINER_SCRIPT_DIR,
+from .. import assetlock
+from ..batch import (CONTAINER_ASSETS, CONTAINER_ITEMS, CONTAINER_MODEL, CONTAINER_OUT, CONTAINER_SAMPLER, CONTAINER_SCRIPT_DIR,
                      ARMS_PER_EVALUATION, BatchGenerator, EVAL_SLACK_S, container_argv, evaluation_wait_bound,
                      read_predictions, sampler_doc, write_items)
 from ..runtime import (GPU_BUSY_MIB, GPU_WAIT_S, MAX_GPU_BUSY_MIB, TIME_FORMAT, ContainerState, DockerCLIRuntime, GpuProbe, Mount,
@@ -62,6 +63,7 @@ from . import envcheck, protocol
 RULE_ENV = "AN-13"
 RULE_BATCH = "AN-25"
 RULE_CRASH = "AN-9"
+RULE_ASSET = assetlock.RULE      # AN-38
 KEEPER_ENV = (("DO_NOT_TRACK", "1"), ("HF_HUB_OFFLINE", "1"), ("HOME", "/tmp"), ("TRANSFORMERS_OFFLINE", "1"),
               ("VLLM_NO_USAGE_STATS", "1"))
 KEEPER_LABEL = ("gatedtrain.keeper", "inference")      # every keeper container; leftovers are removed at start
@@ -86,6 +88,10 @@ _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 
 def _problem(rule: str, field: str, message: str, fix: str) -> Problem:
     return Problem(rule, field, message, fix)
+
+
+def _asset_problem(field: str, message: str, fix: str) -> Problem:
+    return Problem(RULE_ASSET, field, message, fix)
 
 
 def _crash(detail: str) -> Refused:
@@ -117,7 +123,9 @@ class InferenceConfig:
     and `gpu_busy_mib` are how long the keeper waits for a free GPU and how much memory still counts as free (AN-23;
     a GPU shared with other work needs other values); `eval_python` replaces the interpreter an eval-tree generator
     declares (a pack's default is the eval venv `setup host` builds). A value that differs from the default is part of
-    the signed environment record (`environment`)."""
+    the signed environment record (`environment`). `asset_lock` and `asset_dir` (`--asset-lock FILE --asset-dir DIR`,
+    AN-38, both or neither): the owner's lock of generator assets and the directory that holds one subdirectory per
+    locked asset name."""
 
     image_id: str
     docker_host: str
@@ -128,6 +136,8 @@ class InferenceConfig:
     gpu_wait_s: float = GPU_WAIT_S
     gpu_busy_mib: int = GPU_BUSY_MIB
     eval_python: Path | None = None
+    asset_lock: Path | None = None
+    asset_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if not (isinstance(self.image_id, str) and _IMAGE_ID.fullmatch(self.image_id)):
@@ -160,6 +170,12 @@ class InferenceConfig:
                                                        f"to {MAX_GPU_BUSY_MIB}")
         if self.eval_python is not None:
             object.__setattr__(self, "eval_python", _plain_abs(Path(self.eval_python), "eval interpreter", "eval_python"))
+        if (self.asset_lock is None) != (self.asset_dir is None):
+            raise InferenceConfigError("asset_lock" if self.asset_lock is None else "asset_dir",
+                                       "the asset lock and the asset directory are given together or not at all")
+        if self.asset_lock is not None:
+            object.__setattr__(self, "asset_lock", _plain_abs(Path(self.asset_lock), "asset lock", "asset_lock"))
+            object.__setattr__(self, "asset_dir", _plain_abs(Path(self.asset_dir), "asset directory", "asset_dir"))
 
 
 def _seconds(st: ContainerState | None) -> int | None:
@@ -215,6 +231,17 @@ def _write_new(path: Path, data: bytes) -> None:
         os.close(fd)
 
 
+@dataclass(frozen=True)
+class _AssetState:
+    """One locked asset as the keeper found it at start: the lock entry, its directory, the manifest computed then
+    (equal to the lock's) and the stat fingerprint every later run is compared with (AN-38)."""
+
+    entry: assetlock.AssetEntry
+    directory: Path
+    manifest_sha256: str
+    fingerprint_sha256: str
+
+
 class KeeperInference:
     """The keeper's `BatchRunner` (see the module docstring). `probe` defaults to `nvidia-smi` at the configured
     absolute path; `sleep` and `clock` drive every wait (the socket, the GPU, a running container)."""
@@ -232,6 +259,8 @@ class KeeperInference:
         self.sleep = sleep
         self.clock = clock
         self.last_run: dict | None = None
+        self._asset_lock: assetlock.AssetLock | None = None
+        self._assets: dict[str, _AssetState] | None = None
         self._environment: dict | None = None
         self._dist_files: frozenset[str] | None = None
 
@@ -349,6 +378,81 @@ class KeeperInference:
                                              f"covers the {other_name}'s {kind} {other_id}", fix))
         return problems
 
+    # ---- generator assets (AN-38) ---------------------------------------------------------------------------------
+
+    def _load_assets(self) -> list[Problem]:
+        """Read the lock and check every locked asset (ownership rule, manifest against the lock) and take its stat
+        fingerprint; the result is kept. [] without an asset option or when everything passed. Hashing a large asset
+        is paid here, once, when the keeper starts."""
+        if self.config.asset_lock is None or self._assets is not None:
+            return []
+        lock_path = self.config.asset_lock
+        problems = [_asset_problem(p.field, p.message, p.fix) for p in envcheck.path_problems([lock_path], self.keeper_uid)]
+        try:
+            lock = assetlock.load_lock(lock_path, keeper_uid=self.keeper_uid)
+        except Refused as exc:
+            return problems + list(exc.problems)
+        if problems:
+            return problems
+        problems = envcheck.asset_problems(self.config.asset_dir, lock, self.keeper_uid)
+        if problems:
+            return problems
+        found: dict[str, _AssetState] = {}
+        for name, entry in sorted(lock.entries.items()):
+            d = envcheck.asset_directory(self.config.asset_dir, name)
+            try:
+                found[name] = _AssetState(entry, d, entry.manifest_sha256, envcheck.asset_fingerprint(d))
+            except OSError:
+                return [_asset_problem("asset", f"asset {name!r} cannot be inspected", "make the asset readable by the "
+                                       "keeper user")]
+        self._asset_lock, self._assets = lock, found
+        return []
+
+    def _locked(self, names: tuple[str, ...] | list[str]) -> dict[str, _AssetState]:
+        """The states of `names`; Refused (AN-38) when the keeper holds no lock or the lock does not name one of them."""
+        if self.config.asset_lock is None:
+            raise Refused([_asset_problem("batch_generator.assets", "this keeper has no asset lock, so a generator "
+                                          "that declares assets cannot run",
+                                          "start the keeper with --asset-lock and --asset-dir (the owner's lock)")])
+        problems = self._load_assets()
+        if problems:
+            raise Refused(problems)
+        assert self._assets is not None
+        missing = [n for n in names if n not in self._assets]
+        if missing:
+            raise Refused([_asset_problem("batch_generator.assets", f"the asset lock does not hold {missing[0]!r}",
+                                          "the owner locks the asset (name, kind, manifest, provenance) before a pack "
+                                          "may use it")])
+        return {n: self._assets[n] for n in names}
+
+    def assets_view(self, names: tuple[str, ...] | list[str]) -> dict[str, str]:
+        """`{name: manifest_sha256}` of the locked assets `names` (the hashes `preregister` writes and `register`
+        compares); Refused (AN-38) for a name the lock does not hold."""
+        return {n: st.manifest_sha256 for n, st in self._locked(names).items()}
+
+    def asset_records(self, names: tuple[str, ...] | list[str]) -> list[dict]:
+        """What the report lists for each asset: name, kind, manifest, licence, provenance, independence, who and when
+        it was locked, and whether it is `user_added` (not from a lock that root owns)."""
+        out = []
+        for n, st in self._locked(names).items():
+            e = st.entry
+            out.append({"name": n, "kind": e.kind, "manifest_sha256": e.manifest_sha256, "licence": e.licence,
+                        "provenance": e.provenance, "independence": e.independence, "added_by": e.added_by,
+                        "added_on": e.added_on, "user_added": self._asset_lock.user_added(n)})
+        return out
+
+    def _changed_assets(self, names: tuple[str, ...]) -> list[str]:
+        """Names whose stat fingerprint differs from the one taken at start, or that cannot be inspected."""
+        changed = []
+        for n, st in self._locked(names).items():
+            try:
+                same = envcheck.asset_fingerprint(st.directory) == st.fingerprint_sha256
+            except OSError:
+                same = False
+            if not same:
+                changed.append(n)
+        return changed
+
     def start_problems(self) -> list[Problem]:
         """AN-13 at start; [] when the keeper may serve."""
         problems = self._wait_for_socket()
@@ -360,6 +464,7 @@ class KeeperInference:
             problems += envcheck.eval_tree_problems(self.config.eval_trees, self.keeper_uid)
         problems += self._cli_problems()
         problems += self._subid_problems()
+        problems += self._load_assets()
         return problems
 
     def _socket_file_problems(self) -> list[Problem]:
@@ -447,6 +552,17 @@ class KeeperInference:
                 self._environment["gpu"] = {"wait_s": c.gpu_wait_s, "busy_mib": c.gpu_busy_mib}
             if c.eval_python is not None:
                 self._environment["eval_python"] = os.fspath(c.eval_python)
+            if c.asset_lock is not None:                     # AN-38: manifests and fingerprints are signed
+                problems = self._load_assets()
+                if problems:
+                    raise Refused(problems)
+                self._environment["assets"] = {
+                    "lock_sha256": self._asset_lock.sha256, "lock_root_owned": self._asset_lock.root_owned,
+                    "note": assetlock.HASHED_AT_START,
+                    "assets": [{"name": n, "kind": st.entry.kind, "manifest_sha256": st.manifest_sha256,
+                                "fingerprint_sha256": st.fingerprint_sha256,
+                                "user_added": self._asset_lock.user_added(n)}
+                               for n, st in sorted(self._assets.items())]}
             self._distribution_files()
         return self._environment
 
@@ -504,6 +620,12 @@ class KeeperInference:
             raise Refused([_problem(RULE_ENV, "batch_generator.script", "the batch generator's script is not a file "
                                     "of a distribution in the keeper's environment record",
                                     "install the scenario pack in the keeper's own environment")])
+        if gen.assets:                       # AN-38: locked, unchanged since the keeper started
+            changed = self._changed_assets(gen.assets)
+            if changed:
+                raise Refused([_asset_problem("batch_generator.assets", f"asset {changed[0]!r} changed since the keeper "
+                                              "started (its stat fingerprint differs)",
+                                              "the owner restores it, or locks the new manifest and restarts the keeper")])
         problems = self._daemon_problems() + self._image_problems()
         if problems:
             raise Refused(problems)
@@ -554,6 +676,8 @@ class KeeperInference:
                   Mount(str(gen.script), f"{CONTAINER_SCRIPT_DIR}/{gen.script.name}")]
         if gen.eval_trees:
             mounts += [Mount(str(t), str(t)) for t in self.config.eval_trees]
+        for asset in gen.assets:            # AN-38: read-only, and no other new mount
+            mounts.append(Mount(str(self._assets[asset].directory), f"{CONTAINER_ASSETS}/{asset}"))
         mounts.append(Mount(str(run_dir / "out"), CONTAINER_OUT, read_only=False))
         return RunSpec(name=name, image=self.config.image_id, argv=container_argv(gen), env=KEEPER_ENV,
                        mounts=tuple(mounts), user=CONTAINER_USER, network="none",
@@ -588,6 +712,8 @@ class KeeperInference:
         try:
             try:
                 model_dir = self._model_dir(model)
+                if gen.assets and self._changed_assets(gen.assets):        # the second comparison, after the grant
+                    raise _crash("a generator asset changed after the grant")
                 run_dir = self._new_run_dir(hexid)
                 write_items(run_dir / "items.jsonl", items)
                 _write_new(run_dir / "sampler.json", canonical_json(sampler_doc(sampler, seeds)))
@@ -637,6 +763,8 @@ class KeeperInference:
                     self.last_run = {"arm": None, "image_id": self.config.image_id, "seconds": seconds,
                                      "gpu_seconds": seconds if gen.gpu else 0,
                                      "rc": state.exit_code if state is not None else None}
+                    if gen.assets:                           # AN-38: the run names the manifests it ran with
+                        self.last_run["assets"] = {n: self._assets[n].manifest_sha256 for n in gen.assets}
         finally:
             if attempted:                                    # also a container created by a start that failed
                 self._remove_container(name)

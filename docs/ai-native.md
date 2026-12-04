@@ -491,6 +491,24 @@ report's `compute` block states the keeper's containers and their seconds from t
 backend's job totals the driver sends with the report request, marked "the driver's job records (cooperative, not
 checked by the keeper)".
 
+**Generator assets (AN-38, design revision 31).** A batch generator may declare `assets`: read-only directories it
+needs besides the model, such as the weights of an evaluator model, base weights or a simulator. The keeper owner locks
+each one in a file (`keeper serve --asset-lock FILE --asset-dir DIR`; one subdirectory of `DIR` per asset name): a name,
+a kind (`evaluator_model`, `base_weights` or `environment_code`), the hash of its manifest (the eval tree's form), the
+licence, the provenance, what the owner states about its independence from the sealed items, who locked it and when.
+The lock holds no path, is read only from the file the option names (no environment variable, no default, never the
+user's home), and must be owned by the keeper uid or root and writable by no one else; an entry of a lock that root does
+not own is marked `user_added`. The keeper hashes each asset when it starts and compares the directory's stat
+fingerprint before each run and once more after the grant: a difference refuses before the grant (no alpha) or crashes
+the attempt after it. The report says what this is: "hashed when the keeper started; a stat comparison before each run;
+not hashed again". The container gets each declared asset read-only at `/assets/<name>` and nothing else new. A project
+whose generator declares assets registers `generator_assets` (the keeper's manifest hash per name) and
+`environment_sha256`; `evaluate` refuses a changed asset or a changed keeper environment before the grant, and the
+baseline cache key includes both. Only the keeper runs assets: the in-process backend and campaigns refuse a pack that
+declares them. A `base_weights` asset named as `baseline_asset` identifies the base model in the registration; running a
+baseline arm from it is not implemented yet (the design does not say how the container sees it), and `evaluate`
+refuses it.
+
 ### Trainer images and the image lock
 
 gatedtrain names a container image by a logical name (`nemo-rl/tierb`, `nemo-rl/tierb-uid1000`,

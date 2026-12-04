@@ -828,7 +828,9 @@ def _inference_field_flags() -> dict[str, tuple[str, str]]:
             "eval_trees": ("--eval-tree", f"pass {absolute}"), "docker": ("--docker", f"pass {absolute}"),
             "nvidia_smi": ("--nvidia-smi", f"pass {absolute}"), "eval_python": ("--eval-python", f"pass {absolute}"),
             "gpu_wait_s": ("--gpu-wait-s", f"pass a number of seconds above 0 and at most {protocol.MAX_GPU_WAIT_S:g}"),
-            "gpu_busy_mib": ("--gpu-busy-mib", f"pass a whole number of MiB from 0 to {MAX_GPU_BUSY_MIB}")}
+            "gpu_busy_mib": ("--gpu-busy-mib", f"pass a whole number of MiB from 0 to {MAX_GPU_BUSY_MIB}"),
+            "asset_lock": ("--asset-lock", f"pass {absolute}, and --asset-dir with it"),
+            "asset_dir": ("--asset-dir", f"pass {absolute}, and --asset-lock with it")}
 
 
 _INFERENCE_FIELD_FLAGS = _inference_field_flags()
@@ -843,7 +845,8 @@ def _inference_config(args):
     given = [name for name, value in (("--inference-ref", args.inference_ref), ("--eval-tree", args.eval_tree),
                                       ("--docker-host", args.docker_host), ("--docker", args.docker),
                                       ("--nvidia-smi", args.nvidia_smi), ("--gpu-wait-s", args.gpu_wait_s),
-                                      ("--gpu-busy-mib", args.gpu_busy_mib), ("--eval-python", args.eval_python))
+                                      ("--gpu-busy-mib", args.gpu_busy_mib), ("--eval-python", args.eval_python),
+                                      ("--asset-lock", args.asset_lock), ("--asset-dir", args.asset_dir))
              if value not in (None, [])]
     if args.inference_image is None:
         if given:
@@ -857,7 +860,9 @@ def _inference_config(args):
                                docker=Path(args.docker) if args.docker else DEFAULT_DOCKER,
                                nvidia_smi=Path(args.nvidia_smi) if args.nvidia_smi else DEFAULT_NVIDIA_SMI,
                                **{k: v for k, v in (("gpu_wait_s", args.gpu_wait_s), ("gpu_busy_mib", args.gpu_busy_mib),
-                                                    ("eval_python", Path(args.eval_python) if args.eval_python else None))
+                                                    ("eval_python", Path(args.eval_python) if args.eval_python else None),
+                                                    ("asset_lock", Path(args.asset_lock) if args.asset_lock else None),
+                                                    ("asset_dir", Path(args.asset_dir) if args.asset_dir else None))
                                   if v is not None})
     except InferenceConfigError as exc:
         flag, fix = _INFERENCE_FIELD_FLAGS[exc.field]
@@ -1988,6 +1993,12 @@ def _add_keeper(sub) -> None:
     c.add_argument("--nvidia-smi", metavar="PATH",
                    help="nvidia-smi's absolute path, for a GPU batch generator (default /usr/bin/nvidia-smi)")
     _add_keeper_gpu_options(c, "(needs --inference-image)")
+    c.add_argument("--asset-lock", metavar="FILE",
+                   help="the owner's lock of generator assets (AN-38), a regular file owned by the keeper uid or root "
+                        "that no one else can write; needs --asset-dir and --inference-image")
+    c.add_argument("--asset-dir", metavar="DIR",
+                   help="the directory with one subdirectory per locked asset name, mounted read-only at "
+                        "/assets/<name> into a generator that declares the asset (AN-38); needs --asset-lock")
     c.set_defaults(func=cmd_keeper_serve)
 
     c = ks.add_parser("fingerprint", help="print the fingerprint of the key the keeper serves; keep it out of band")
