@@ -53,6 +53,7 @@ from ...canonical import canonical_json, sha256_bytes
 from ...errors import Problem, Refused
 
 RULE = "AN-13"
+ASSET_RULE = "AN-38"      # the asset directories reuse the eval tree rule (AN-13) under the asset rule
 ROOT_DISTRIBUTION = "gatedtrain"
 SCENARIO_ENTRY_POINT_GROUP = "gatedtrain.scenarios"
 
@@ -182,12 +183,12 @@ def _within(path: str, roots: list[str]) -> bool:
     return any(path == r or path.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
 
 
-def _tree_nodes(tree: Path, problems: list[Problem]) -> list[Path]:
+def _tree_nodes(tree: Path, problems: list[Problem], what: str = "eval tree") -> list[Path]:
     """Every directory, file and link under `tree` (links not followed), in walk order; a directory the keeper cannot
     list is a problem."""
     def unreadable(exc: OSError) -> None:
-        problems.append(_problem("eval_tree", f"cannot list {exc.filename} in an eval tree",
-                                 "make the eval tree readable by the keeper user"))
+        problems.append(_problem(what.replace(" ", "_"), f"cannot list {exc.filename} in an {what}",
+                                 f"make the {what} readable by the keeper user"))
     nodes = [tree]
     for dirpath, dirnames, filenames in os.walk(tree, onerror=unreadable, followlinks=False):
         dirnames.sort()
@@ -196,12 +197,14 @@ def _tree_nodes(tree: Path, problems: list[Problem]) -> list[Path]:
     return nodes
 
 
-def eval_tree_problems(trees: Iterable[Path], keeper_uid: int) -> list[Problem]:
+def eval_tree_problems(trees: Iterable[Path], keeper_uid: int, what: str = "eval tree") -> list[Problem]:
     """AN-13, AN-25 (revision 25): the keeper's eval trees (mounted read-only into its inference container) hold code
     the user's account must not change. Each tree must be an existing directory (not a link); every node in it, and
     every ancestor, passes `path_problems` (owner root or the keeper, no write by another uid, ACL-aware, links
     followed hop by hop); and every link resolves inside the union of the configured trees (a venv's `bin/python`
-    may point at the interpreter tree, nothing may point elsewhere)."""
+    may point at the interpreter tree, nothing may point elsewhere). `what` names the kind of tree in the messages
+    (`asset`, AN-38, reuses this rule for the generator assets)."""
+    field = what.replace(" ", "_")
     trees = [Path(os.path.abspath(t)) for t in trees]
     roots = [os.path.realpath(t) for t in trees]
     problems: list[Problem] = []
@@ -210,23 +213,24 @@ def eval_tree_problems(trees: Iterable[Path], keeper_uid: int) -> list[Problem]:
         try:
             st = os.lstat(tree)
         except OSError:
-            problems.append(_problem("eval_tree", f"the eval tree {tree} does not exist",
-                                     "create it with `gatedtrain setup host`, or pass an existing --eval-tree"))
+            problems.append(_problem(field, f"the {what} {tree} does not exist",
+                                     "create it with `gatedtrain setup host`, or pass an existing --eval-tree"
+                                     if what == "eval tree" else f"create the {what} directory the lock names"))
             continue
         if not stat.S_ISDIR(st.st_mode):
-            problems.append(_problem("eval_tree", f"the eval tree {tree} is not a directory",
+            problems.append(_problem(field, f"the {what} {tree} is not a directory",
                                      "pass the tree's real directory, not a link or a file"))
             continue
-        nodes += _tree_nodes(tree, problems)
+        nodes += _tree_nodes(tree, problems, what)
     problems += path_problems(nodes, keeper_uid)
     for p in nodes:
         if not os.path.islink(p):
             continue
         real = os.path.realpath(p)
         if not os.path.exists(real) or not _within(real, roots):
-            problems.append(_problem("eval_tree", f"the link {p} resolves outside the eval trees",
-                                     "make the eval tree self-contained: links may point only inside the configured "
-                                     "eval trees"))
+            problems.append(_problem(field, f"the link {p} resolves outside the {what}s",
+                                     f"make the {what} self-contained: links may point only inside the configured "
+                                     f"{what}s"))
     return problems
 
 
@@ -249,6 +253,82 @@ def eval_tree_record(tree: Path) -> dict:
                                     "make the eval tree readable by the keeper user")]) from None
     pairs.sort()
     return {"path": str(tree), "files_sha256": sha256_bytes(canonical_json(pairs))}
+
+
+# ---- generator assets (AN-38) -------------------------------------------------------------------------------------
+
+def _asset_problem(field: str, message: str, fix: str) -> Problem:
+    return Problem(ASSET_RULE, field, message, fix)
+
+
+def _retag(problems: Iterable[Problem]) -> list[Problem]:
+    return [Problem(ASSET_RULE, p.field, p.message, p.fix) for p in problems]
+
+
+def asset_directory(asset_dir: Path, name: str) -> Path:
+    """The directory of the asset `name`: one subdirectory of the owner's asset directory, named as the asset."""
+    return Path(os.path.abspath(asset_dir)) / name
+
+
+def asset_manifest(directory: Path) -> str:
+    """The manifest hash of an asset directory: the eval tree's form (AN-13): the sha256 of the canonical JSON of the
+    sorted `[name, sha256]` pairs of its regular files and `[name, "link:" + target]` pairs of its links. It holds no
+    empty directory, no mode bit and no non-regular node."""
+    return eval_tree_record(directory)["files_sha256"]
+
+
+def asset_fingerprint(directory: Path) -> str:
+    """The stat fingerprint of an asset (AN-38): the sha256 of the canonical JSON of the sorted relative path, type,
+    size, modification time, change time, inode and device of every node and of the directory itself, and of the
+    device, inode and owner of every ancestor (so a replaced directory or a swapped link is seen without hashing
+    contents). An ancestor's times are left out: they change whenever a sibling does. Raises OSError for a node
+    that cannot be inspected."""
+    d = Path(os.path.abspath(directory))
+    rows = []
+    for p in _tree_nodes(d, []):
+        st = os.lstat(p)
+        # numbers as decimal text: canonical JSON limits integers to 2^53 and a nanosecond time is larger
+        rows.append([p.relative_to(d).as_posix(), *(str(n) for n in (stat.S_IFMT(st.st_mode), st.st_size,
+                                                                   st.st_mtime_ns, st.st_ctime_ns, st.st_ino,
+                                                                   st.st_dev))])
+    rows.sort()
+    chain = []
+    for a in d.parents:
+        st = os.lstat(a)
+        chain.append([str(a), str(st.st_dev), str(st.st_ino), str(st.st_uid)])
+    return sha256_bytes(canonical_json({"nodes": rows, "chain": chain}))
+
+
+def asset_problems(asset_dir: Path, lock, keeper_uid: int) -> list[Problem]:
+    """AN-38, at the keeper's start: each locked asset's directory passes the eval tree's ownership rule (owned by the
+    keeper's uid or root, writable by no other uid, no link that leaves the asset directories), holds no node that is
+    not a directory, a regular file or a link (a FIFO, socket or device file is refused), and has the manifest the
+    lock records. When the structure has a problem nothing is hashed (a large directory is not read for nothing)."""
+    dirs = {name: asset_directory(asset_dir, name) for name in lock.entries}
+    problems = _retag(eval_tree_problems(dirs.values(), keeper_uid, "asset"))
+    for d in dirs.values():
+        if not d.is_dir() or d.is_symlink():
+            continue
+        for node in _tree_nodes(d, []):
+            try:
+                mode = os.lstat(node).st_mode
+            except OSError:
+                continue
+            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+                problems.append(_asset_problem("asset", f"{node} is not a regular file, a directory or a link",
+                                               "remove it from the asset: a FIFO, socket or device file is refused"))
+    if problems:
+        return problems
+    for name, d in dirs.items():
+        try:
+            actual = asset_manifest(d)
+        except Refused as exc:
+            problems += _retag(exc.problems)
+            continue
+        if actual != lock.entries[name].manifest_sha256:
+            problems.append(_asset_problem("asset", f"the manifest of asset {name!r} is not the one the lock records",
+                                           "restore the directory, or lock its new manifest as the owner"))
+    return problems
 
 
 def state_dir_problems(state_dir: Path, keeper_uid: int) -> list[Problem]:

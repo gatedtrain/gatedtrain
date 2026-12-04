@@ -210,11 +210,23 @@ def _confirm(state: KeeperState, project: str, args: dict, peer: int) -> dict:
     return state.confirm_metric(project, values, args["sentence"], peer)
 
 
+def _generator_assets(keeper: Keeper, project: str | None, args: dict, peer: int) -> dict:
+    """AN-38: the keeper's manifest hash of each named asset and its environment hash (read only, no project)."""
+    if keeper.state is None:
+        raise protocol.refused("state", "this keeper serves no state", "start the keeper with `keeper serve`")
+    names = _args(args, ("names",))["names"]
+    if not (isinstance(names, list) and names and all(isinstance(n, str) for n in names)):
+        raise protocol.refused("args.names", "names is not a non-empty list of asset names",
+                               "send the asset names the generator declares")
+    return keeper.state.generator_assets(names)
+
+
 OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     "hello": _hello,
     "open_project": _state_op(lambda st, pr, a, peer: st.open_project(pr, a.get("require_keeper_mode"), peer), (),
                               ("require_keeper_mode",)),
     "intake": _state_op(_intake, ("data_b64", "data_sha256"), ("accept_inconclusive",)),
+    "generator_assets": _generator_assets,
     "sealed_summary": _state_op(lambda st, pr, a, peer: st.sealed_summary(pr, peer)),
     "confirm_metric": _state_op(_confirm, ("scorer", "direction", "margin", "sentence"), ("scorer_params",)),
     "register": _state_op(lambda st, pr, a, peer: st.register(pr, a["registration"], peer), ("registration",)),

@@ -392,11 +392,15 @@ def registered_base(full: dict) -> str | None:
 
 def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served: tuple[str, str] | None = None,
                   evaluator: dict | None = None, signed_by: str = "prototype-unsigned", *,
-                  clause: dict | None = None) -> dict:
+                  clause: dict | None = None, generator_assets: dict | None = None,
+                  environment_sha256: str | None = None, baseline_asset: str | None = None) -> dict:
     """`evaluator` is the `scorers.evaluator_entry` of the scorer; absent, exact match without parameters.
     `signed_by` is `KEEPER_SIGNED_BY` in keeper mode. `clause` replaces the superiority clause; only the keeper's
     campaign code passes it (the non-inferiority test of a regression set, design section 5.2 change 5, 5.6), and
-    the keeper refuses a project's registration whose clause is not superiority (AN-7)."""
+    the keeper refuses a project's registration whose clause is not superiority (AN-7). `generator_assets`,
+    `environment_sha256` and `baseline_asset` (AN-38) are the keeper-reported asset manifests of the generator's
+    declared assets, the keeper's environment hash and the `base_weights` asset that identifies the base model; each
+    key is written only when given, so a registration without them is the one of revision 30, byte for byte."""
     if evaluator is None:
         evaluator = scorers.evaluator_entry(scorers.library()[DEFAULT_SCORER], {})
     if clause is None:
@@ -405,7 +409,7 @@ def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served:
                   "sigma_plan": "fixed", "unit": "item", "samples_per_item": len(dep["eval_seeds"]),
                   "eval_seeds": list(dep["eval_seeds"]),
                   "interval": "cluster_bootstrap", "blocking": True}
-    return {
+    reg = {
         "registration_version": 1,
         "registration_id": f"ainative-{item_set_hash.removeprefix('sha256:')[:16]}",
         "signed_by": signed_by,
@@ -424,6 +428,13 @@ def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served:
         "analysis_code_version": ANALYSIS_CODE_VERSION,
         "bootstrap": {"replicates": 10000, "seed": int(item_set_hash.removeprefix("sha256:")[:8], 16)},
     }
+    if generator_assets is not None:
+        reg["generator_assets"] = dict(generator_assets)
+    if environment_sha256 is not None:
+        reg["environment_sha256"] = environment_sha256
+    if baseline_asset is not None:
+        reg["baseline_asset"] = baseline_asset
+    return reg
 
 
 _AMEND_KEYS = ("amends", "created_at", "post_hoc")
@@ -508,9 +519,21 @@ class Preregister:
         if pack is None:
             raise _refuse7("inputs.base_model.generator", f"no installed scenario pack serves the generator {gen!r}",
                            "install the scenario pack that serves the base model, or fix the model reference")
-        base = _registration(v, item_hash, _deployment(ctx), ctx.inputs["base_model"].sha256, (pack, gen),
+        base_sha, extra = ctx.inputs["base_model"].sha256, {}
+        bgen = scenario_batch_generators().get(gen)
+        if bgen is not None and bgen.assets:             # AN-38: the keeper reports the hashes it holds for the assets
+            if not _keeper(ctx):
+                raise _refuse("AN-38", "inputs.base_model.generator", "the generator declares assets, and the "
+                              "in-process trust backend protects nothing; assets exist under the keeper only",
+                              "run the project under a keeper (`gatedtrain keeper serve`) that holds the asset lock")
+            held = ctx.trust.generator_assets(list(bgen.assets))
+            extra = {"generator_assets": held["generator_assets"], "environment_sha256": held["environment_sha256"]}
+            if bgen.baseline_asset is not None:
+                extra["baseline_asset"] = bgen.baseline_asset
+                base_sha = held["generator_assets"][bgen.baseline_asset]      # the base model is the asset's hash
+        base = _registration(v, item_hash, _deployment(ctx), base_sha, (pack, gen),
                              scorers.evaluator_entry(spec, params),
-                             KEEPER_SIGNED_BY if _keeper(ctx) else "prototype-unsigned")
+                             KEEPER_SIGNED_BY if _keeper(ctx) else "prototype-unsigned", **extra)
         problems = check_contents(base, greedy_allowed=True)
         if problems:
             raise Refused(problems)

@@ -524,7 +524,8 @@ class InferenceFlagsNameTheirFlag(unittest.TestCase):
     def refused(self, **flags):
         import argparse
         args = argparse.Namespace(inference_image=IMAGE, inference_ref=None, eval_tree=None, docker_host="unix:///x/d.sock",
-                                  docker=None, nvidia_smi=None, gpu_wait_s=None, gpu_busy_mib=None, eval_python=None)
+                                  docker=None, nvidia_smi=None, gpu_wait_s=None, gpu_busy_mib=None, eval_python=None,
+                                  asset_lock=None, asset_dir=None)
         for k, v in flags.items():
             setattr(args, k, v)
         with self.assertRaises(Refused) as cm:
@@ -540,7 +541,9 @@ class InferenceFlagsNameTheirFlag(unittest.TestCase):
                                   ({"nvidia_smi": "rel"}, "--nvidia-smi", "absolute"),
                                   ({"eval_tree": ["rel"]}, "--eval-tree", "absolute"),
                                   ({"inference_ref": "name:tag"}, "--inference-ref", "digest"),
-                                  ({"inference_image": "sha256:zz"}, "--inference-image", "sha256")):
+                                  ({"inference_image": "sha256:zz"}, "--inference-image", "sha256"),
+                                  ({"asset_lock": "rel", "asset_dir": "/a"}, "--asset-lock", "absolute"),
+                                  ({"asset_lock": "/a", "asset_dir": "rel"}, "--asset-dir", "absolute")):
             with self.subTest(flags=flags):
                 problem = self.refused(**flags)
                 self.assertEqual((problem.rule, problem.field), ("AN-13", flag))

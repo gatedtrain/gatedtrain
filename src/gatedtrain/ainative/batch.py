@@ -30,12 +30,14 @@ from typing import Any, Protocol
 
 from ..canonical import canonical_json
 from ..errors import Problem, Refused
+from .assetlock import valid_name as valid_asset_name
 from .limits import MAX_PREDICTIONS_BYTES
 
 RULE = "AN-25"
 CONTAINER_ITEMS = "/in/items.jsonl"
 CONTAINER_SAMPLER = "/in/sampler.json"
 CONTAINER_MODEL = "/in/model"
+CONTAINER_ASSETS = "/assets"          # AN-38: each declared asset is mounted read-only at /assets/<name>
 CONTAINER_SCRIPT_DIR = "/gen"
 CONTAINER_OUT = "/out"
 PREDICTIONS = "predictions.jsonl"
@@ -64,13 +66,17 @@ def evaluation_wait_bound(gpu_wait_s: float, time_limit_s: float) -> float:
 class BatchGenerator:
     """A pack's batch generator: `script`, the absolute path of a file inside the pack's installed package;
     `interpreter`, the absolute container path that runs it (the image's own, or inside the keeper's eval trees when
-    `eval_trees`); whether it needs the GPU; and its time limit in seconds."""
+    `eval_trees`); whether it needs the GPU; its time limit in seconds; and `assets`, the names of the owner-locked
+    read-only directories mounted at `/assets/<name>` (AN-38, default none), of which `baseline_asset` may name one of
+    kind `base_weights` that identifies the base model."""
 
     script: Path
     interpreter: str
     gpu: bool = False
     time_limit_s: int = DEFAULT_TIME_LIMIT_S
     eval_trees: bool = False
+    assets: tuple[str, ...] = ()
+    baseline_asset: str | None = None
 
     def __post_init__(self) -> None:
         if not (isinstance(self.script, Path) and self.script.is_absolute()):
@@ -81,6 +87,11 @@ class BatchGenerator:
             raise ValueError("BatchGenerator.gpu and eval_trees must be booleans")
         if isinstance(self.time_limit_s, bool) or not isinstance(self.time_limit_s, int) or self.time_limit_s < MIN_GENERATOR_TIME_LIMIT_S:
             raise ValueError("BatchGenerator.time_limit_s must be a positive integer")
+        if not (isinstance(self.assets, tuple) and all(valid_asset_name(a) for a in self.assets)
+                and len(set(self.assets)) == len(self.assets)):
+            raise ValueError("BatchGenerator.assets must be a tuple of distinct asset names (AN-38)")
+        if self.baseline_asset is not None and self.baseline_asset not in self.assets:
+            raise ValueError("BatchGenerator.baseline_asset must be one of its declared assets (AN-38)")
 
 
 def container_argv(gen: BatchGenerator) -> tuple[str, ...]:
