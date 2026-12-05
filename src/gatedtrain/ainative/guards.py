@@ -25,6 +25,8 @@ RESOLUTION_SHARE = 0.1         # a scorer's resolution must not exceed one tenth
 PLAN = "all_clauses_must_pass"
 NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 FIELD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")      # a field of the pack's item set (the cluster key)
+NOT_PASSED = "NOT_PASSED"      # what the driver is told for FAIL and INCONCLUSIVE (design 05 §18.13.4)
+CRASHED = "CRASHED"            # ... for MISSING
 _GUARD_KEYS = frozenset({"name", "protects", "max_margin"})
 
 
@@ -95,3 +97,15 @@ def shape_problems(reg: Any) -> list[Problem]:
     if (reg.get("multiplicity") or {}).get("plan") != PLAN:
         bad("multiplicity.plan", f"the plan of a registration with guards is {PLAN}")
     return out
+
+
+def driver_status(status: str) -> str:
+    """The one of PASS, NOT_PASSED and CRASHED the driver is told for a combined status. FAIL, INCONCLUSIVE and MISSING
+    are not told apart: under the `and` precedence the combined status is a function of each clause (on a set too small
+    for the superiority clause a combined FAIL would mean that a guard failed)."""
+    return "PASS" if status == "PASS" else CRASHED if status == "MISSING" else NOT_PASSED
+
+
+def first_clause(reg: dict) -> dict:
+    """The superiority clause of a registration in the `clauses` form, or the one clause of the singular form."""
+    return reg.get("clause") or (reg.get("clauses") or [{}])[0]
