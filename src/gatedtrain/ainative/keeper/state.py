@@ -140,7 +140,7 @@ from ..limits import MAX_DATA_TEXT
 from ..trust_stages import (KEEPER_SIGNED_BY, MAX_DATA_BYTES, MAX_MARGIN, SCHEMA_POWER, SCHEMA_REPORT,
                             SCHEMA_SEALED_SUMMARY, _registration, custom_kind, registered_base, registered_generator,
                             sampler_schema_sha256, scenario_batch_generators, scenario_generators, scenario_pack_of,
-                            scenario_sampler_schemas, scenario_training_declarations)
+                            scenario_label_policies, scenario_sampler_schemas, scenario_training_declarations)
 from . import envcheck, modes, texts
 from . import protocol
 from .protocol import RefusedAfterSpend
@@ -312,6 +312,7 @@ class KeeperState:
         self.inference = inference          # the inference container (AN-25); None: a batch generator is refused
         self._mutex = threading.RLock()
         self.environment_sha256: str | None = None     # set by `serve` once it signed the environment record
+        self.allow_label_free: frozenset[str] = frozenset()   # AN-40: the owner's `--allow-label-free`, set by `serve`
         self._lock_fd: int | None = self._take_lock()
         try:
             self.key = self._signing_key()
@@ -530,9 +531,18 @@ class KeeperState:
         return {"sealed_id": rec["sealed_id"], "train_rows": rec["train_rows"], "sealed_summary": summary,
                 "power": power, "reused": bool(reused)}
 
-    def _seal_new(self, project_id: str, raw: bytes, data_sha256: str, accept_inconclusive: bool) -> dict:
+    @staticmethod
+    def _check_label_policy(rec: dict, label_policy: str) -> None:
+        """AN-40: an intake that reuses a sealed set (AN-16 only hash-checks the file) states the policy again, and a
+        difference from the policy recorded for that set is refused."""
+        if rec.get("label_policy", sealed_eval.LABEL_REQUIRED) != label_policy:
+            raise _problem("AN-40", "label_policy", "the data were taken in under another label policy than the one "
+                           "sent now", "send the label_policy the set was sealed under, or " + NEW_DATA_FIX)
+
+    def _seal_new(self, project_id: str, raw: bytes, data_sha256: str, accept_inconclusive: bool,
+                  label_policy: str = "required") -> dict:
         s = sealed_eval.split_data(raw, data_sha256, planning_alpha=PLANNING_ALPHA,
-                                   train_only=frozenset(self._released))
+                                   train_only=frozenset(self._released), label_policy=label_policy)
         inputs = set(s["input_hashes"])                  # a set: the order of first occurrence is not kept
         again = len(inputs & self._sealed)
         if again:
@@ -558,20 +568,26 @@ class KeeperState:
             if key in shown:                             # no label text that only the sealed part holds
                 counts[key] = counts.get(key, 0) + 1
         sealed_hashes = set(s["sealed_input_hashes"])
+        summary = {"n": s["n_sealed"], "manifest_sha256": sealed_id, "label_counts": counts,
+                   "label_counts_other": s["n_sealed"] - sum(counts.values())}
+        if label_policy == sealed_eval.LABEL_NONE:       # AN-40: no label counts for a label-free set
+            summary = {"n": s["n_sealed"], "manifest_sha256": sealed_id, "label_policy": label_policy}
         rec = {"schema": SCHEMA_INTAKE, "schema_version": STATE_SCHEMA_VERSION, "data_sha256": data_sha256,
                "sealed_id": sealed_id, "first_project_id": project_id, "utc": _utc_now(), "train_rows": s["train"],
-               "sealed_summary": {"n": s["n_sealed"], "manifest_sha256": sealed_id, "label_counts": counts,
-                                  "label_counts_other": s["n_sealed"] - sum(counts.values())},
+               "sealed_summary": summary,
                "power": {**sealed_eval.power_record(s, planning_alpha=PLANNING_ALPHA),
                          "planning_alpha": PLANNING_ALPHA},
                "sealed_input_hashes": sorted(sealed_hashes),
                "released_input_hashes": sorted(inputs - sealed_hashes)}
+        if label_policy == sealed_eval.LABEL_NONE:
+            rec["label_policy"] = label_policy
         self._write_json(f"intakes/{_hex(data_sha256)}.json", rec)       # the commit point
         self._index_intake(rec)
         return rec
 
     def intake(self, project_id: str, raw: bytes, data_sha256: str, *, accept_inconclusive: bool = False,
-               training: dict | None = None, peer_uid: int | None = None) -> dict:
+               training: dict | None = None, label_policy: str = "required",
+               peer_uid: int | None = None) -> dict:
         """Split and seal the data file (AN-16); returns `{sealed_id, train_rows, sealed_summary, power, reused}`.
         New data whose split would most likely be INCONCLUSIVE are refused (AN-6) unless `accept_inconclusive`,
         before anything is stored, so the same rows plus more can be taken in afterwards. With `training` (AN-42: the
@@ -589,6 +605,9 @@ class KeeperState:
             if sha256_bytes(raw) != data_sha256:
                 raise _problem("AN-16", "data_sha256", "the data received do not have the sha256 that was sent",
                                "send the data file and its sha256 unchanged")
+            if label_policy not in sealed_eval.LABEL_POLICIES:
+                raise _problem("AN-40", "label_policy", "label_policy is not 'required' or 'none'",
+                               "send required (the default) or none")
             ref = self._check_training(training) if training is not None else None
             if doc["data_sha256"] is not None:
                 if doc["data_sha256"] != data_sha256:
@@ -599,6 +618,7 @@ class KeeperState:
                     raise _damaged(f"{self._project_rel(project_id)}/project.json")
                 self._intake_guard(doc, rec)
                 self._check_reference_mode(rec, ref)
+                self._check_label_policy(rec, label_policy)
                 self._begin(project_id, rec["sealed_id"], peer_uid, enforce=True)       # AN-28
                 self._check_set(rec["sealed_id"])
                 return self._intake_result(rec, doc["reused"])
@@ -609,15 +629,16 @@ class KeeperState:
                     raise _problem("AN-16", "data", "the sealed set of these data was closed by a report",
                                    NEW_DATA_FIX)
                 self._check_reference_mode(rec, ref)
+                self._check_label_policy(rec, label_policy)
                 reused = rec["first_project_id"] != project_id
                 if ref is not None and reused:               # this project's own list: its own overlap check
                     self._refuse_overlap(*self._overlap(
                         [item["input"] for item in self._items(rec["sealed_id"])], ref))
             else:
                 if ref is not None:
-                    rec = self._seal_reference(project_id, raw, data_sha256, accept_inconclusive, ref)
+                    rec = self._seal_reference(project_id, raw, data_sha256, accept_inconclusive, ref, label_policy)
                 else:
-                    rec = self._seal_new(project_id, raw, data_sha256, accept_inconclusive)
+                    rec = self._seal_new(project_id, raw, data_sha256, accept_inconclusive, label_policy)
                 reused = False
             self._begin(project_id, rec["sealed_id"], peer_uid, enforce=True)     # AN-28: before the project takes it
             doc.update(data_sha256=data_sha256, sealed_id=rec["sealed_id"], reused=reused)
@@ -1986,6 +2007,8 @@ class KeeperState:
             record = {"project_id": project_id, "sealed_id": doc["sealed_id"], "scorer": spec.name,
                       "scorer_params": params, "direction": direction, "margin": float(margin), "sentence": sentence,
                       "peer_uid": peer_uid}
+            if spec.label_free:                      # AN-40: the statement the person was shown, as a hash
+                record["statement_sha256"] = sha256_bytes(spec.label_free_statement.encode("utf-8"))
             for env in self.records(project_id):            # the same confirmation again: the one on record
                 if env.get("kind") == "metric_confirmation" and \
                         {k: v for k, v in env["record"].items() if k != "utc"} == record:
@@ -2055,6 +2078,7 @@ class KeeperState:
                            "register one superiority clause")
         campaign = regression is not None or closing is not None or doc.get("enrolment") is not None
         self._check_training_reference(doc, rec, reg, campaign=campaign)
+        self._check_label_free(doc, rec, reg, campaign=campaign)
         self._check_sampler_kind(doc, reg, campaign=campaign)
         self._check_generator_assets(reg, campaign=campaign)
         if regression is None and clause.get("type") != "superiority":
@@ -2114,6 +2138,16 @@ class KeeperState:
             raise _problem("AN-18", "registration", "no metric confirmation of this project matches the "
                            "registration's scorer, parameters, direction and margin",
                            "confirm the metric for this project (`gatedtrain keeper confirm`), then register again")
+        if rec.get("label_policy") == sealed_eval.LABEL_NONE and regression is None and closing is None \
+                and doc.get("enrolment") is None:      # AN-40: the person's fixed sentence, in the matching record
+            mine = [c for c in self._confirmations(doc["project_id"])
+                    if c.get("scorer") == spec.name and c.get("scorer_params") == params
+                    and c.get("direction") == clause.get("direction") and c.get("margin") == clause.get("margin")]
+            if not any(self._label_free_sentence_ok(c, spec) for c in mine):
+                raise _problem("AN-40", "registration", "the matching metric confirmation does not carry the fixed "
+                               "'no ground truth' sentence with the registered scorer's statement; a label-free set "
+                               "is never registered without the person's sentence",
+                               "confirm the metric again (`gatedtrain keeper confirm`), which shows the sentence")
         sigma = rec["power"].get("sigma")
         if not _num(sigma) or spec.planning_sd > sigma:
             raise _problem("AN-17", "registration.clause.metric",
@@ -2122,7 +2156,8 @@ class KeeperState:
                            f"the sealed set was sized for a planning SD of {sigma}; pick a library scorer or run "
                            "intake again with new data")
         items = self._items(doc["sealed_id"])
-        bad = sum(1 for item in items if not _takes(spec, item["label"]))
+        bad = 0 if rec.get("label_policy") == sealed_eval.LABEL_NONE else \
+            sum(1 for item in items if not _takes(spec, item["label"]))
         if bad:
             raise _problem("AN-17", "registration.clause.metric",
                            f"{bad} of {len(items)} sealed labels are not what scorer {spec.name} takes",
@@ -2134,6 +2169,49 @@ class KeeperState:
                            "is an amendment (attempts differ only in the candidate)",
                            f"register it with post_hoc true and amends {latest}")
         return digest, spec
+
+    # ---- label-free items (AN-40) ---------------------------------------------------------------------------------
+
+    def _check_label_free(self, doc: dict, rec: dict, reg: dict, *, campaign: bool) -> None:
+        """AN-40 at `register`, before any alpha is spent: the pack's label policy equals the set's (both ways) and the
+        registration says it; the deciding scorer declares `label_free` exactly when the set is label-free; and a
+        label-free set is registered only for a pack the keeper owner allowed (`--allow-label-free`, never from a
+        pack, a project or the environment). A campaign takes no label-free set. (The confirmation's fixed sentence is
+        checked where the confirmation is matched.)"""
+        def refuse(field: str, message: str, fix: str) -> None:
+            raise _problem("AN-40", f"registration.{field}", message, fix)
+        free = rec.get("label_policy", sealed_eval.LABEL_REQUIRED) == sealed_eval.LABEL_NONE
+        if campaign:
+            if free or reg.get("label_policy") is not None:
+                refuse("label_policy", "a campaign takes no label-free set", "run the pack as a project")
+            return
+        served = registered_generator(reg)
+        pack_free = bool(served) and served[0] in scenario_label_policies()
+        if pack_free != free:
+            refuse("label_policy", "the pack's label_policy is " + ("none" if pack_free else "required") + " and the "
+                   "sealed set was taken in " + ("without labels" if free else "with labels"),
+                   "take in data the way the pack declares, or " + NEW_DATA_FIX)
+        if (reg.get("label_policy") == sealed_eval.LABEL_NONE) != free:
+            refuse("label_policy", "the registration's label_policy is not the sealed set's",
+                   "build the registration with `preregister`")
+        evs = reg.get("evaluators")
+        found = scorers.spec_for_evaluator(evs[0] if isinstance(evs, list) and evs and isinstance(evs[0], dict) else {})
+        if found is not None and found[0].label_free != free:
+            refuse("evaluators[0]", "the scorer " + ("does not declare label_free, so it cannot score items without a "
+                   "ground truth" if free else "declares label_free and is usable on label-free items only"),
+                   "pick a scorer the pack declares label_free for a label-free set, and another for a labelled one")
+        if free and served[0] not in self.allow_label_free:
+            refuse("label_policy", f"this keeper was not started with --allow-label-free {served[0]}; the owner of the "
+                   "keeper decides which packs may register label-free sets, whatever a confirmation says",
+                   "ask the keeper's owner to start it with --allow-label-free for this pack")
+
+    @staticmethod
+    def _label_free_sentence_ok(c: dict, spec: scorers.ScorerSpec) -> bool:
+        """AN-40: a confirmation record holds the hash of the scorer's statement and its sentence contains the fixed
+        sentence with that statement verbatim."""
+        want = texts.label_free_sentence(spec.label_free_statement)
+        return c.get("statement_sha256") == sha256_bytes(spec.label_free_statement.encode("utf-8")) \
+            and want in str(c.get("sentence", ""))
 
     # ---- training data by reference (AN-42) -----------------------------------------------------------------------
 
@@ -2193,11 +2271,11 @@ class KeeperState:
                            "remove those items from one side and take in new data")
 
     def _seal_reference(self, project_id: str, raw: bytes, data_sha256: str, accept_inconclusive: bool,
-                        ref: dict) -> dict:
+                        ref: dict, label_policy: str = "required") -> dict:
         """Seal the whole data file (AN-42): AN-16's rule that an input the training side has seen is never sealed
         (released inputs and earlier sealed ones, by count), the keeper's overlap check, the power statement at the
         file's size; nothing is stored before every refusal."""
-        s = sealed_eval.seal_all(raw, data_sha256, planning_alpha=PLANNING_ALPHA)
+        s = sealed_eval.seal_all(raw, data_sha256, planning_alpha=PLANNING_ALPHA, label_policy=label_policy)
         inputs = set(s["input_hashes"])
         released, again = len(inputs & self._released), len(inputs & self._sealed)
         if released or again:
@@ -2219,13 +2297,15 @@ class KeeperState:
         record = dict(ref["record"])
         rec = {"schema": SCHEMA_INTAKE, "schema_version": STATE_SCHEMA_VERSION, "data_sha256": data_sha256,
                "sealed_id": sealed_id, "first_project_id": project_id, "utc": _utc_now(), "train_rows": [],
-               "sealed_summary": {"n": s["n_sealed"], "manifest_sha256": sealed_id, "label_counts": {},
-                                  "label_counts_other": s["n_sealed"], "training_data": record,
-                                  "items_public": public},
+               "sealed_summary": {"n": s["n_sealed"], "manifest_sha256": sealed_id,
+                                  **({"label_policy": label_policy} if label_policy == "none" else
+                                     {"label_counts": {}, "label_counts_other": s["n_sealed"]}),
+                                  "training_data": record, "items_public": public},
                "power": {**sealed_eval.power_record(s, planning_alpha=PLANNING_ALPHA),
                          "planning_alpha": PLANNING_ALPHA},
                "training_data": record, "overlap": {"key": key, "n_checked": checked, "n_overlap": over},
-               "items_public": public, "sealed_input_hashes": sorted(inputs), "released_input_hashes": []}
+               "items_public": public, "sealed_input_hashes": sorted(inputs), "released_input_hashes": [],
+               **({"label_policy": label_policy} if label_policy == "none" else {})}
         self._write_json(f"intakes/{_hex(data_sha256)}.json", rec)       # the commit point
         self._index_intake(rec)
         return rec

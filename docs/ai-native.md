@@ -540,6 +540,21 @@ the installed pack in both directions. The keeper cannot see what a training job
 exact key matches only; a campaign and the in-process backend refuse such a project. The report's qualifier and limits
 come with report schema 4.
 
+**Label-free items (AN-40, design revisions 31 and 32).** A pack may declare `label_policy: "none"`, and each of its
+scorers usable on items without a ground truth declares `label_free: true` with a `label_free_statement` (one printable
+line of at most 500 characters: which property of the outputs it measures and how the training reward relates to it).
+The intake stage states the policy (the `label_policy` of its decision file, `required` by default): under `none` a row is
+`{"input": X}` or `{"input": X, "label": null}`, any other label is refused naming the line only, and the keeper shows no
+label counts and records the policy in its signed intake record. `register` refuses, before any alpha is spent, a set
+whose policy is not the pack's (either way), a scorer that does not declare `label_free` on a label-free set (the library
+scorers never do) or that declares it on a labelled one, a pack the keeper was not told to allow, and a confirmation
+that lacks the framework's fixed sentence ("No ground truth: these items have no correct answers. ...") with the
+scorer's statement verbatim. The allowance is the keeper owner's setting, `keeper serve --allow-label-free PACK`
+(repeatable; never read from a pack, a project or the environment), and is part of the signed environment record. In
+a same-user keeper the setting is made by the account the agent runs as, so it holds nothing back from that account;
+the person's confirmation is likewise recorded as coming from the owner's uid (AN-18). A campaign and the in-process
+backend refuse label-free sets. The report's qualifier and limit come with report schema 4.
+
 ### Trainer images and the image lock
 
 gatedtrain names a container image by a logical name (`nemo-rl/tierb`, `nemo-rl/tierb-uid1000`,

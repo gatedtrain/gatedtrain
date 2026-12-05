@@ -543,6 +543,12 @@ def environment_record() -> dict:
     return {"python": sys.version, "distributions": dists}
 
 
+def allow_label_free_record(packs) -> list[str] | None:
+    """The keeper's `--allow-label-free` setting as the signed environment record holds it (AN-40): the sorted pack
+    names, or None when there is none (the record then has no such key, as before)."""
+    return sorted(packs) if packs else None
+
+
 def environment_sha256(record: dict) -> str:
     return sha256_bytes(canonical_json(record))
 

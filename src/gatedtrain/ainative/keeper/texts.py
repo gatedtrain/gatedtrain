@@ -389,3 +389,17 @@ def campaign_known_limits(guarantee: str, *, s_attempts: int, regression: list[d
         out.append({"id": "closing_test_not_run", "reason": closing_skipped,
                     "text": closing_skipped_text(closing_skipped, closing_c_tested)})
     return out
+
+
+# AN-40 (design 05 §18.13.3): the framework's fixed sentence for a label-free set; a pack cannot change it. The
+# person's confirmation must contain it with the registered scorer's statement in place of `{property}`, and the report
+# repeats it. One source (engineering standard 2).
+LABEL_FREE_SENTENCE = ("No ground truth: these items have no correct answers. The deciding metric measures {property}. "
+                       "A PASS means that {property} improved on held-out inputs; it does not mean that the outputs "
+                       "are correct or better.")
+HEADLINE_NO_GROUND_TRUTH = "(no ground truth)"
+
+
+def label_free_sentence(statement: str) -> str:
+    """The fixed sentence with the scorer's statement given verbatim as the property."""
+    return LABEL_FREE_SENTENCE.format(property=statement)

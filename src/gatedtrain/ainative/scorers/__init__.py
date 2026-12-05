@@ -40,7 +40,8 @@ DIRECTION = "higher_is_better"
 PLANNING_SD_BOUND = math.sqrt(0.5)
 LIBRARY_SOURCE = "library"
 PACK_KEYS = frozenset({"id", "fn", "code_sha256", "planning_sd", "direction", "range", "what", "unit"})
-PACK_OPTIONAL_KEYS = frozenset({"label_ok"})
+PACK_OPTIONAL_KEYS = frozenset({"label_ok", "label_free", "label_free_statement"})
+MAX_LABEL_FREE_STATEMENT = 500          # AN-40: the statement is one printable line of at most this many characters
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,8 @@ class ScorerSpec:
     label_ok: Callable[[Any], bool]
     code_files: tuple[Path, ...]
     source: str
+    label_free: bool = False                       # AN-40: usable on label-free items (a pack scorer's declaration)
+    label_free_statement: str | None = None        # AN-40: what the scorer measures, in the pack's words
 
 
 def _lib(name: str, fn: Callable[..., float], module: Any, label_ok: Callable[[Any], bool], what: str, unit: str,
@@ -210,8 +213,20 @@ def _pack_spec(name: str, pack: str, decl: Mapping) -> ScorerSpec:
         raise _refuse(f"{field}.code_sha256", "the scorer's code hash differs from the declared code_sha256",
                       "update code_sha256 in the scenario pack to the hash of the file that defines fn, or restore "
                       "that file")
+    free, statement = decl.get("label_free", False), decl.get("label_free_statement")
+    if not isinstance(free, bool):
+        raise _refuse(f"{field}.label_free", "label_free is not true or false", "declare label_free: true or leave it out")
+    if free:
+        from ...imagelock import is_text_line      # lazy: one printable line, as the image lock's free text
+        if not is_text_line(statement, maximum=MAX_LABEL_FREE_STATEMENT):
+            raise _refuse(f"{field}.label_free_statement", f"a label-free scorer declares its statement: one printable "
+                          f"line of 1 to {MAX_LABEL_FREE_STATEMENT} characters that says which property of the outputs "
+                          "it measures and how the training reward relates to it", "write the statement")
+    elif statement is not None or "label_free_statement" in decl:
+        raise _refuse(f"{field}.label_free_statement", "a statement goes with `label_free: true` only",
+                      "remove the statement, or declare label_free: true")
     return ScorerSpec(name, sid, fn, decl["direction"], float(sd), (float(rng[0]), float(rng[1])), decl["what"],
-                      decl["unit"], {}, label_ok, (Path(src).resolve(),), pack)
+                      decl["unit"], {}, label_ok, (Path(src).resolve(),), pack, free, statement if free else None)
 
 
 def resolve(name: str) -> ScorerSpec:

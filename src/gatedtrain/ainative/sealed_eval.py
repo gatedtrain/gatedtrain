@@ -64,8 +64,17 @@ def _num(x: Any) -> bool:
 # split (AN-6)
 # ---------------------------------------------------------------------------
 
-def parse_rows(raw: bytes) -> list[tuple[int, Any, Any]]:
-    """(line number, input, label) of every non-blank JSONL line; refuses (AN-6) a malformed file or row."""
+LABEL_REQUIRED, LABEL_NONE = "required", "none"       # AN-40: the label policy of a set (default required)
+LABEL_POLICIES = (LABEL_REQUIRED, LABEL_NONE)
+
+
+def parse_rows(raw: bytes, label_policy: str = LABEL_REQUIRED) -> list[tuple[int, Any, Any]]:
+    """(line number, input, label) of every non-blank JSONL line; refuses (AN-6) a malformed file or row. Under
+    `label_policy` "none" (AN-40) a row is `{"input": X}` or `{"input": X, "label": null}` and its label is None; any
+    other label is refused naming the line only (a labelled file offered as label-free, or a mixed one, is refused, so
+    a label can never be dropped silently). The default `required` is today's rule."""
+    if label_policy not in LABEL_POLICIES:
+        raise ValueError(f"unknown label policy {label_policy!r}")
     if not raw.strip():
         raise _refuse("AN-6", "data", "the data file is empty", "add labelled rows, one JSON object per line")
     try:
@@ -90,6 +99,15 @@ def parse_rows(raw: bytes) -> list[tuple[int, Any, Any]]:
                           'keep only "input" and "label"')
         if "input" not in row:
             raise _refuse("AN-6", field, "the row has no `input`", 'add an "input" (text or object)')
+        if label_policy == LABEL_NONE:
+            if row.get("label") is not None:
+                raise _refuse("AN-6", field, "the row has a label, and this data are taken in as label-free (no "
+                              "ground truth)", "remove the labels, or take the data in with labels (the pack's "
+                              "label policy decides)")
+            if not isinstance(row["input"], (str, dict)):
+                raise _refuse("AN-6", field, "`input` is neither text nor an object", "use text or an object as input")
+            out.append((n, row["input"], None))
+            continue
         if row.get("label") is None:
             raise _refuse("AN-6", field, "the row has no `label`; every example needs a verifiable answer or label",
                           'add a "label" (text, number, list or object); unlabelled data cannot be sealed')
@@ -150,7 +168,8 @@ def power_clause(planning_alpha: float, *, mde: float = DEFAULT_MDE, margin: flo
             "power": DEFAULT_POWER, "sigma_plan": "fixed"}
 
 
-def split_data(raw: bytes, digest: str, *, planning_alpha: float, train_only: frozenset[str] = frozenset()) -> dict:
+def split_data(raw: bytes, digest: str, *, planning_alpha: float, train_only: frozenset[str] = frozenset(),
+               label_policy: str = LABEL_REQUIRED) -> dict:
     """Dedup, size and split the data file's bytes (`digest` is their `sha256:<hex>`).
 
     The sealed size is the power plan's `n_required` at `planning_alpha`, capped at half the distinct rows; the
@@ -160,7 +179,7 @@ def split_data(raw: bytes, digest: str, *, planning_alpha: float, train_only: fr
     `n_removed`, `n_needed`, `n_sealed`, `mde` (achieved), `conclusive`, `more` (rows still needed), `sealed` and
     `train` (`{input, label}` rows), `input_hashes` (sha256 of the canonical `input` of every distinct row, in
     first-occurrence order) and `sealed_input_hashes` (the same for the sealed rows, in sealed order)."""
-    unique, removed = dedup(parse_rows(raw))
+    unique, removed = dedup(parse_rows(raw, label_policy))
     n = len(unique)
     if n < 2:
         raise _refuse("AN-6", "data", "the data has fewer than 2 distinct examples, so it cannot be split",
@@ -185,12 +204,12 @@ def split_data(raw: bytes, digest: str, *, planning_alpha: float, train_only: fr
             "sealed_input_hashes": [r["ihash"] for r in sealed]}
 
 
-def seal_all(raw: bytes, digest: str, *, planning_alpha: float) -> dict:
+def seal_all(raw: bytes, digest: str, *, planning_alpha: float, label_policy: str = LABEL_REQUIRED) -> dict:
     """The whole data file as the sealed set (AN-42, training data by reference): no split and no training part. The
     shape is `split_data`'s with `train` empty and `released` nothing; the power statement compares the file's size
     with the plan's n (`gates.plan` at the file's size), without the share a split leaves to training. A new function,
     not a flag, so the split's tests stay."""
-    unique, removed = dedup(parse_rows(raw))
+    unique, removed = dedup(parse_rows(raw, label_policy))
     n = len(unique)
     pilot = {"sigma": PILOT_SIGMA, "source": PILOT_SOURCE}
     clause = power_clause(planning_alpha)
