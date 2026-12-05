@@ -574,8 +574,12 @@ with fewer than 30 clusters in the sealed set, `pairing`, greedy decoding, a cam
 equivalence clause and a third guard. `evaluate` runs the generator once per arm and scores the same predictions with
 each clause's scorer; the gate tests each clause at the attempt's alpha, resampling the pack's clusters, and combines the
 results by `and`; one attempt spends alpha once and a PASS earns the payout once. A prediction that any scorer cannot score
-crashes the attempt and costs the alpha. The keeper-rendered confirmation of every clause and the planning figures follow
-in later commits.
+crashes the attempt and costs the alpha. Each clause is confirmed by the person on its own record (`role`, `clause`): a guard's
+confirmation carries the sentence the keeper renders from the scorer and the margin, the superiority confirmation carries
+the sentence that names every clause with its role and name, and the keeper refuses a registration whose clause is not
+matched by role, name, scorer, parameters, direction and margin. The clause set is bound to the sealed set at its first
+attempt: another clause set on a second project of that set must be `post_hoc`. The planning figures follow in a later
+commit.
 
 ### Trainer images and the image lock
 

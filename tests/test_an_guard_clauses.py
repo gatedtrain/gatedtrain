@@ -64,6 +64,36 @@ def clustered_rows(n: int, clusters: int = N_CLUSTERS, field: str = "spk", prefi
                     for i in range(n))
 
 
+def clause_rows(guards=("g1",), margins=None, sup_margin=0.05) -> list:
+    """(role, name, scorer, what, margin) of the clauses of `multi_registration`: the superiority clause, then each
+    guard (default margin 0.02, as `multi_registration`)."""
+    margins = margins or {}
+    rows = [("superiority", "superiority", "sup", scorers.resolve("sup").what, sup_margin)]
+    for g in guards:
+        spec = scorers.resolve(g)
+        rows.append(("guard", spec.guard["name"], g, spec.what, margins.get(g, 0.02)))
+    return rows
+
+
+def confirm_clauses(state, pid, rows, *, skip=()) -> None:
+    """The person's confirmations of every clause (AN-18, AN-41): the superiority metric with the keeper-rendered
+    clause set in its sentence, and each guard with its keeper-rendered sentence."""
+    from gatedtrain.ainative.keeper import texts
+    sup = confirm_args("sup")
+    sentence = sup.pop("sentence")
+    sup.update(margin=rows[0][4], role="superiority", clause="superiority")
+    if "sup" not in skip:
+        state.confirm_metric(pid, sup, f"{sentence} {texts.clause_set_sentence([(r, n, w, m) for r, n, _, w, m in rows])}",
+                             os.getuid())
+    for role, name, scorer, what, margin in rows[1:]:
+        if name in skip:
+            continue
+        state.confirm_metric(pid, {"scorer": scorer, "scorer_params": {}, "direction": "higher_is_better",
+                                   "margin": margin, "role": role, "clause": name},
+                             texts.guard_clause_sentence(name, what, margin, scorers.resolve(scorer).planning_sd),
+                             os.getuid())
+
+
 def tmpdir(case) -> Path:
     d = Path(tempfile.mkdtemp(prefix="gk-guard-"))
     case.addCleanup(shutil.rmtree, d, True)
@@ -221,7 +251,6 @@ class KeeperRegisterTest(unittest.TestCase):
         self.state.open_project(self.pid)
         r = self.state.intake(self.pid, self.raw, sha256_bytes(self.raw))
         self.sealed = r["sealed_id"]
-        self.confirm()
 
     def install(self):
         install(self, _EP("guardpack", None, pack.BATCH, scorers=SCORERS, **self.attrs))
@@ -235,6 +264,10 @@ class KeeperRegisterTest(unittest.TestCase):
     def reg(self, guards=("g1",), **kw):
         kw.setdefault("cluster_key", "spk")
         reg = multi_registration(guards, **kw)
+        try:                                       # the person confirms this clause set (a margin above a ceiling
+            confirm_clauses(self.state, self.pid, clause_rows(guards, kw.get("margins")))     # is refused there too)
+        except Refused:
+            pass
         reg["eval_distribution"] = {**reg["eval_distribution"], "item_set_hash": self.sealed}
         reg["base_model"] = {**reg["base_model"], "scenario_pack": "guardpack", "generator": "guardpack_gen"}
         return reg
