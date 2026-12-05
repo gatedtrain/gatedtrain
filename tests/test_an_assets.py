@@ -956,7 +956,8 @@ class FingerprintCoverageTest(unittest.TestCase):
             ki.ready(self.gen)
 
     def test_a_script_edited_after_the_grant_is_a_crash(self):
-        ki = self.ki()
+        rt = self.rt()
+        ki = self.ki(rt)
         ki.start_problems()
         ki.ready(self.gen)
         with open(self.script, "ab") as f:
@@ -964,7 +965,61 @@ class FingerprintCoverageTest(unittest.TestCase):
         with self.assertRaises(Refused) as cm:
             self.run_gen(ki)
         self.assertEqual(cm.exception.problems[0].rule, "AN-9")
-        self.assertEqual(self.rt().runs, [])
+        self.assertIn("after the grant", cm.exception.problems[0].message)
+        self.assertEqual(rt.runs, [])                      # the container was never started
+
+    def test_a_script_edited_while_the_container_runs_is_a_crash(self):
+        """The script half of the comparison after the run, with the assets unchanged."""
+        def edits_the_script(spec, host_path):
+            with open(self.script, "ab") as f:
+                f.write(b"\n# edited during the run\n")
+            return subprocess_handler(spec, host_path)
+        ki = self.ki(self.rt(edits_the_script))
+        ki.start_problems()
+        with self.assertRaises(Refused) as cm:
+            self.run_gen(ki)
+        self.assertEqual(cm.exception.problems[0].rule, "AN-9")
+        self.assertIn("changed while the container ran", cm.exception.problems[0].message)
+
+    def test_each_field_of_the_script_fingerprint_counts(self):
+        """Size, mtime, ctime, inode and device each change the fingerprint."""
+        from unittest import mock
+        base = KeeperInference._script_fingerprint(self.script)
+        real = os.lstat
+        target = os.path.realpath(self.script)           # resolved before lstat is patched
+        st = real(self.script)
+        for field, value in (("st_size", st.st_size + 1), ("st_mtime_ns", st.st_mtime_ns + 1),
+                             ("st_ctime_ns", st.st_ctime_ns + 1), ("st_ino", st.st_ino + 1), ("st_dev", st.st_dev + 1)):
+            class Changed:
+                def __init__(self, s):
+                    self._s = s
+
+                def __getattr__(self, name, field=field, value=value):
+                    return value if name == field else getattr(self._s, name)
+
+            def lstat(path, *a, _c=Changed, **k):
+                s = real(path, *a, **k)
+                return _c(s) if os.fspath(path) == target else s
+            with self.subTest(field), mock.patch.object(os, "lstat", lstat):
+                self.assertNotEqual(KeeperInference._script_fingerprint(self.script), base)
+
+    def test_a_script_link_repointed_after_the_first_look_is_refused(self):
+        """The fingerprint is keyed by the path the pack declares and covers the link, so a repoint
+        between two files of the environment is a change, not a first look."""
+        other = self.tmp / "other.py"
+        shutil.copy(pack.BATCH.script, other)
+        link = self.tmp / "link.py"
+        link.symlink_to(self.script)
+        gen = dataclasses.replace(self.gen, script=link)
+        ki = self.ki()
+        ki._dist_files = frozenset({os.path.realpath(self.script), os.path.realpath(other)})
+        ki.start_problems()
+        ki.ready(gen)
+        link.unlink()
+        link.symlink_to(other)
+        with self.assertRaises(Refused) as cm:
+            ki.ready(gen)
+        self.assertIn("script", cm.exception.problems[0].message)
 
     def test_the_script_of_a_generator_without_assets_is_covered_too(self):
         gen = dataclasses.replace(pack.BATCH, script=self.script)
@@ -1083,6 +1138,60 @@ class FingerprintCoverageTest(unittest.TestCase):
         self.assertEqual(hello["environment_sha256"], envcheck.environment_sha256(record))
         record["inference"]["assets"]["assets"][0]["manifest_sha256"] = "sha256:" + "0" * 64
         self.assertNotEqual(hello["environment_sha256"], envcheck.environment_sha256(record))     # it is in the hash
+
+    def test_a_script_edited_while_the_environment_record_is_hashed_is_refused_at_start(self):
+        """The script's fingerprint is taken before the environment record hashes the distribution files,
+        so an edit during that hashing differs from the baseline and the keeper does not start."""
+        from unittest import mock
+        from test_an_sampler_kinds import _EP, install
+        from test_an_keeper_inference import write_host_tree
+        from gatedtrain.ainative.keeper import rootful
+        install(self, _EP("scriptpack", None, self.gen))
+        state = self.tmp / "serve-state"
+        state.mkdir(mode=0o700)
+        cfg = InferenceConfig(image_id=IMAGE, docker_host=f"unix://{self.sock}", asset_lock=self.lock,
+                              asset_dir=self.assets)
+        view = rootful.HostView(root=write_host_tree(self.tmp / "host"), root_uid=os.getuid())
+
+        def hash_then_edit():
+            with open(self.script, "ab") as f:                 # during the keeper's hashing of its own code
+                f.write(b"\n# edited while the environment was recorded\n")
+            return {"stub": 1}
+        with mock.patch.object(envcheck, "environment_record", hash_then_edit), \
+                mock.patch.object(KeeperInference, "_dist_files", frozenset({os.path.realpath(self.script)}),
+                                  create=True):
+            import threading
+            stop = threading.Event()
+            stop.set()                                 # a keeper that does start returns at once instead of serving
+            with self.assertRaises(Refused) as cm:
+                server.serve(state, self.tmp / "keeper.sock", os.getuid(), stop=stop, host_view=view, inference=cfg,
+                             runtime=self.rt())
+        self.assertTrue(any(p.rule == "AN-38" and "script" in p.message for p in cm.exception.problems),
+                        cm.exception.problems)
+        self.assertNotIn(str(self.tmp), "".join(p.message + p.fix for p in cm.exception.problems))
+
+    def test_two_generators_with_two_scripts_are_fingerprinted_apart(self):
+        """The fingerprint is kept per script, so a second generator is not refused for the first's."""
+        second = self.tmp / "gen2.py"
+        second.write_bytes(self.script.read_bytes() + b"\n# the second script\n")
+        gen2 = dataclasses.replace(self.gen, script=second)
+        ki = self.ki()
+        ki._dist_files = frozenset({os.path.realpath(self.script), os.path.realpath(second)})
+        ki.start_problems()
+        ki.ready(self.gen)
+        ki.ready(gen2)
+        ki.ready(self.gen)
+
+    def test_the_names_of_a_generator_assets_request_are_capped(self):
+        """More names than the lock can hold are refused before the keeper looks at any."""
+        from types import SimpleNamespace
+        called = []
+        keeper = SimpleNamespace(state=SimpleNamespace(generator_assets=lambda names: called.append(names) or {}))
+        op = server.OPS["generator_assets"]
+        op(keeper, None, {"names": ["a"] * server.MAX_ASSET_NAMES}, 0)
+        with self.assertRaises(Refused):
+            op(keeper, None, {"names": ["a"] * (server.MAX_ASSET_NAMES + 1)}, 0)
+        self.assertEqual(len(called), 1)
 
     # -- hygiene --------------------------------------------------------------------------------------------
 
