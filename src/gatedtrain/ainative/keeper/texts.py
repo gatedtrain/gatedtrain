@@ -403,3 +403,24 @@ HEADLINE_NO_GROUND_TRUTH = "(no ground truth)"
 def label_free_sentence(statement: str) -> str:
     """The fixed sentence with the scorer's statement given verbatim as the property."""
     return LABEL_FREE_SENTENCE.format(property=statement)
+
+
+def _points(margin: float) -> str:
+    return f"{margin * 100:g} points"
+
+
+def guard_clause_sentence(name: str, what: str, margin: float, planning_sd: float) -> str:
+    """The sentence the keeper renders for a guard clause (AN-41, design 05 §18.13.4): what the scorer counts, the
+    margin the new model may lose and that margin in planning SDs. The person's confirmation of the guard must carry it
+    verbatim."""
+    return (f"{name}: {what}; the new model may be worse than the base model by at most {_points(margin)} before this "
+            f"attempt fails ({margin / planning_sd:.2g} planning SDs); a PASS shows it is not worse than that, not that "
+            "nothing changed.")
+
+
+def clause_set_sentence(clauses: list[tuple[str, str, str, float]]) -> str:
+    """The sentence naming every clause of a registration with guards, with role, name, what its scorer counts and its
+    margin, which the superiority confirmation must carry (AN-41): `clauses` is `(role, name, what, margin)`, the
+    superiority clause first."""
+    each = "; ".join(f"{role} {name} ({what}, margin {_points(margin)})" for role, name, what, margin in clauses)
+    return f"The registered clauses are: {each}; every clause must pass for the attempt to pass."

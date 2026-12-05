@@ -23,11 +23,12 @@ from unittest import mock
 
 from _keeper import skip_unless_linux
 
-from test_an_guard_clauses import GUARD1, clustered_rows, decl, multi_registration, tmpdir
+from test_an_guard_clauses import GUARD1, clause_rows, clustered_rows, confirm_clauses, decl, multi_registration, tmpdir
 from test_an_keeper_intake import confirm_args, project_id
 from test_an_sampler_kinds import install
 from gatedtrain import gates
 from gatedtrain.ainative import scorers, sealed_eval, trust_stages
+from gatedtrain.ainative.keeper import texts
 from gatedtrain.ainative.keeper.protocol import RefusedAfterSpend
 from gatedtrain.ainative.keeper.state import SCHEMA_ARM_RECORDS, KeeperState
 from gatedtrain.canonical import canonical_json, file_sha256, sha256_bytes
@@ -101,6 +102,7 @@ DIFF = {"x": 1}
 
 class Scoring(unittest.TestCase):
     margins: dict = {"g1": 0.05}
+    confirm_skip: tuple = ()               # clauses (`sup` or a guard's name) the person does not confirm
 
     def setUp(self):
         self.tmp = tmpdir(self)
@@ -113,11 +115,11 @@ class Scoring(unittest.TestCase):
         self.pid = project_id("p1")
         self.state.open_project(self.pid)
         self.sealed = self.state.intake(self.pid, self.raw, sha256_bytes(self.raw))["sealed_id"]
-        args = confirm_args("sup")
-        sentence = args.pop("sentence")
-        args["margin"] = 0.05
-        self.state.confirm_metric(self.pid, args, sentence, os.getuid())
+        self.confirm_all(self.pid)
         del CALLS[:]
+
+    def confirm_all(self, pid, guard_margins=None):
+        confirm_clauses(self.state, pid, clause_rows(("g1",), guard_margins or self.margins), skip=self.confirm_skip)
 
     def reg(self, **kw) -> dict:
         reg = multi_registration(("g1",), margins=self.margins, cluster_key="spk", base_sha=arm(BASE)["sha256"], **kw)
