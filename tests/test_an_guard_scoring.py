@@ -41,19 +41,31 @@ def generate(model, item, *, sampler=None, seed=None):
     CALLS.append((model["variant"], item["input"]["id"], seed))
     h = int(hashlib.sha256(f"{model['variant']}:{item['input']['id']}".encode()).hexdigest()[:8], 16) % 100
     if model.get("boom") and h < 3:
-        return "boom"
+        return "boom"                                         # the guard scorer cannot score it
+    if model.get("kaboom") and h < 3:
+        return "kaboom"                                       # the superiority scorer cannot score it
+    if model.get("wild") and h < 3:
+        return "wild"                                         # the guard scorer returns a value out of its range
+    if model.get("wildsup") and h < 3:
+        return "wildsup"                                      # ... and so does the superiority scorer
     if h < model.get("z_pct", 0):
         return "z"
-    return "x" if model.get("good") else "y"
+    return "x" if model.get("good") or (h + 37) % 100 < model.get("gain_pct", 0) else "y"
 
 
 def score_sup(prediction, label) -> float:
+    if prediction == "kaboom":
+        raise KeyError(label)                                  # another class than the guard scorer's
+    if prediction == "wildsup":
+        return 2.0
     return 1.0 if prediction == label else 0.0
 
 
 def score_guard(prediction, label) -> float:
     if prediction == "boom":
         raise ValueError("cannot score " + str(label))        # the message would name a label
+    if prediction == "wild":
+        return float("nan")
     return 0.8 if prediction == "z" else 1.0
 
 

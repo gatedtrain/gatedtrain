@@ -4377,6 +4377,13 @@ class KeeperState:
         return {"label": DRIVER_REPORTED, "source": texts.COMPUTE_BACKEND_SOURCE, "rounds": rows,
                 "gpu_seconds": total, "gpu_hours": total / 3600.0}
 
+    @staticmethod
+    def _report_status(status: str, post_hoc: bool, full: dict) -> str:
+        """The report's status: the effective status, and for a registration with guards the one of PASS, NOT_PASSED
+        and CRASHED the driver was told (the clause lines carry the detail)."""
+        shown = sealed_eval.effective_status(status, post_hoc)
+        return guards.driver_status(shown) if is_multi(full) else shown
+
     def _build_report(self, project_id: str, rec: dict, atts: list[dict], mine: list[dict],
                       backend: dict | None = None) -> dict:
         passed = [a for a in mine if a["summary"]["record"]["status"] == gates.PASS]
@@ -4410,7 +4417,7 @@ class KeeperState:
                      "utc": a["claim"]["record"]["utc"],
                      "keeper_mode": a["claim"]["record"].get("keeper_mode", keeper_mode)} for a in mine]
         return {"schema": SCHEMA_REPORT, "schema_version": REPORT_SCHEMA_VERSION,
-                "status": sealed_eval.effective_status(gate["status"], registration["post_hoc"]),
+                "status": self._report_status(gate["status"], registration["post_hoc"], full),
                 "metric": {"scorer": clause.get("metric"), "unit": found[0].unit},
                 "n_sealed": power["n_sealed"],
                 "registration": registration,

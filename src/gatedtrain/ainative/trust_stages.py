@@ -874,6 +874,15 @@ def scenario_label_policies() -> Mapping[str, str]:
     return _scenario_snapshot()[7]
 
 
+def gate_statuses(full: dict) -> tuple[str, ...]:
+    """The statuses a gate result may carry for this registration: PASS, FAIL, INCONCLUSIVE or MISSING, and for a
+    registration with guard clauses PASS, NOT_PASSED or CRASHED, which do not tell the driver which clause failed
+    (AN-41)."""
+    if "clauses" in full and "clause" not in full:
+        return (gates.PASS, guards.NOT_PASSED, guards.CRASHED)
+    return (gates.PASS, gates.FAIL, gates.INCONCLUSIVE, gates.MISSING)
+
+
 def scenario_guard_declarations() -> Mapping[str, Mapping]:
     """Pack name -> `{guards_required, cluster_key}` of the installed packs that declare either (AN-41)."""
     return _scenario_snapshot()[8]
@@ -1342,7 +1351,7 @@ class Gate:
 
     def check(self, ctx: StageContext, outputs: dict[str, ArtifactRef]) -> list[Problem]:
         res = ctx.project.read_artifact(outputs["gate_result"])
-        reg, _ = _registered(ctx, "AN-9")
+        reg, full = _registered(ctx, "AN-9")
         problems: list[Problem] = []
 
         def bad(field: str, message: str) -> None:
@@ -1357,8 +1366,9 @@ class Gate:
                 bad("gate_result.envelope_sha256", "the result is not a round gate record naming the keeper's signed "
                     "settle of the attempt")
             return problems
-        if res.get("status") not in (gates.PASS, gates.FAIL, gates.INCONCLUSIVE, gates.MISSING):
-            bad("gate_result.status", "the status is not PASS, FAIL, INCONCLUSIVE or MISSING")
+        allowed = gate_statuses(full)
+        if res.get("status") not in allowed:
+            bad("gate_result.status", f"the status is not {', '.join(allowed[:-1])} or {allowed[-1]}")
         if res.get("post_hoc") is not reg["post_hoc"]:
             bad("gate_result.post_hoc", "the result disagrees with the registration on post_hoc")
         if reg["post_hoc"] is True and res.get("status") == gates.PASS:
