@@ -362,8 +362,9 @@ def _check_control(full: dict, control: Any) -> int:
     registration is not one sample per item under one seed, or when `control` is a registered seed."""
     seeds = eval_seeds(full)
     if len(seeds) != 1:
-        raise _refuse("AN-26", "registration.clause.eval_seeds", "a greedy registration has exactly one evaluation "
-                      "seed", "rerun preregister")
+        raise _refuse("AN-26", "registration.clause.eval_seeds", "a registration whose sampler is checked by a "
+                      "control seed (greedy decoding, or a seed_free sampler kind) has exactly one evaluation seed",
+                      "rerun preregister")
     if control is None:
         return draw_control_seed(full)
     if isinstance(control, bool) or not isinstance(control, int) or control in seeds:

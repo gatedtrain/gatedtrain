@@ -55,8 +55,20 @@ def _is_int(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+MAX_SAFE = 2 ** 53 - 1        # canonical JSON's integer range: a bound or a value beyond it cannot be signed
+
+
 def _is_number(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v) and abs(v) <= MAX_SAFE if isinstance(v, int) else math.isfinite(v)
+    except OverflowError:                       # an integer too large for a float
+        return False
+
+
+def _is_int_in_range(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and abs(v) <= MAX_SAFE
 
 
 def _key_spec(pack: str, field: str, spec: Any) -> dict:
@@ -70,8 +82,10 @@ def _key_spec(pack: str, field: str, spec: Any) -> dict:
     if set(spec) != want:
         raise _bad(pack, field, f"a {kind} key has exactly the fields {', '.join(sorted(want))}")
     if kind in ("int", "number"):
-        ok = _is_int if kind == "int" else _is_number
+        ok = _is_int_in_range if kind == "int" else _is_number
         lo, hi = spec["min"], spec["max"]
+        if kind == "number" and not all(abs(b) <= 1e15 for b in (lo, hi) if _is_number(b)):
+            raise _bad(pack, field, "min and max must lie within +/- 1e15")
         if not (ok(lo) and ok(hi)):
             raise _bad(pack, field, f"min and max must be finite {'whole ' if kind == 'int' else ''}numbers")
         if lo > hi:
@@ -138,7 +152,7 @@ def read_schema(pack: str, kind: Any, raw: Any) -> dict:
     if raw["determinism"] == SEED_FREE and draws != 1:
         raise _bad(pack, f"{kind}.max_draws", "a seed_free kind has exactly one evaluation seed, so max_draws is 1")
     seconds = raw["seconds_per_item_seed"]
-    if not (_is_number(seconds) and seconds > 0):
+    if not (_is_number(seconds) and 0 < seconds <= 1e9):
         raise _bad(pack, f"{kind}.seconds_per_item_seed", "must be a finite number of seconds above 0")
     return {"keys": plain_keys, "determinism": raw["determinism"], "max_draws": draws,
             "seconds_per_item_seed": seconds, "provenance": _provenance(pack, f"{kind}.provenance",
@@ -191,7 +205,7 @@ def check_sampler(sampler: Mapping, schema: Mapping) -> list[Problem]:
             if not (isinstance(v, str) and v in spec["values"]):
                 bad(name, f"must be one of {', '.join(spec['values'])}")
         elif kind == "int":
-            if not _is_int(v):
+            if not _is_int_in_range(v):
                 bad(name, "must be a whole number")
             elif not spec["min"] <= v <= spec["max"]:
                 bad(name, f"is outside {spec['min']} to {spec['max']}")

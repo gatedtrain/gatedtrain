@@ -464,6 +464,27 @@ def capability_registration(ctx: Any, bgen: BatchGenerator | None, sampler: dict
     return base_sha, extra
 
 
+def sampling_clause_of_project(project: Project) -> str | None:
+    """The confirmation clause for the project's deployment (AN-39, AN-18): what `keeper confirm` must show the owner
+    when the agent-chosen sampler is a pack's kind; None when no stage has written a deployment record yet or the
+    sampler is the LLM sampler. Reads the attempt log's last `done` row that has a `deployment` output."""
+    last = None
+    for row in project.read_attempts():
+        out = (row.get("outputs") or {}).get("deployment") if row.get("event") == "done" else None
+        if isinstance(out, dict):
+            last = out
+    if last is None:
+        return None
+    try:
+        dep = project.read_artifact(ArtifactRef(last["stage"], last["name"], last["schema"], last["sha256"],
+                                                last["path"]))
+    except (KeyError, TypeError, Refused):
+        return None
+    if not (isinstance(dep, dict) and isinstance(dep.get("sampler"), dict) and isinstance(dep.get("eval_seeds"), list)):
+        return None
+    return _sampling_clause({"sampler": dep["sampler"], "eval_seeds": dep["eval_seeds"]})
+
+
 def _sampling_clause(dep: dict) -> str | None:
     """The confirmation clause of a deployment whose sampler is a pack's kind, else None (an unknown kind is refused
     by `preregister` itself)."""

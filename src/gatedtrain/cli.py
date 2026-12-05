@@ -934,13 +934,15 @@ def cmd_keeper_confirm(args) -> int:
     from .ainative.keeper import texts
     from .ainative.keeper_trust import KeeperTrust
     from .ainative.project import Project
-    from .ainative.trust_stages import keeper_confirmation
+    from .ainative.trust_stages import keeper_confirmation, sampling_clause_of_project
 
     try:
-        trust = KeeperTrust(Project.load(Path(args.root)))
+        project = Project.load(Path(args.root))
+        trust = KeeperTrust(project)
         decision = _load_decision(args.decision)
         summary = trust.sealed_summary()
-        values, sentence = keeper_confirmation(decision, summary.get("n"))
+        # AN-39: the agent chose the sampler's values, so the owner is shown them (the keeper checks the clause)
+        values, sentence = keeper_confirmation(decision, summary.get("n"), sampling=sampling_clause_of_project(project))
         if not args.yes and _as_json(args):          # AN-1: under --json stdout is one object and stderr stays empty
             raise Refused([Problem("AN-18", "--yes", f"--json cannot prompt; the sentence to confirm is: {sentence}",
                                    "rerun without --json to read the sentence and type yes, or pass --yes")])

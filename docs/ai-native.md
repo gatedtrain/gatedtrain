@@ -500,8 +500,12 @@ The lock holds no path, is read only from the file the option names (no environm
 user's home), and must be owned by the keeper uid or root and writable by no one else; an entry of a lock that root does
 not own is marked `user_added`. The keeper hashes each asset when it starts and compares the directory's stat
 fingerprint before each run and once more after the grant: a difference refuses before the grant (no alpha) or crashes
-the attempt after it. The report says what this is: "hashed when the keeper started; a stat comparison before each run;
-not hashed again". The container gets each declared asset read-only at `/assets/<name>` and nothing else new. A project
+the attempt after it, and once more after the container exits (an asset or the generator's script changed during the
+run is a crash). The stat fingerprint cannot see a write through a mapping opened earlier, which updates times lazily.
+The keeper also takes a stat fingerprint of each installed batch generator's script at start and refuses a script that
+differs before the grant (helper modules stay covered by the environment record taken at start only). The signed
+environment record holds the manifests and fingerprints; the report does not list the assets yet, and its text "hashed
+when the keeper started; a stat comparison before each run; not hashed again" comes with report schema 4. The container gets each declared asset read-only at `/assets/<name>` and nothing else new. A project
 whose generator declares assets registers `generator_assets` (the keeper's manifest hash per name) and
 `environment_sha256`; `evaluate` refuses a changed asset or a changed keeper environment before the grant, and the
 baseline cache key includes both. Only the keeper runs assets: the in-process backend and campaigns refuse a pack that
@@ -523,7 +527,7 @@ registered as `seed_free` fails its first evaluation, after the grant). `determi
 by later attempts. A project that uses a kind registers `environment_sha256` too (as one with assets does), and
 `evaluate` refuses, before the grant and without cost, a keeper whose environment hash differs (a pack upgrade may
 have changed the schema). `register` refuses, before any alpha is spent, a registration whose `n_sealed x passes x
-seconds_per_item_seed` exceeds the generator's time limit. The person's confirmation sentence names the kind, its
+seconds_per_item_seed` exceeds the generator's time limit (a pack measures that bound at the schema's largest values, as the agent chooses the values). The person's confirmation sentence names the kind, its
 determinism, every value and the samples per item. A sampler without `kind`, or with `kind: llm`, is the LLM sampler as
 before, and a campaign refuses a pack that declares a kind.
 

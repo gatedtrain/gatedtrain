@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ...canonical import canonical_json
+from ...canonical import canonical_json, sha256_bytes
 from ...errors import Problem, Refused
 from ...ext import launch
 from .. import assetlock
@@ -260,6 +260,7 @@ class KeeperInference:
         self.clock = clock
         self.last_run: dict | None = None
         self._asset_lock: assetlock.AssetLock | None = None
+        self._scripts: dict[str, str] = {}
         self._assets: dict[str, _AssetState] | None = None
         self._environment: dict | None = None
         self._dist_files: frozenset[str] | None = None
@@ -394,19 +395,54 @@ class KeeperInference:
             return problems + list(exc.problems)
         if problems:
             return problems
+        dirs = {name: envcheck.asset_directory(self.config.asset_dir, name) for name in sorted(lock.entries)}
+        try:                                  # fingerprint BEFORE hashing, and again after: an edit during
+            before = {name: envcheck.asset_fingerprint(d) for name, d in dirs.items()}      # the hashing is seen
+        except OSError:
+            before = None
         problems = envcheck.asset_problems(self.config.asset_dir, lock, self.keeper_uid)
         if problems:
             return problems
         found: dict[str, _AssetState] = {}
         for name, entry in sorted(lock.entries.items()):
-            d = envcheck.asset_directory(self.config.asset_dir, name)
             try:
-                found[name] = _AssetState(entry, d, entry.manifest_sha256, envcheck.asset_fingerprint(d))
+                after = envcheck.asset_fingerprint(dirs[name])
             except OSError:
                 return [_asset_problem("asset", f"asset {name!r} cannot be inspected", "make the asset readable by the "
                                        "keeper user")]
+            if before is None or before.get(name) != after:
+                return [_asset_problem("asset", f"asset {name!r} changed while the keeper hashed it (its stat "
+                                       "fingerprint differs before and after the manifest)",
+                                       "stop writing to the asset, then start the keeper again")]
+            found[name] = _AssetState(entry, dirs[name], entry.manifest_sha256, after)
         self._asset_lock, self._assets = lock, found
         return []
+
+    # ---- the generator script (design 05 §18.13.1) ------------------------------------------------------
+
+    @staticmethod
+    def _script_fingerprint(script: Path) -> str:
+        st = os.lstat(os.path.realpath(script))
+        return sha256_bytes(canonical_json([str(n) for n in (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino,
+                                                              st.st_dev)]))
+
+    def _record_scripts(self) -> None:
+        """At start: the stat fingerprint of the script of every installed batch generator. The script is bind-mounted
+        from disk at every run, and the keeper's environment hash is taken once, so a script edited while the keeper
+        runs would otherwise run unseen. (Helper modules of the pack stay covered by the environment record alone.)"""
+        from ..trust_stages import scenario_batch_generators      # lazy: trust_stages imports the keeper package
+        for gen in scenario_batch_generators().values():
+            self._script_changed(gen)
+
+    def _script_changed(self, gen: BatchGenerator) -> bool:
+        """True when the generator's script differs from its first fingerprint (taken at start, or at the first look
+        for a generator that was not installed then) or cannot be inspected."""
+        key = os.path.realpath(gen.script)
+        try:
+            now = self._script_fingerprint(gen.script)
+        except OSError:
+            return True
+        return self._scripts.setdefault(key, now) != now
 
     def _locked(self, names: tuple[str, ...] | list[str]) -> dict[str, _AssetState]:
         """The states of `names`; Refused (AN-38) when the keeper holds no lock or the lock does not name one of them."""
@@ -465,6 +501,8 @@ class KeeperInference:
         problems += self._cli_problems()
         problems += self._subid_problems()
         problems += self._load_assets()
+        if not problems:
+            self._record_scripts()
         return problems
 
     def _socket_file_problems(self) -> list[Problem]:
@@ -620,6 +658,12 @@ class KeeperInference:
             raise Refused([_problem(RULE_ENV, "batch_generator.script", "the batch generator's script is not a file "
                                     "of a distribution in the keeper's environment record",
                                     "install the scenario pack in the keeper's own environment")])
+        if self._script_changed(gen):
+            raise Refused([_asset_problem("batch_generator.script", "the generator's script changed since the keeper "
+                                          "first saw it (its stat fingerprint differs), so the registered environment "
+                                          "is no longer what would run",
+                                          "restart the keeper after the owner installs the new pack version, then "
+                                          "register again")])
         if gen.assets:                       # AN-38: locked, unchanged since the keeper started
             changed = self._changed_assets(gen.assets)
             if changed:
@@ -714,6 +758,8 @@ class KeeperInference:
                 model_dir = self._model_dir(model)
                 if gen.assets and self._changed_assets(gen.assets):        # the second comparison, after the grant
                     raise _crash("a generator asset changed after the grant")
+                if self._script_changed(gen):
+                    raise _crash("the generator's script changed after the grant")
                 run_dir = self._new_run_dir(hexid)
                 write_items(run_dir / "items.jsonl", items)
                 _write_new(run_dir / "sampler.json", canonical_json(sampler_doc(sampler, seeds)))
@@ -748,6 +794,8 @@ class KeeperInference:
                     raise _crash(f"the inference container ran past its time limit of {gen.time_limit_s} s")
                 if state.exit_code != 0:
                     raise _crash(f"the inference container exited with rc {state.exit_code}")
+                if (gen.assets and self._changed_assets(gen.assets)) or self._script_changed(gen):
+                    raise _crash("a generator asset or its script changed while the container ran")
                 return read_predictions(run_dir / "out", len(items), seeds)
             except Refused:
                 raise

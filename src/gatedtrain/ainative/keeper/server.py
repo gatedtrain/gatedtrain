@@ -63,6 +63,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from ... import __version__
 from ...errors import Problem, Refused
 from .. import signing
+from ..assetlock import MAX_ASSETS
 from . import envcheck, modes, protocol, rootful, texts
 from .protocol import RefusedAfterSpend
 from ..runtime import DockerCLIRuntime, Runtime
@@ -211,12 +212,15 @@ def _confirm(state: KeeperState, project: str, args: dict, peer: int) -> dict:
     return state.confirm_metric(project, values, args["sentence"], peer)
 
 
+MAX_ASSET_NAMES = MAX_ASSETS       # the lock holds at most this many entries: there are no more names to ask
+
+
 def _generator_assets(keeper: Keeper, project: str | None, args: dict, peer: int) -> dict:
     """AN-38: the keeper's manifest hash of each named asset and its environment hash (read only, no project)."""
     if keeper.state is None:
         raise protocol.refused("state", "this keeper serves no state", "start the keeper with `keeper serve`")
     names = _args(args, ("names",))["names"]
-    if not (isinstance(names, list) and all(isinstance(n, str) for n in names)):
+    if not (isinstance(names, list) and len(names) <= MAX_ASSET_NAMES and all(isinstance(n, str) for n in names)):
         raise protocol.refused("args.names", "names is not a list of asset names (empty: a project with no assets "
                                "asks for the environment hash only)", "send the asset names the generator declares")
     return keeper.state.generator_assets(names)
