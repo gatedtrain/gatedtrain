@@ -54,7 +54,7 @@ from .. import ANALYSIS_CODE_VERSION, gates
 from ..canonical import sha256_bytes
 from ..errors import Problem, Refused
 from ..registration import check_contents, resolved_evaluator_hash
-from . import alpha_investing, image_provenance, samplerkinds, scorers, sealed_eval, signing, trainingref
+from . import alpha_investing, guards, image_provenance, samplerkinds, scorers, sealed_eval, signing, trainingref
 from .batch import BatchGenerator
 from .keeper import modes, texts as keeper_texts
 from .project import ArtifactRef, Project, _refuse_links, _utc_now, _write_atomic
@@ -738,7 +738,8 @@ def _scenario_entry_points() -> list[Any]:
 # mutable `generators` dict is copied once and never re-read. Enforcement against hostile in-process code comes with
 # the step-2 keeper, which runs the sealed evaluation outside the stages' process.
 _SCENARIO_SNAPSHOT: tuple[MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
-                          MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType] | None = None
+                          MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
+                          MappingProxyType] | None = None
 
 
 def _reset_scenario_snapshot() -> None:
@@ -748,7 +749,8 @@ def _reset_scenario_snapshot() -> None:
 
 
 def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
-                                  MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType]:
+                                  MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
+                                  MappingProxyType]:
     """(generator name -> function, generator name -> pack name, scorer name -> (pack name, declaration), batch
     generator name -> `BatchGenerator`, sampler kind -> (pack name, frozen schema), sampler kind -> schema sha256, pack
     name -> training data declaration, for packs that declare `training_data: "reference"`, pack name -> "none" for
@@ -771,6 +773,7 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
     kind_hashes: dict[str, str] = {}
     training_decls: dict[str, Any] = {}
     label_policies: dict[str, str] = {}
+    guard_decls: dict[str, Any] = {}
     for ep in _scenario_entry_points():
         try:
             pack = ep.load()
@@ -817,6 +820,9 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
                 raise _refuse("AN-17", f"entry point {ep.name}", f"scorer {name!r} is provided by two scenario packs",
                               "give each pack scorer a unique name")
             pack_scorers[name] = (ep.name, MappingProxyType(dict(decl)))
+        gdecl = guards.read_declaration(ep.name, pack)                                  # AN-41
+        if gdecl is not None:
+            guard_decls[ep.name] = gdecl
         policy = getattr(pack, "label_policy", sealed_eval.LABEL_REQUIRED)          # AN-40
         if policy not in sealed_eval.LABEL_POLICIES:
             raise _refuse("AN-40", f"entry point {ep.name}: label_policy", "the pack's label_policy is not 'required' "
@@ -838,7 +844,8 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
             kind_hashes[kind] = samplerkinds.schema_sha256(plain)
     _SCENARIO_SNAPSHOT = (MappingProxyType(fns), MappingProxyType(packs), MappingProxyType(pack_scorers),
                           MappingProxyType(batches), MappingProxyType(kinds), MappingProxyType(kind_hashes),
-                          MappingProxyType(training_decls), MappingProxyType(label_policies))
+                          MappingProxyType(training_decls), MappingProxyType(label_policies),
+                          MappingProxyType(guard_decls))
     return _SCENARIO_SNAPSHOT
 
 
@@ -865,6 +872,36 @@ def scenario_training_declarations() -> Mapping[str, Mapping]:
 def scenario_label_policies() -> Mapping[str, str]:
     """Pack name -> "none" for the installed packs that declare `label_policy: "none"` (AN-40); the others are not in it."""
     return _scenario_snapshot()[7]
+
+
+def scenario_guard_declarations() -> Mapping[str, Mapping]:
+    """Pack name -> `{guards_required, cluster_key}` of the installed packs that declare either (AN-41)."""
+    return _scenario_snapshot()[8]
+
+
+def guard_registration(base: dict, specs: list[dict], *, cluster_key: str | None = None) -> dict:
+    """A single-clause registration (one superiority clause) turned into the `clauses` form with guard clauses
+    (AN-41): `specs` are `{name, scorer, margin}` of each guard. The superiority clause is named `superiority`; each
+    guard is a blocking non-inferiority clause with its own evaluator, at the same alpha, power, seeds and interval;
+    `evaluators` lists the superiority scorer first, then the guards'; `sigma_pilot` is keyed by clause name and the
+    plan is `all_clauses_must_pass`. A `cluster_key` goes on every clause (all clauses resample the same clusters)."""
+    sup = {**base["clause"], "name": "superiority", "evaluator": base["evaluators"][0]["id"]}
+    clauses, evaluators = [sup], [dict(base["evaluators"][0])]
+    for g in specs:
+        scorer = scorers.resolve(g["scorer"])
+        entry = scorers.evaluator_entry(scorer, g.get("params", {}))
+        clauses.append({"type": "non_inferiority", "metric": scorer.name, "direction": scorer.direction,
+                        "margin": g["margin"], "alpha": sup["alpha"], "power": sup["power"], "planning_effect": 0.0,
+                        "sigma_plan": "fixed", "unit": "item", "samples_per_item": sup["samples_per_item"],
+                        "eval_seeds": list(sup["eval_seeds"]), "interval": sup["interval"], "blocking": True,
+                        "name": g["name"], "evaluator": entry["id"]})
+        evaluators.append(entry)
+    if cluster_key is not None:
+        clauses = [{**c, "cluster_key": cluster_key} for c in clauses]
+    reg = {k: v for k, v in base.items() if k != "clause"}
+    reg.update(clauses=clauses, evaluators=evaluators, multiplicity={"plan": guards.PLAN, "family": None},
+               sigma_pilot={c["name"]: dict(base["sigma_pilot"]) for c in clauses})
+    return reg
 
 
 def refuse_label_free_in_process(policy: str) -> None:

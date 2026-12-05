@@ -1,0 +1,97 @@
+"""Guard clauses (AN-41, design 05 §18.13.4): constants, the pack's declarations and the shape rule.
+
+Under the keeper a project's registration may hold one superiority clause and zero to two guard clauses in the
+`clauses` form (§3.1, §3.5) with `multiplicity: {plan: all_clauses_must_pass}`. A guard is a blocking `non_inferiority`
+clause with its own name, its own evaluator (a library or pack scorer) and its own margin. This module holds the
+limits (trust constants, one place each, pinned in `tests/test_single_source.py`), reads a scenario pack's declarations
+(`guards_required`, `cluster_key`) and a scorer's `guard` entry, and checks the shape of a registration that has guards.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Any
+
+from ..errors import Problem, Refused, printable
+from ..imagelock import is_text_line
+
+RULE = "AN-41"
+MAX_GUARDS = 2                 # design 05 §18.13.4: one superiority clause and at most two guards
+MIN_CLUSTERS = 30              # resampling fewer clusters gives intervals that are too short in the tail
+RESOLUTION_SHARE = 0.1         # a scorer's resolution must not exceed one tenth of the smallest margin it serves
+PLAN = "all_clauses_must_pass"
+NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
+FIELD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")      # a field of the pack's item set (the cluster key)
+_GUARD_KEYS = frozenset({"name", "protects", "max_margin"})
+
+
+def _is_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def read_guard(field: str, doc: Any) -> Mapping:
+    """A scorer's `guard: {name, protects, max_margin}`, or a ValueError naming what is wrong (the caller adds the
+    pack and scorer)."""
+    if not (isinstance(doc, dict) and set(doc) == _GUARD_KEYS):
+        raise ValueError(f"{field} is not {{name, protects, max_margin}}")
+    if not (isinstance(doc["name"], str) and NAME_RE.fullmatch(doc["name"])):
+        raise ValueError(f"{field}.name is not a name of letters, digits, `_`, `.` or `-`")
+    if not is_text_line(doc["protects"], maximum=200):
+        raise ValueError(f"{field}.protects is not one printable line of at most 200 characters")
+    if not (_is_num(doc["max_margin"]) and 0 < doc["max_margin"] <= 1):
+        raise ValueError(f"{field}.max_margin is not a number in (0, 1]")
+    return MappingProxyType(dict(doc))
+
+
+def read_resolution(field: str, value: Any) -> float:
+    if not (_is_num(value) and value > 0):
+        raise ValueError(f"{field} is not a finite number above 0")
+    return float(value)
+
+
+def read_declaration(pack_name: str, pack: Any) -> Mapping | None:
+    """The pack's `guards_required` (names, at most `MAX_GUARDS`) and `cluster_key`; None when it declares neither."""
+    required = getattr(pack, "guards_required", None)
+    key = getattr(pack, "cluster_key", None)
+
+    def bad(field: str, message: str) -> Refused:
+        return Refused([Problem(RULE, f"entry point {printable(pack_name)}: {field}", message,
+                                "fix the scenario pack's guard declarations (design 05 §18.13.4)")])
+    if required is not None:
+        if not (isinstance(required, (list, tuple)) and len(required) <= MAX_GUARDS and len(set(required)) == len(required)
+                and all(isinstance(n, str) and NAME_RE.fullmatch(n) for n in required)):
+            raise bad("guards_required", f"must be at most {MAX_GUARDS} distinct guard names")
+    if key is not None and not (isinstance(key, str) and FIELD_RE.fullmatch(key)):
+        raise bad("cluster_key", "must be a field name of the pack's items")
+    if required is None and key is None:
+        return None
+    return MappingProxyType({"guards_required": tuple(required or ()), "cluster_key": key})
+
+
+def shape_problems(reg: Any) -> list[Problem]:
+    """The keeper's limits on a registration in the `clauses` form (empty for a single-clause registration): the
+    first clause is the one superiority clause and the others are one or two `non_inferiority` guards (no second
+    superiority clause, no equivalence clause, no third guard), and the plan is `all_clauses_must_pass`."""
+    if not (isinstance(reg, dict) and "clauses" in reg and "clause" not in reg):
+        return []
+    out: list[Problem] = []
+
+    def bad(field: str, message: str) -> None:
+        out.append(Problem(RULE, f"registration.{field}", message, "register one superiority clause and one or two "
+                           "non_inferiority guard clauses, combined by all_clauses_must_pass"))
+    clauses = reg["clauses"]
+    if not (isinstance(clauses, list) and 2 <= len(clauses) <= 1 + MAX_GUARDS and all(isinstance(c, dict) for c in clauses)):
+        bad("clauses", f"a project registers one superiority clause and one to {MAX_GUARDS} guards")
+        return out
+    if clauses[0].get("type") != "superiority":
+        bad("clauses[0].type", "the first clause is the superiority clause")
+    for i, c in enumerate(clauses[1:], 1):
+        if c.get("type") != "non_inferiority":
+            bad(f"clauses[{i}].type", "a guard is a non_inferiority clause (no second superiority clause, no "
+                "equivalence clause)")
+    if (reg.get("multiplicity") or {}).get("plan") != PLAN:
+        bad("multiplicity.plan", f"the plan of a registration with guards is {PLAN}")
+    return out
