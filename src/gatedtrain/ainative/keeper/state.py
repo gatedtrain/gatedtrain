@@ -2235,7 +2235,9 @@ class KeeperState:
                                        (reg.get("clause") or {}).get("eval_seeds") or [])
             mine = self._confirmed(doc["project_id"], "superiority", clause.get("name", "superiority"), spec, params,
                                    clause.get("direction"), clause.get("margin"))
-            if not any(want in str(c.get("sentence", "")) for c in mine):
+            # the clause ends in a full stop in the shown sentence (`keeper_confirmation`), so a seed list that is a
+            # prefix of the confirmed one does not match
+            if not any(f"{want}." in str(c.get("sentence", "")) for c in mine):
                 raise _problem("AN-39", "registration", "no matching metric confirmation of this project names the "
                                "registered sampler kind, its determinism, every value and the samples per item; the "
                                "agent chose those values, so the owner must have seen them",
