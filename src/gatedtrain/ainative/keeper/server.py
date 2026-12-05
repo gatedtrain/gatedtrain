@@ -184,7 +184,7 @@ def _data(args: dict) -> bytes:
 def _intake(state: KeeperState, project: str, args: dict, peer: int) -> dict:
     return state.intake(project, _data(args), args["data_sha256"],
                         accept_inconclusive=args.get("accept_inconclusive", False), training=args.get("training"),
-                        peer_uid=peer)
+                        label_policy=args.get("label_policy", "required"), peer_uid=peer)
 
 
 def _campaign_open(state: KeeperState, campaign: str, args: dict, peer: int) -> dict:
@@ -226,7 +226,7 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     "hello": _hello,
     "open_project": _state_op(lambda st, pr, a, peer: st.open_project(pr, a.get("require_keeper_mode"), peer), (),
                               ("require_keeper_mode",)),
-    "intake": _state_op(_intake, ("data_b64", "data_sha256"), ("accept_inconclusive", "training")),
+    "intake": _state_op(_intake, ("data_b64", "data_sha256"), ("accept_inconclusive", "training", "label_policy")),
     "generator_assets": _generator_assets,
     "sealed_summary": _state_op(lambda st, pr, a, peer: st.sealed_summary(pr, peer)),
     "confirm_metric": _state_op(_confirm, ("scorer", "direction", "margin", "sentence"), ("scorer_params",)),
@@ -397,7 +397,7 @@ def check_start(state_dir: Path, keeper_uid: int, socket_dir: Path | None = None
 
 def serve(state_dir: Path, socket_path: Path, owner_uid: int, *, stop: threading.Event | None = None,
           host_view: rootful.HostView | None = None, inference: InferenceConfig | None = None,
-          runtime: Runtime | None = None) -> int:
+          runtime: Runtime | None = None, allow_label_free: frozenset[str] = frozenset()) -> int:
     """Serve until SIGTERM (or until `stop` is set, for an in-process server); 0 on a clean stop. A start that cannot
     proceed raises Refused (AN-12; AN-13 for the environment and the state directory). `host_view` is the tree the
     rootful-access detection reads (AN-21; the real host by default, a fake tree in tests).
@@ -407,7 +407,11 @@ def serve(state_dir: Path, socket_path: Path, owner_uid: int, *, stop: threading
     run directories, checks the Docker CLI and the socket without calling Docker, then removes leftover containers,
     refuses to start on any of those problems or any `KeeperInference.start_problems`, and adds
     `KeeperInference.environment()` to its environment record as `inference`. Without it a batch generator is
-    refused before the grant (AN-8)."""
+    refused before the grant (AN-8).
+
+    `allow_label_free` (AN-40, the keeper's `--allow-label-free`): the packs whose label-free sets this keeper
+    registers; the owner's setting only (never read from a pack, a project or the environment), part of the signed
+    environment record."""
     if sys.platform != "linux":
         raise protocol.refused("platform", "the keeper runs on Linux only (Unix socket, SO_PEERCRED)",
                                "run the keeper on a Linux host")
@@ -421,11 +425,14 @@ def serve(state_dir: Path, socket_path: Path, owner_uid: int, *, stop: threading
         runner = KeeperInference(inference, runtime, Path(os.path.abspath(state_dir)), owner_uid=owner_uid)
     state = KeeperState(state_dir, owner_uid=owner_uid,       # refuses a second keeper on this state (AN-12)
                         root_docker=lambda: rootful.owner_root_docker(owner_uid, view), inference=runner)
+    state.allow_label_free = frozenset(allow_label_free)
     try:
         record = envcheck.environment_record()
         observed = state.observe_mode()           # AN-27: the mode and its facts at start, signed once (no peer yet)
         record["mode"] = observed["mode"]
         record["mode_facts"] = {k: v for k, v in observed["facts"].items() if k != "peer_uid"}
+        if allow_label_free:                      # AN-40: signed, so the report can state it
+            record["allow_label_free"] = envcheck.allow_label_free_record(allow_label_free)
         if runner is not None:
             # the run directories, then the checks that need no Docker call, and only then any Docker call
             problems = runner.remove_leftovers() or runner.start_problems()

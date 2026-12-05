@@ -132,6 +132,16 @@ def _read_data(project: Project) -> tuple[bytes, str]:
     return raw, digest
 
 
+def _label_policy(decision: dict) -> str:
+    """The intake decision's `label_policy` (AN-40, design revision 32): `required` by default, `none` only when the
+    person's decision says so; anything else is refused."""
+    policy = decision.get("label_policy", sealed_eval.LABEL_REQUIRED)
+    if policy not in sealed_eval.LABEL_POLICIES:
+        raise _refuse("AN-40", "decision.label_policy", f"{policy!r} is not 'required' or 'none'",
+                      "leave it out, or set it to 'none' for items without a ground truth")
+    return policy
+
+
 def _split(project: Project, planning_alpha: float = DEFAULT_ALPHA) -> dict:
     """`sealed_eval.split_data` of the project's data file; for a project whose training data are by reference
     (AN-42) `sealed_eval.seal_all`: the whole file is sealed."""
@@ -155,7 +165,18 @@ class IntakeSeal:
         if sizes is not None:                     # an enrolled round project: the campaign's sets, not the split
             return self._plan_round(sizes)
         planning_alpha = ctx.ledger.planning_alpha
-        s = _split(ctx.project, planning_alpha)
+        try:
+            s = _split(ctx.project, planning_alpha)
+        except Refused as first:
+            raw, digest = _read_data(ctx.project)               # AN-40: a file without labels is planned as label-free
+            try:
+                s = sealed_eval.split_data(raw, digest, planning_alpha=planning_alpha, label_policy="none")
+            except Refused:
+                raise first from None                           # the refusal of the ordinary reading stands
+            return Proposal(self.name, f"{s['n_unique']} distinct examples without labels (no ground truth): the "
+                            "intake decision must say label_policy none, and only a keeper that allows it for the pack "
+                            "will register the set", {"label_policy": "none", "n_unique": s["n_unique"]},
+                            {"n_needed": s["n_needed"], "n_sealed": s["n_sealed"], "mde": s["mde"]}, None)
         if ctx.project.training_data is not None:             # AN-42: the whole file is sealed, training is by reference
             summary = (f"{s['n_unique']} distinct labelled examples will all be sealed for the final test; the "
                        "training data are the user's own and the keeper holds only a hash of their statement"
@@ -195,6 +216,7 @@ class IntakeSeal:
         if _keeper(ctx):
             return self._run_keeper(ctx, decision)
         refuse_reference_in_process(ctx.project)
+        refuse_label_free_in_process(_label_policy(decision))
         planning_alpha = ctx.ledger.planning_alpha
         s = _split(ctx.project, planning_alpha)
         if not s["conclusive"] and decision.get("accept_inconclusive") is not True:
@@ -225,6 +247,9 @@ class IntakeSeal:
         raw, digest = _read_data(ctx.project)
         tr = ctx.project.training_data
         extra = {} if tr is None else {"training": {**tr, "key_hashes": ctx.project.read_training_keys()}}
+        policy = _label_policy(decision)
+        if policy != sealed_eval.LABEL_REQUIRED:        # AN-40: the stage states the policy; the keeper records it
+            extra["label_policy"] = policy
         res = ctx.trust.intake(raw, digest, accept_inconclusive=decision.get("accept_inconclusive") is True, **extra)
         rows = res.get("train_rows") if isinstance(res, dict) else None
         summary, power = (res.get("sealed_summary"), res.get("power")) if isinstance(res, dict) else (None, None)
@@ -334,6 +359,9 @@ def keeper_confirmation(decision: dict, n_sealed: int, sampling: str | None = No
     sentence = _sentence({**v, "alpha": alpha_investing.PLANNING_ALPHA}, n_sealed, keeper=True)
     if sampling:
         sentence = f"{sentence.rstrip('.')}; {sampling}."
+    chosen = scorers.resolve(v["scorer"])
+    if chosen.label_free:                            # AN-40: the fixed sentence with the scorer's statement
+        sentence = f"{sentence} {keeper_texts.label_free_sentence(chosen.label_free_statement)}"
     return {"scorer": v["scorer"], "scorer_params": params, "direction": v["direction"], "margin": v["margin"]}, \
         sentence
 
@@ -455,7 +483,7 @@ def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served:
                   evaluator: dict | None = None, signed_by: str = "prototype-unsigned", *,
                   clause: dict | None = None, generator_assets: dict | None = None,
                   environment_sha256: str | None = None, baseline_asset: str | None = None,
-                  sampler_schema_sha256: str | None = None, training_data: dict | None = None) -> dict:
+                  sampler_schema_sha256: str | None = None, training_data: dict | None = None, label_policy: str | None = None) -> dict:
     """`evaluator` is the `scorers.evaluator_entry` of the scorer; absent, exact match without parameters.
     `signed_by` is `KEEPER_SIGNED_BY` in keeper mode. `clause` replaces the superiority clause; only the keeper's
     campaign code passes it (the non-inferiority test of a regression set, design section 5.2 change 5, 5.6), and
@@ -499,6 +527,8 @@ def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served:
         reg["baseline_asset"] = baseline_asset
     if sampler_schema_sha256 is not None:
         reg["sampler_schema_sha256"] = sampler_schema_sha256
+    if label_policy == sealed_eval.LABEL_NONE:     # AN-40: only a label-free registration carries the key
+        reg["label_policy"] = label_policy
     if training_data is not None:                  # AN-42: `{manifest_sha256, size, n_files, items_public}`
         reg["training_data"] = dict(training_data)
     return reg
@@ -592,11 +622,16 @@ class Preregister:
                            "install the scenario pack that serves the base model, or fix the model reference")
         dep = _deployment(ctx)
         sealed = _sealed_summary(ctx)
+        if not _keeper(ctx) and pack in scenario_label_policies():
+            raise _refuse("AN-40", "inputs.base_model.generator", "the pack declares label-free items, and the "
+                          "in-process trust backend protects nothing", "run the project under a keeper")
         if not _keeper(ctx) and pack in scenario_training_declarations():
             raise _refuse("AN-42", "inputs.base_model.generator", "the pack declares training data by reference, and "
                           "the in-process trust backend protects nothing", "run the project under a keeper")
         base_sha, extra = capability_registration(ctx, scenario_batch_generators().get(gen), dep["sampler"],
                                                   ctx.inputs["base_model"].sha256)
+        if sealed.get("label_policy") == sealed_eval.LABEL_NONE:       # AN-40, from the keeper's intake
+            extra["label_policy"] = sealed_eval.LABEL_NONE
         if sealed.get("training_data") is not None:                   # AN-42, from the keeper's intake
             extra["training_data"] = {**sealed["training_data"], "items_public": sealed.get("items_public") is True}
         base = _registration(v, item_hash, dep, base_sha, (pack, gen),
@@ -682,7 +717,7 @@ def _scenario_entry_points() -> list[Any]:
 # mutable `generators` dict is copied once and never re-read. Enforcement against hostile in-process code comes with
 # the step-2 keeper, which runs the sealed evaluation outside the stages' process.
 _SCENARIO_SNAPSHOT: tuple[MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
-                          MappingProxyType, MappingProxyType, MappingProxyType] | None = None
+                          MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType] | None = None
 
 
 def _reset_scenario_snapshot() -> None:
@@ -692,10 +727,11 @@ def _reset_scenario_snapshot() -> None:
 
 
 def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
-                                  MappingProxyType, MappingProxyType, MappingProxyType]:
+                                  MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType]:
     """(generator name -> function, generator name -> pack name, scorer name -> (pack name, declaration), batch
     generator name -> `BatchGenerator`, sampler kind -> (pack name, frozen schema), sampler kind -> schema sha256, pack
-    name -> training data declaration, for packs that declare `training_data: "reference"`)
+    name -> training data declaration, for packs that declare `training_data: "reference"`, pack name -> "none" for
+    packs that declare `label_policy: "none"`)
     of every installed scenario pack, loaded once per process and frozen; the
     pack names cover per-item and batch generators alike. A pack that fails to load, has no `generators` mapping of
     callables or reuses a generator name is refused (`AN-8`) without echoing its message; a pack whose
@@ -713,6 +749,7 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
     kinds: dict[str, tuple[str, MappingProxyType]] = {}
     kind_hashes: dict[str, str] = {}
     training_decls: dict[str, Any] = {}
+    label_policies: dict[str, str] = {}
     for ep in _scenario_entry_points():
         try:
             pack = ep.load()
@@ -759,6 +796,12 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
                 raise _refuse("AN-17", f"entry point {ep.name}", f"scorer {name!r} is provided by two scenario packs",
                               "give each pack scorer a unique name")
             pack_scorers[name] = (ep.name, MappingProxyType(dict(decl)))
+        policy = getattr(pack, "label_policy", sealed_eval.LABEL_REQUIRED)          # AN-40
+        if policy not in sealed_eval.LABEL_POLICIES:
+            raise _refuse("AN-40", f"entry point {ep.name}: label_policy", "the pack's label_policy is not 'required' "
+                          "or 'none'", "declare label_policy: 'required' (the default) or 'none'")
+        if policy == sealed_eval.LABEL_NONE:
+            label_policies[ep.name] = policy
         decl = trainingref.read_declaration(ep.name, pack)       # AN-42
         if decl is not None:
             training_decls[ep.name] = decl
@@ -774,7 +817,7 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
             kind_hashes[kind] = samplerkinds.schema_sha256(plain)
     _SCENARIO_SNAPSHOT = (MappingProxyType(fns), MappingProxyType(packs), MappingProxyType(pack_scorers),
                           MappingProxyType(batches), MappingProxyType(kinds), MappingProxyType(kind_hashes),
-                          MappingProxyType(training_decls))
+                          MappingProxyType(training_decls), MappingProxyType(label_policies))
     return _SCENARIO_SNAPSHOT
 
 
@@ -796,6 +839,18 @@ def scenario_training_declarations() -> Mapping[str, Mapping]:
     """Pack name -> `{overlap_key, public_items_sha256}` of the installed packs that declare `training_data:
     "reference"` (AN-42); a pack that declares nothing, or `intake`, is not in it."""
     return _scenario_snapshot()[6]
+
+
+def scenario_label_policies() -> Mapping[str, str]:
+    """Pack name -> "none" for the installed packs that declare `label_policy: "none"` (AN-40); the others are not in it."""
+    return _scenario_snapshot()[7]
+
+
+def refuse_label_free_in_process(policy: str) -> None:
+    """AN-40: label-free items exist under the keeper only (the in-process backend protects nothing)."""
+    if policy == sealed_eval.LABEL_NONE:
+        raise _refuse("AN-40", "decision.label_policy", "label-free items exist under the keeper only: the in-process "
+                      "trust backend protects nothing", "run the project under a keeper (`gatedtrain keeper serve`)")
 
 
 def refuse_reference_in_process(project: Project) -> None:

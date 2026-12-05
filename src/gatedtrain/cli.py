@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -869,6 +870,17 @@ def _inference_config(args):
         raise Refused([Problem("AN-13", flag, str(exc), fix)]) from None
 
 
+def _allow_label_free(args) -> frozenset:
+    """AN-40: the keeper's `--allow-label-free` pack names (repeatable), validated as entry point names. The owner's
+    setting only: never read from a pack, a project or the environment."""
+    names = list(getattr(args, "allow_label_free", None) or [])
+    bad = [n for n in names if not (isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", n))]
+    if bad:
+        raise Refused([Problem("AN-40", "--allow-label-free", "a pack name is not an entry point name (letters, digits, "
+                               "`.`, `_`, `-`; at most 64)", "pass the installed pack's name")])
+    return frozenset(names)
+
+
 def _add_keeper_gpu_options(c, where: str) -> None:
     """The keeper's owner-side GPU and eval-interpreter options (AN-23, AN-25), on `keeper serve` and `setup keeper`."""
     from .ainative.runtime import GPU_BUSY_MIB, GPU_WAIT_S
@@ -886,7 +898,8 @@ def cmd_keeper_serve(args) -> int:
 
     try:
         inference = _inference_config(args)
-        code = serve(Path(args.state).absolute(), Path(args.socket).absolute(), args.owner_uid, inference=inference)
+        code = serve(Path(args.state).absolute(), Path(args.socket).absolute(), args.owner_uid, inference=inference,
+                     allow_label_free=_allow_label_free(args))
     except Refused as exc:                               # AN-12, AN-13: the keeper does not start
         return _krefuse(args, exc.problems)
     return _kfinish(args, {}, exit_code=code)
@@ -1993,6 +2006,9 @@ def _add_keeper(sub) -> None:
     c.add_argument("--nvidia-smi", metavar="PATH",
                    help="nvidia-smi's absolute path, for a GPU batch generator (default /usr/bin/nvidia-smi)")
     _add_keeper_gpu_options(c, "(needs --inference-image)")
+    c.add_argument("--allow-label-free", action="append", metavar="PACK",
+                   help="register label-free sets (items without a ground truth, AN-40) for this installed scenario "
+                        "pack (repeatable); the keeper owner's setting only, recorded in the signed environment record")
     c.add_argument("--asset-lock", metavar="FILE",
                    help="the owner's lock of generator assets (AN-38), a regular file owned by the keeper uid or root "
                         "that no one else can write; needs --asset-dir and --inference-image")
