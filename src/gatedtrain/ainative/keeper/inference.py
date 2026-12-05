@@ -422,14 +422,20 @@ class KeeperInference:
 
     @staticmethod
     def _script_fingerprint(script: Path) -> str:
-        st = os.lstat(os.path.realpath(script))
-        return sha256_bytes(canonical_json([str(n) for n in (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino,
-                                                              st.st_dev)]))
+        """The stat fingerprint of the script as declared (a link is fingerprinted itself) and of the file it resolves
+        to, so a link repointed to another file of the environment is a change."""
+        rows = []
+        for path in (os.fspath(script), os.path.realpath(script)):
+            st = os.lstat(path)
+            rows.append([str(n) for n in (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev)])
+        return sha256_bytes(canonical_json(rows))
 
-    def _record_scripts(self) -> None:
+    def record_scripts(self) -> None:
         """At start: the stat fingerprint of the script of every installed batch generator. The script is bind-mounted
         from disk at every run, and the keeper's environment hash is taken once, so a script edited while the keeper
-        runs would otherwise run unseen. (Helper modules of the pack stay covered by the environment record alone.)"""
+        runs would otherwise run unseen. (Helper modules of the pack stay covered by the environment record alone.)
+        `serve` calls this BEFORE the environment record hashes the distribution files and `start_problems` compares
+        after it, so an edit during that hashing is refused; a later call keeps the first fingerprints."""
         from ..trust_stages import scenario_batch_generators      # lazy: trust_stages imports the keeper package
         for gen in scenario_batch_generators().values():
             self._script_changed(gen)
@@ -437,7 +443,7 @@ class KeeperInference:
     def _script_changed(self, gen: BatchGenerator) -> bool:
         """True when the generator's script differs from its first fingerprint (taken at start, or at the first look
         for a generator that was not installed then) or cannot be inspected."""
-        key = os.path.realpath(gen.script)
+        key = os.fspath(gen.script)            # the path as declared, not its target
         try:
             now = self._script_fingerprint(gen.script)
         except OSError:
@@ -502,7 +508,12 @@ class KeeperInference:
         problems += self._subid_problems()
         problems += self._load_assets()
         if not problems:
-            self._record_scripts()
+            self.record_scripts()                       # a no-op after the one `serve` took before the environment hash
+            from ..trust_stages import scenario_batch_generators
+            if any(self._script_changed(gen) for gen in scenario_batch_generators().values()):
+                problems.append(_asset_problem("script", "a generator script changed while the keeper recorded its "
+                                               "environment (its stat fingerprint differs from the one taken first)",
+                                               "stop writing to the pack's files, then start the keeper again"))
         return problems
 
     def _socket_file_problems(self) -> list[Problem]:

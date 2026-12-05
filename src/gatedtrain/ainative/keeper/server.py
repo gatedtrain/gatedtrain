@@ -431,6 +431,8 @@ def serve(state_dir: Path, socket_path: Path, owner_uid: int, *, stop: threading
                         root_docker=lambda: rootful.owner_root_docker(owner_uid, view), inference=runner)
     state.allow_label_free = frozenset(allow_label_free)
     try:
+        if runner is not None:
+            runner.record_scripts()      # before the environment record hashes the files; `start_problems` compares
         record = envcheck.environment_record()
         observed = state.observe_mode()           # AN-27: the mode and its facts at start, signed once (no peer yet)
         record["mode"] = observed["mode"]
