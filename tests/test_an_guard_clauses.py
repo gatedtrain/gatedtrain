@@ -70,12 +70,12 @@ def tmpdir(case) -> Path:
     return d
 
 
-def multi_registration(guards=("g1",), *, margins=None, **kw) -> dict:
+def multi_registration(guards=("g1",), *, margins=None, base_sha: str = "sha256:" + "b" * 64, **kw) -> dict:
     """A registration in the `clauses` form built by `guard_registration` on a single-clause one."""
     spec = scorers.resolve("sup")
     v = {"scorer": "sup", "direction": spec.direction, "margin": 0.05, "alpha": PLANNING_ALPHA}
     dep = {"sampler": dict(pack.SAMPLER), "eval_seeds": list(pack.EVAL_SEEDS)}
-    base = trust_stages._registration(v, "sha256:" + "a" * 64, dep, "sha256:" + "b" * 64,
+    base = trust_stages._registration(v, "sha256:" + "a" * 64, dep, base_sha,
                                       ("guardpack", "guardpack_gen"), scorers.evaluator_entry(spec, {}))
     margins = margins or {}
     specs = [{"name": scorers.resolve(g).guard["name"], "scorer": g, "margin": margins.get(g, 0.02)} for g in guards]
@@ -304,14 +304,6 @@ class KeeperRegisterTest(unittest.TestCase):
         self.assertEqual(cm.exception.problems[0].rule, "AN-41")
         self.assertIn("clusters", cm.exception.problems[0].message)
         self.assertNotIn("s1", cm.exception.problems[0].message.replace("clusters", ""))   # a count, no value
-
-    def test_a_registration_with_guards_is_not_evaluated_by_this_build_yet(self):
-        h = self.state.register(self.pid, self.reg())["hash"]
-        with self.assertRaises(Refused) as cm:
-            from test_an_keeper_attempts import arm
-            self.state.evaluate(self.pid, h, arm({"label": "base"}), arm({"label": "cand"}))
-        self.assertEqual(cm.exception.problems[0].rule, "AN-41")
-        self.assertEqual(self.state.alpha(self.pid)["entries"], [])
 
 
 if __name__ == "__main__":

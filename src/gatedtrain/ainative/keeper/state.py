@@ -2270,14 +2270,6 @@ class KeeperState:
                                                                                       "family": None},
                 "sigma_pilot": reg["sigma_pilot"]["superiority"]}
 
-    @staticmethod
-    def _refuse_guard_registration(full: dict) -> None:
-        """AN-41, until the per-clause scoring and gate are in this build: a registration with guards is accepted and
-        not evaluated (nothing is spent)."""
-        if is_multi(full):
-            raise _problem(guards.RULE, "registration.clauses", "this keeper build registers guard clauses and does "
-                           "not yet score them", "use a keeper that runs guard clauses")
-
     # ---- label-free items (AN-40) ---------------------------------------------------------------------------------
 
     @staticmethod
@@ -2847,9 +2839,20 @@ class KeeperState:
             raise _damaged(rel)
         return doc["records"]
 
-    def _write_arm(self, rel: str, model_sha: str, records: list) -> None:
+    def _read_arm_clauses(self, rel: str) -> dict | None:
+        """The guard clauses' records of one arm (AN-41), by clause name; None when there is no such file."""
+        doc = self._read_json(rel, SCHEMA_ARM_RECORDS)
+        if doc is None:
+            return None
+        clauses = doc.get("clauses")
+        if not (isinstance(clauses, dict) and all(isinstance(v, list) for v in clauses.values())):
+            raise _damaged(rel)
+        return clauses
+
+    def _write_arm(self, rel: str, model_sha: str, records: list, clauses: dict | None = None) -> None:
+        extra = {"clauses": clauses} if clauses else {}          # a file without guards is as it was
         self._write_json(rel, {"schema": SCHEMA_ARM_RECORDS, "schema_version": STATE_SCHEMA_VERSION,
-                               "model_ref_sha256": model_sha, "records": records})
+                               "model_ref_sha256": model_sha, "records": records, **extra})
 
     # ---- attempts: checks before the spend ------------------------------------------------------------------------
 
@@ -3056,7 +3059,6 @@ class KeeperState:
                                "send the hash of the project's latest registration")
             full = self._stored_registration(project_id, registration_hash)["registration"]
             self._refuse_baseline_asset(full)
-            self._refuse_guard_registration(full)
             if rnd is not None:                         # spec 5.3: one deployment for every round, before the spend
                 self._check_deployment(self.campaigns.get(doc["enrolment"]["campaign_id"]), full)
             if base_sha != registered_base(full):
@@ -3170,8 +3172,11 @@ class KeeperState:
         # AN-38: a baseline scored with one asset set or one pack version is never reused with another; a
         # registration without the keys has the key of revision 30
         assets = {k: full[k] for k in ("generator_assets", "environment_sha256") if k in full}
+        if is_multi(full):         # AN-41: the key holds every clause's evaluator and margin
+            assets["clauses"] = [{"name": c["name"], "evaluator": e, "margin": c["margin"], "type": c["type"]}
+                                 for c, e in zip(full["clauses"], full["evaluators"])]
         return sha256_bytes(canonical_json({**ident, "sampler": full.get("sampler"),
-                                            "eval_seeds": (full.get("clause") or {}).get("eval_seeds"),
+                                            "eval_seeds": guards.first_clause(full).get("eval_seeds"),
                                             "evaluator": ev, **assets}))
 
     def _grant(self, project_id: str | None, sealed_id: str, registration_hash: str, base_sha: str, cand_sha: str,
@@ -3222,15 +3227,39 @@ class KeeperState:
         generate = _canonical_output(fn) if fn is not None else None
         set_rel = self._set_rel(att["sealed_id"])
         base_rel = f"{set_rel}/baseline/{_hex(att['baseline_key'])}.json"
+        multi = is_multi(full)
+
+        def arm_records(arm: str, rec: dict) -> tuple[list, dict]:
+            if not multi:
+                return self._score_arm(att, arm, items, generate, rec, full, score, spec, batch), {}
+            both, kept = sealed_eval.clause_scorer(self._clause_scorers(full))     # AN-41: one run, every scorer
+            try:
+                records = self._score_arm(att, arm, items, generate, rec, full, both, spec, batch)
+            except sealed_eval.ClauseScoreCrash:
+                raise Refused([Problem("AN-9", "evaluate", "the attempt crashed: a registered scorer could not "
+                                       "score a prediction", "fix the scorer of the scenario pack")]) from None
+            return records, sealed_eval.clause_records(records, kept)
         if self._read_arm(base_rel) is None:                  # scored once per set and key
-            records = self._score_arm(att, "baseline", items, generate, base_rec, full, score, spec, batch)
-            self._write_arm(base_rel, att["baseline_model_sha256"], records)
+            records, extra = arm_records("baseline", base_rec)
+            self._write_arm(base_rel, att["baseline_model_sha256"], records, extra)
         if not keep_copies:
             self._discard_copies(copies / "baseline")
-        records = self._score_arm(att, "candidate", items, generate, cand_rec, full, score, spec, batch)
+        records, extra = arm_records("candidate", cand_rec)
         if not keep_copies:
             self._discard_copies(copies / "candidate")
-        self._write_arm(f"{set_rel}/records/{att['j']:06d}.json", att["candidate_model_sha256"], records)
+        self._write_arm(f"{set_rel}/records/{att['j']:06d}.json", att["candidate_model_sha256"], records, extra)
+
+    @staticmethod
+    def _clause_scorers(full: dict) -> list[tuple[str, Any, tuple[float, float]]]:
+        """Each clause's name, bound scorer and score range, in the registration's order (AN-41)."""
+        out = []
+        for c, ev in zip(full["clauses"], full["evaluators"]):
+            found = scorers.spec_for_evaluator(ev)
+            if found is None or ev.get("manifest_hash") != resolved_evaluator_hash(ev):
+                raise _problem("AN-8", "registration.evaluators", "a registered evaluator is not the scorer the keeper "
+                               "runs", "register again with the scorers the keeper serves")
+            out.append((c["name"], scorers.bind(*found), found[0].score_range))
+        return out
 
     def _score_arm(self, att: dict, arm: str, items: list[dict], generate: Any, rec: dict, full: dict, score: Any,
                    spec: scorers.ScorerSpec, batch: BatchGenerator | None) -> list:
@@ -3263,6 +3292,8 @@ class KeeperState:
     def _decide(self, att: dict, full: dict, *, missing: bool = False) -> dict:
         """The gate result at the claim's alpha; missing per-item records (a crash, a kill during scoring) make it
         MISSING, and so does `missing` (a campaign-owned attempt found open at a restart)."""
+        if is_multi(full):
+            return self._decide_clauses(att, full, missing=missing)
         alpha = att["grant"]["record"]["alpha"]
         set_rel = self._set_rel(att["sealed_id"])
         evs = full.get("evaluators")
@@ -3286,6 +3317,42 @@ class KeeperState:
         except Exception:                                    # never leave a granted attempt unsettled
             return run(None, None)
 
+    def _decide_clauses(self, att: dict, full: dict, *, missing: bool = False) -> dict:
+        """AN-41: the gate result of a registration with guards: each clause on its own records at the claim's alpha,
+        resampling the pack's clusters, combined by `and`. Missing records make every clause MISSING."""
+        set_rel = self._set_rel(att["sealed_id"])
+        items = self._items(att["sealed_id"])
+        names = [c["name"] for c in full["clauses"]]
+        scorer_list = self._clause_scorers(full)
+        ranges = {n: r for n, _, r in scorer_list}
+        key = guards.first_clause(full).get("cluster_key")
+        clusters = {i: it["input"][key] for i, it in enumerate(items)} if key is not None else None
+        expected = {"baseline": att["baseline_model_sha256"], "candidate": att["candidate_model_sha256"]}
+        base_rel = f"{set_rel}/baseline/{_hex(att['baseline_key'])}.json"
+        cand_rel = f"{set_rel}/records/{att['j']:06d}.json"
+
+        def arms(b: list | None, c: list | None, bx: dict, cx: dict) -> dict:
+            out = {}
+            for i, n in enumerate(names):
+                br, cr = (b, c) if i == 0 else (bx.get(n), cx.get(n))
+                out[n] = ({"records": br or [], "model_ref_sha256": expected["baseline"]},
+                          {"records": cr or [], "model_ref_sha256": expected["candidate"]})
+            return out
+
+        def run(b, c, bx, cx) -> dict:
+            return sealed_eval.decide_clauses(full, arms(b, c, bx, cx), alpha=att["grant"]["record"]["alpha"],
+                                              n_sealed=len(items), expected_models=expected, ranges=ranges,
+                                              clusters=clusters)
+        if missing:
+            return run(None, None, {}, {})
+        base, cand = self._read_arm(base_rel), self._read_arm(cand_rel)
+        if base is None or cand is None:
+            return run(None, None, {}, {})
+        try:
+            return run(base, cand, self._read_arm_clauses(base_rel) or {}, self._read_arm_clauses(cand_rel) or {})
+        except Exception:                                    # never leave a granted attempt unsettled
+            return run(None, None, {}, {})
+
     def _settle(self, att: dict, *, crashed: bool = False) -> dict:
         """Gate the open attempt once, sign the gate record, summary and ledger settle, commit them in the attempt
         file, then append the driver-visible ones to the project's records. Returns the settled attempt. A
@@ -3308,7 +3375,8 @@ class KeeperState:
             "candidate_model_sha256": att["candidate_model_sha256"], "result": gate_result,
             "inference": list(att.get("inference") or []), "utc": utc})
         summary = signing.sign(self.key, "gate_summary", {
-            **ident, "registration_hash": att["registration_hash"], "status": status, "alpha": alpha,
+            **ident, "registration_hash": att["registration_hash"],
+            "status": guards.driver_status(status) if is_multi(full) else status, "alpha": alpha,
             "alpha_spent": row["cost"], "alpha_earned": row["earned"], "wealth_after": row["wealth_after"],
             "post_hoc": post_hoc})
         settle = signing.sign(self.key, "ledger_entry", {"entry": "settle", **ident, **row, "utc": utc})
@@ -4318,7 +4386,7 @@ class KeeperState:
         if reg_record.get("registration") != stored["registration"]:
             raise _damaged(self._registration_rel(project_id, head["registration_hash"]))
         full = stored["registration"]
-        clause = full.get("clause") or {}
+        clause = guards.first_clause(full)
         evs = full.get("evaluators")
         found = scorers.spec_for_evaluator(evs[0] if isinstance(evs, list) and evs and isinstance(evs[0], dict)
                                            else {})
