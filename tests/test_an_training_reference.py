@@ -287,6 +287,21 @@ class IntakeTest(KeeperHarness):
         self.assertIn(f"{released}", p.message)
         self.assertNotIn("q-", p.message)
 
+    def test_a_reference_intake_of_only_released_inputs_refuses(self):
+        """Inputs that were released as training (none sealed earlier) are refused on their own."""
+        raw_a = rows(900)
+        pid = project_id("first")
+        self.state.open_project(pid)
+        self.state.intake(pid, raw_a, sha256_bytes(raw_a))
+        released_ids = [i for i in range(900) if sha256_bytes(canonical_json(f"q-{i}")) in self.state._released]
+        self.assertTrue(released_ids)
+        only_released = b"".join(canonical_json({"input": f"q-{i}", "label": "y"}) + b"\n" for i in released_ids)
+        with self.assertRaises(Refused) as cm:
+            self.intake("second", only_released, training(keys_of("t", 5)), accept_inconclusive=True)
+        p = cm.exception.problems[0]
+        self.assertEqual(p.rule, "AN-16")
+        self.assertIn(f"{len(released_ids)} of the {len(released_ids)}", p.message)      # all released, none sealed
+
     def test_a_public_benchmark_is_sealed_once_and_the_second_sealing_is_refused(self):
         raw = rows(self.needed(400) + 5)
         self.intake("p1", raw, training(keys_of("t", 5), public=sha256_bytes(raw)))
