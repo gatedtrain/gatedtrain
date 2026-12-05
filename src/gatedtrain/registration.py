@@ -105,7 +105,7 @@ UNITS = {"item": "item", "prompt": "item"}          # `prompt` is the legacy ali
 OPTIONAL_KEYS = ("pairing", "min_paired", "amends", "post_hoc", "created_at", "baseline_pilot_mean", "constraint_set",
                  "judge_qualification", "contamination", "clauses", "base_model",
                  "rename_proof", "generator_assets", "environment_sha256", "baseline_asset",
-                 "sampler_schema_sha256", "training_data") + tuple(d["field"] for d in _DISCLOSURES)   # rename_proof: R17-3; revision 31: AN-38 generator_assets, environment_sha256, baseline_asset; AN-39 sampler_schema_sha256; AN-42 training_data
+                 "sampler_schema_sha256", "training_data", "label_policy") + tuple(d["field"] for d in _DISCLOSURES)   # rename_proof: R17-3; revision 31: AN-38 generator_assets, environment_sha256, baseline_asset; AN-39 sampler_schema_sha256; AN-42 training_data; AN-40 label_policy
 # Design revision 15 (05 section 6.1, R15-1; tests/README.md section 11.20, EXT-127): a construct-aligned deciding
 # evaluator (its registry row declares `construct_aligned`) needs the registration to state what a pass shows, in
 # `construct_alignment` (a non-empty text; name: design choice). Design revision 16 (05 section
@@ -652,6 +652,9 @@ def check_contents(reg: dict, *, evaluator_id: str | None = None, greedy_allowed
             bad("base_model", "base_model is not {model_ref_sha256: sha256:<64 hex>} (with optional scenario_pack and "
                 "generator names, both or neither)",
                 "give `base_model: {model_ref_sha256: sha256:<64 hex>}` or remove it")
+    if "label_policy" in reg and reg["label_policy"] != "none":      # AN-40: only a label-free registration has it
+        bad("label_policy", "label_policy is 'none' for a label-free registration and is left out otherwise (AN-40)",
+            "remove it, or register label_policy: none", "AN-40")
     _check_training_data(reg, bad)         # AN-42 (revision 31)
     _check_generator_assets(reg, bad)      # AN-38 (revision 31): the registered assets and environment hash
     if "created_at" in reg and _utc_time(reg["created_at"]) is None:

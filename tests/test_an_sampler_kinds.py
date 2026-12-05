@@ -73,8 +73,9 @@ class _EP:
         self.extra = extra
 
     def load(self):
-        ns = SimpleNamespace(name=self.name, generators={}, pipeline=None, scorers={},
-                             batch_generators={f"{self.name}_gen": self.gen}, **self.extra)
+        attrs = {"name": self.name, "generators": {}, "pipeline": None, "scorers": {},
+                 "batch_generators": {f"{self.name}_gen": self.gen}, **self.extra}
+        ns = SimpleNamespace(**attrs)
         if self.schemas is not None:
             ns.sampler_schemas = self.schemas
         return ns
@@ -313,7 +314,7 @@ class KeeperHarness(unittest.TestCase):
         self.base = self.model([self.write(self.out / "base", {})], "base")
 
     def install_pack(self) -> None:
-        install(self, _EP("diffpack", self.schemas, self.gen, label_policy=None))
+        install(self, _EP("diffpack", self.schemas, self.gen))
 
     @staticmethod
     def write(where: Path, table: dict) -> dict:
