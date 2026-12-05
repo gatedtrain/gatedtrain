@@ -126,11 +126,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from ...canonical import canonical_json, sha256_bytes
 from ... import gates, imagelock
 from ...errors import Problem, Refused
-from ...registration import check_contents, check_deployment, resolved_evaluator_hash
+from ...registration import check_contents, check_deployment, is_greedy, is_multi, resolved_evaluator_hash
 # The largest GPU budget or estimate a campaign takes: 0.7.1's ceiling for the host file's `gpu_cap_h` (more than one
 # 8-GPU node can burn in a year), so a campaign budget above it bounds nothing; a larger value is refused (AN-37).
 from ...ext.launch import MAX_GPU_CAP_H
-from .. import alpha_investing as ai, image_provenance, samplerkinds, scorers, sealed_eval, signing, trainingref
+from .. import alpha_investing as ai, guards, image_provenance, samplerkinds, scorers, sealed_eval, signing, trainingref
 from ..campaign_rules import (DEFAULT_MAX_CONSECUTIVE_FAILS, DEFAULT_MAX_ROUNDS, HARD_CEILING, RULE as CAMPAIGN_RULE,
                               MAX_FILE_NAME_CHARS, Caps, admit_round, plain_file_name, r_can_fund)
 from ..batch import BatchGenerator, BatchRunner
@@ -140,7 +140,7 @@ from ..limits import MAX_DATA_TEXT
 from ..trust_stages import (KEEPER_SIGNED_BY, MAX_DATA_BYTES, MAX_MARGIN, SCHEMA_POWER, SCHEMA_REPORT,
                             SCHEMA_SEALED_SUMMARY, _registration, custom_kind, registered_base, registered_generator,
                             sampler_schema_sha256, scenario_batch_generators, scenario_generators, scenario_pack_of,
-                            scenario_label_policies, scenario_sampler_schemas, scenario_training_declarations)
+                            scenario_guard_declarations, scenario_label_policies, scenario_sampler_schemas, scenario_training_declarations)
 from . import envcheck, modes, texts
 from . import protocol
 from .protocol import RefusedAfterSpend
@@ -2072,6 +2072,9 @@ class KeeperState:
                            "send a registration built by preregister") from None
         if problems:
             raise Refused(problems)
+        if is_multi(reg):                       # AN-41: the superiority clause and its guards
+            reg = self._guard_view(doc, reg, campaign=regression is not None or closing is not None
+                                   or doc.get("enrolment") is not None)
         clause = reg.get("clause")
         if not isinstance(clause, dict):
             raise _problem("AN-7", "registration.clause", "the keeper takes a registration with one clause",
@@ -2182,6 +2185,98 @@ class KeeperState:
                            "is an amendment (attempts differ only in the candidate)",
                            f"register it with post_hoc true and amends {latest}")
         return digest, spec
+
+    # ---- guard clauses (AN-41) ------------------------------------------------------------------------------------
+
+    def _guard_view(self, doc: dict, reg: dict, *, campaign: bool) -> dict:
+        """AN-41 at `register`: a registration in the `clauses` form holds one superiority clause and one or two guards
+        (`guards.shape_problems`), each clause's evaluator is a scorer the keeper resolves with its own hash, direction
+        and metric, each guard's scorer declares a guard whose name the clause carries and whose `max_margin` the margin
+        does not exceed, the pack's `guards_required` are all registered, `cluster_key` is the pack's (all clauses
+        resample the same clusters, and the keeper refuses a registration without it) with at least `MIN_CLUSTERS`
+        clusters in the sealed set, and there is no `pairing` and no greedy decoding. Returns the single-clause view
+        of the superiority clause, which the remaining checks of `_check_registration` read. A campaign takes none."""
+        def refuse(field: str, message: str, fix: str) -> None:
+            raise _problem(guards.RULE, f"registration.{field}", message, fix)
+        if campaign:
+            refuse("clauses", "a campaign takes no registration with guard clauses", "run the pack as a project")
+        problems = guards.shape_problems(reg)
+        if problems:
+            raise Refused(problems)
+        if "pairing" in reg:
+            refuse("pairing", "a registration with guards sets no pairing: a prediction a scorer cannot score crashes "
+                   "the attempt, the gate library's rule for missing items is not used", "remove `pairing`")
+        if is_greedy(reg.get("sampler")):
+            refuse("sampler.decoding", "greedy decoding keeps the one-clause rule (REG-GREEDY)",
+                   "register sampled decoding, or no guards")
+        evs = reg["evaluators"]
+        if not (isinstance(evs, list) and len(evs) == len(reg["clauses"])):
+            refuse("evaluators", "evaluators lists each clause's scorer, in the clauses' order",
+                   "build the registration with `preregister`")
+        names: list[str] = []
+        for i, (c, ev) in enumerate(zip(reg["clauses"], evs)):
+            found = scorers.spec_for_evaluator(ev) if isinstance(ev, dict) else None
+            f = f"clauses[{i}]"
+            if found is None or c.get("evaluator") != ev.get("id") or ev.get("manifest_hash") != resolved_evaluator_hash(ev):
+                refuse(f"{f}.evaluator", "the clause's evaluator is not a scorer the keeper resolves with that hash",
+                       "register the evaluator entry of a library or pack scorer")
+            spec = found[0]
+            if c.get("metric") != spec.name or c.get("direction") != spec.direction:
+                refuse(f, "the clause's metric and direction are not its scorer's", "register the scorer's own")
+            if i == 0:
+                if c.get("name") != "superiority":
+                    refuse(f"{f}.name", "the superiority clause is named `superiority`", "name it so")
+                continue
+            if spec.guard is None:
+                refuse(f"{f}.evaluator", f"scorer {spec.name} declares no guard, so it cannot be a guard clause "
+                       "(the pack decides which of its scorers protect something)", "use a scorer the pack declares a guard for")
+            if c.get("name") != spec.guard["name"]:
+                refuse(f"{f}.name", "the guard clause does not carry the name its scorer's guard declares",
+                       f"name it {spec.guard['name']!r}")
+            margin = c.get("margin")
+            if not _num(margin) or margin > spec.guard["max_margin"]:
+                refuse(f"{f}.margin", f"the guard's margin is above the pack's max_margin of "
+                       f"{spec.guard['max_margin']:g} for {spec.guard['name']} (the person may only lower it)",
+                       "register a margin at or below the ceiling")
+            names.append(spec.guard["name"])
+        served = registered_generator(reg)
+        decl = scenario_guard_declarations().get(served[0]) if served else None
+        required = decl["guards_required"] if decl else ()
+        missing = [n for n in required if n not in names]
+        if missing:
+            refuse("clauses", f"the pack requires the guard {missing[0]!r} and the registration has none of that name",
+                   "register every guard the pack requires")
+        key = decl["cluster_key"] if decl else None
+        keys = {c.get("cluster_key") for c in reg["clauses"]}
+        if keys != {key}:
+            refuse("clauses[0].cluster_key", "every clause names the pack's cluster_key" if key is not None else
+                   "the pack declares no cluster_key, so no clause names one",
+                   "register the cluster key the pack declares on every clause" if key is not None else
+                   "remove `cluster_key`")
+        if key is not None:
+            seen = set()
+            for item in self._items(doc["sealed_id"]):
+                inp = item["input"]
+                if not (isinstance(inp, dict) and key in inp):
+                    refuse("clauses[0].cluster_key", "a sealed item has no value for the pack's cluster_key",
+                           "take in data that carry the cluster field")
+                seen.add(canonical_json(inp[key]))
+            if len(seen) < guards.MIN_CLUSTERS:
+                refuse("clauses[0].cluster_key", f"the sealed set has {len(seen)} clusters; a registration with guards "
+                       f"needs at least {guards.MIN_CLUSTERS} (resampling fewer clusters gives intervals that are too "
+                       "short in the tail)", "take in data with more speakers, sources or other clusters")
+        return {**{k: v for k, v in reg.items() if k not in ("clauses", "evaluators", "multiplicity", "sigma_pilot")},
+                "clause": reg["clauses"][0], "evaluators": [evs[0]], "multiplicity": {"plan": "single_gate",
+                                                                                      "family": None},
+                "sigma_pilot": reg["sigma_pilot"]["superiority"]}
+
+    @staticmethod
+    def _refuse_guard_registration(full: dict) -> None:
+        """AN-41, until the per-clause scoring and gate are in this build: a registration with guards is accepted and
+        not evaluated (nothing is spent)."""
+        if is_multi(full):
+            raise _problem(guards.RULE, "registration.clauses", "this keeper build registers guard clauses and does "
+                           "not yet score them", "use a keeper that runs guard clauses")
 
     # ---- label-free items (AN-40) ---------------------------------------------------------------------------------
 
@@ -2961,6 +3056,7 @@ class KeeperState:
                                "send the hash of the project's latest registration")
             full = self._stored_registration(project_id, registration_hash)["registration"]
             self._refuse_baseline_asset(full)
+            self._refuse_guard_registration(full)
             if rnd is not None:                         # spec 5.3: one deployment for every round, before the spend
                 self._check_deployment(self.campaigns.get(doc["enrolment"]["campaign_id"]), full)
             if base_sha != registered_base(full):
