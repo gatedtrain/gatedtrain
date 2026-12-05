@@ -890,6 +890,15 @@ def _multi_policy_keys(reg: dict) -> tuple | None:
     return next(iter(keys)) if len(keys) == 1 else None
 
 
+def _is_scorer_id(evaluator_id: str) -> bool:
+    """AN-41 (extension of the registration form): an AI-native library or pack scorer is an evaluator of a clause in the `clauses` form;
+    its direction, range and parameters are checked by the keeper against the scorer itself (AN-17), where this
+    module knew only the evaluators of `items.EVALUATORS`."""
+    from .ainative import scorers as ainative_scorers      # lazy: the ainative package imports this module
+
+    return ainative_scorers.spec_for_evaluator({"id": evaluator_id}) is not None
+
+
 def _check_multi(reg: dict) -> list[Problem]:
     """Design revision 18 (05 sections 3.1, 3.5, 3.7; R18-1, R18-2, R18-5): the `clauses` form. Each clause is checked
     as the singular clause is, against its own evaluator; `sigma_pilot` and `baseline_pilot_mean` are keyed by clause
@@ -945,7 +954,7 @@ def _check_multi(reg: dict) -> list[Problem]:
             if ev not in listed:
                 bad(f"{f}.evaluator", f"evaluator {ev!r} is not listed in `evaluators` (05 section 3.7)",
                     f"list `{{id: {ev}, manifest_hash: <hash>}}`")
-            elif ev not in EVALUATORS:
+            elif ev not in EVALUATORS and not _is_scorer_id(ev):
                 bad(f"{f}.evaluator", f"the deciding evaluator {ev!r} declares no direction, score range or "
                     "estimators the prototype knows (items.EVALUATORS), so the clause cannot be checked against it "
                     "(05 section 3.1)", f"gate on one of {', '.join(sorted(EVALUATORS))}")
