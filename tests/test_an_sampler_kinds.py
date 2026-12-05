@@ -344,7 +344,24 @@ class KeeperHarness(unittest.TestCase):
                                              self.schemas[sampler["kind"]] if schema is None else schema)
                                          if sampler.get("kind") not in (None, "llm") else None)
         doc.update(extra)
+        self.confirm_sampling(sampler, seeds)
         return doc
+
+    def confirm_sampling(self, sampler: dict, seeds, *, with_clause: bool = True) -> None:
+        """The owner's confirmation for this project: with the keeper's clause for the sampler, as `keeper confirm`
+        shows it (AN-39)."""
+        kind = sampler.get("kind")
+        if kind in (None, "llm"):
+            return
+        try:
+            schema = trust_stages.scenario_sampler_schemas()[kind][1]
+            clause = trust_stages.sampler_clause(sampler, schema, list(seeds))
+        except (KeyError, TypeError):             # an unknown kind or a missing key: register refuses it before this
+            return
+        sentence = "I will count exact matches" + (f"; {clause}." if with_clause else ".")
+        args = confirm_args()
+        args.pop("sentence")
+        self.state.confirm_metric(self.pid, args, sentence, os.getuid())
 
     def refused_register(self, reg: dict, text: str, rule="AN-39") -> None:
         with self.assertRaises(Refused) as cm:
@@ -496,6 +513,126 @@ class RegisterTest(KeeperHarness):
         with self.assertRaises(Refused) as cm:
             self.state._check_registration(doc, {}, reg)
         self.assertEqual(cm.exception.problems[0].rule, "AN-39")
+
+
+class ConfirmationTest(KeeperHarness):
+    """The agent chooses the values of a kind, so the owner's confirmation must show them and the
+    keeper must refuse to register a kind without a confirmation that carries the clause it recomputes."""
+
+    def refused_conf(self, reg):
+        with self.assertRaises(Refused) as cm:
+            self.state.register(self.pid, reg)
+        p = cm.exception.problems[0]
+        self.assertEqual(p.rule, "AN-39")
+        self.assertIn("confirmation", p.field + p.message)
+        self.assertEqual(self.state.alpha(self.pid)["entries"], [])
+
+    def reg_without_confirming(self, sampler=None, seeds=(11, 12)):
+        spec = scorers.resolve("exact_match")
+        v = {"scorer": "exact_match", "direction": spec.direction, "margin": 0.05, "alpha": PLANNING_ALPHA}
+        s = dict(SAMPLER_OK if sampler is None else sampler)
+        return trust_stages._registration(v, self.sealed, {"sampler": s, "eval_seeds": list(seeds)},
+                                          arm(self.base)["sha256"], ("diffpack", "diffpack_gen"),
+                                          scorers.evaluator_entry(spec, {}), environment_sha256=ENV_SHA,
+                                          sampler_schema_sha256=schema_hash(SAMPLED))
+
+    def test_a_kind_is_not_registered_without_the_clause_in_the_confirmation(self):
+        self.refused_conf(self.reg_without_confirming())                       # no confirmation at all
+        self.confirm_sampling(SAMPLER_OK, (11, 12), with_clause=False)         # the generic sentence only
+        self.refused_conf(self.reg_without_confirming())
+
+    def test_a_clause_for_other_values_or_seeds_does_not_count(self):
+        self.confirm_sampling({**SAMPLER_OK, "steps": 5}, (11, 12))            # the owner saw steps 5, not 30
+        self.refused_conf(self.reg_without_confirming())
+        self.confirm_sampling(SAMPLER_OK, (11,))                               # one sample, not two
+        self.refused_conf(self.reg_without_confirming())
+
+    def test_the_exact_clause_registers(self):
+        self.confirm_sampling(SAMPLER_OK, (11, 12))
+        self.state.register(self.pid, self.reg_without_confirming())
+
+    def test_the_llm_sampler_needs_no_clause(self):
+        spec = scorers.resolve("exact_match")
+        v = {"scorer": "exact_match", "direction": spec.direction, "margin": 0.05, "alpha": PLANNING_ALPHA}
+        reg = trust_stages._registration(v, self.sealed, {"sampler": dict(pack.SAMPLER), "eval_seeds": [11, 12]},
+                                         arm(self.base)["sha256"], ("diffpack", "diffpack_gen"),
+                                         scorers.evaluator_entry(spec, {}))
+        args = confirm_args()
+        sentence = args.pop("sentence")
+        self.state.confirm_metric(self.pid, args, sentence, os.getuid())
+        self.state.register(self.pid, reg)
+
+    def test_keeper_confirm_shows_the_projects_clause(self):
+        """The CLI path: the sentence `keeper confirm` records is built from the project's deployment."""
+        from gatedtrain.ainative import project as project_mod
+        d = tmpdir(self)
+        data = d / "d.jsonl"
+        data.write_bytes(b'{"input": "a", "label": "x"}\n')
+        proj = project_mod.create_project(d / "p", goal="g", data=data, pipeline="p.yaml",
+                                          budget={"gpu_hours": 1, "llm_usd": 0})
+        self.assertIsNone(trust_stages.sampling_clause_of_project(proj))      # no deployment yet
+        dep = {"schema": trust_stages.SCHEMA_DEPLOYMENT, "schema_version": 1, "sampler": dict(SAMPLER_OK),
+               "eval_seeds": [11, 12]}
+        ref = proj.write_artifact("choose", "deployment", dep, trust_stages.SCHEMA_DEPLOYMENT)
+        proj.append_attempt({"stage": "choose", "attempt": 1, "key": "k", "event": "done",
+                             "outputs": {"deployment": {"stage": ref.stage, "name": ref.name, "schema": ref.schema,
+                                                        "sha256": ref.sha256, "path": ref.path}}})
+        clause = trust_stages.sampling_clause_of_project(proj)
+        self.assertEqual(clause, trust_stages.sampler_clause(SAMPLER_OK, trust_stages.scenario_sampler_schemas()
+                                                              ["diffusion"][1], [11, 12]))
+        self.assertIn("steps 30", clause)
+
+    def test_a_pack_b_generator_cannot_run_under_pack_as_kind(self):
+        """The generator must be a batch generator of the pack that declares the kind."""
+        install(self, _EP("diffpack", self.schemas, self.gen), _EP("otherpack", None, self.gen))
+        reg = self.reg_without_confirming()
+        reg["base_model"] = {**reg["base_model"], "scenario_pack": "otherpack", "generator": "otherpack_gen"}
+        self.confirm_sampling(SAMPLER_OK, (11, 12))
+        with self.assertRaises(Refused) as cm:
+            self.state.register(self.pid, reg)
+        self.assertEqual(cm.exception.problems[0].rule, "AN-39")
+        self.assertIn("generator", cm.exception.problems[0].field)
+
+
+class SeedFreeFailClosedTest(unittest.TestCase):
+    def test_a_kind_the_pack_no_longer_declares_is_treated_as_seed_free(self):
+        """The control check is the safe default for a registered kind that has no schema now."""
+        install(self, _EP("diffpack", {}))
+        self.assertIs(KeeperState._seed_free({"sampler": {"kind": "ghost"}}), True)
+        self.assertIsNone(KeeperState._seed_free({"sampler": dict(pack.SAMPLER)}))
+        install(self, _EP("diffpack", {"diffusion": SAMPLED, "control": SEED_FREE}))
+        self.assertIs(KeeperState._seed_free({"sampler": {"kind": "diffusion"}}), False)
+        self.assertIs(KeeperState._seed_free({"sampler": {"kind": "control"}}), True)
+
+    def test_the_control_failure_does_not_call_the_registration_greedy(self):
+        """The wording for a seed_free kind says what the registration is."""
+        try:
+            sealed_eval._check_control({"clause": {"eval_seeds": [1, 2]}, "sampler": {"kind": "control"}}, None)
+        except Refused as exc:
+            self.assertNotIn("a greedy registration", exc.problems[0].message)
+        else:
+            self.fail("two seeds must be refused")
+
+
+class SchemaBoundsTest(unittest.TestCase):
+    """Bounds stay inside the canonical-JSON range, and a huge integer is a refusal, not an exception."""
+
+    def test_check_sampler_does_not_raise_on_a_huge_integer(self):
+        from gatedtrain.ainative import samplerkinds
+        problems = samplerkinds.check_sampler({**SAMPLER_OK, "guidance": 10 ** 400}, SAMPLED)
+        self.assertEqual([p.field for p in problems], ["registration.sampler.guidance"])
+
+    def test_a_schema_bound_beyond_the_canonical_range_is_a_pack_load_refusal(self):
+        for field, value in (("keys", {"x": {"type": "int", "min": 0, "max": 10 ** 20}}),
+                             ("keys", {"x": {"type": "number", "min": -1e300, "max": 1e300}}),
+                             ("seconds_per_item_seed", 10 ** 20)):
+            with self.subTest(field, value=str(value)[:30]):
+                bad = copy.deepcopy(SAMPLED)
+                bad[field] = value
+                install(self, _EP("diffpack", {"diffusion": bad}))
+                with self.assertRaises(Refused) as cm:
+                    trust_stages.scenario_sampler_schemas()
+                self.assertEqual(cm.exception.problems[0].rule, "AN-39")
 
 
 class EvaluateSeedDependentTest(KeeperHarness):

@@ -2148,6 +2148,19 @@ class KeeperState:
                                "'no ground truth' sentence with the registered scorer's statement; a label-free set "
                                "is never registered without the person's sentence",
                                "confirm the metric again (`gatedtrain keeper confirm`), which shows the sentence")
+        kind = custom_kind(reg.get("sampler"))
+        if kind is not None and kind in scenario_sampler_schemas() and regression is None and closing is None \
+                and doc.get("enrolment") is None:      # AN-39: the owner saw the agent-chosen values
+            want = samplerkinds.clause(reg["sampler"], scenario_sampler_schemas()[kind][1],
+                                       (reg.get("clause") or {}).get("eval_seeds") or [])
+            mine = [c for c in self._confirmations(doc["project_id"])
+                    if c.get("scorer") == spec.name and c.get("scorer_params") == params
+                    and c.get("direction") == clause.get("direction") and c.get("margin") == clause.get("margin")]
+            if not any(want in str(c.get("sentence", "")) for c in mine):
+                raise _problem("AN-39", "registration", "no matching metric confirmation of this project names the "
+                               "registered sampler kind, its determinism, every value and the samples per item; the "
+                               "agent chose those values, so the owner must have seen them",
+                               "confirm the metric again (`gatedtrain keeper confirm`), which shows the sampler")
         sigma = rec["power"].get("sigma")
         if not _num(sigma) or spec.planning_sd > sigma:
             raise _problem("AN-17", "registration.clause.metric",

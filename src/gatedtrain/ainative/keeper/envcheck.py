@@ -517,8 +517,13 @@ def _bytecode_paths(paths: list[Path]) -> list[Path]:
 
 
 def _file_sha256(path: Path) -> str:
+    """The sha256 of a regular file, opened without following a final link and without blocking on a FIFO that was
+    swapped in after a check (OSError for either)."""
     h = hashlib.sha256()
-    with open(path, "rb") as handle:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise IsADirectoryError(path)
         while chunk := handle.read(_CHUNK):
             h.update(chunk)
     return "sha256:" + h.hexdigest()
