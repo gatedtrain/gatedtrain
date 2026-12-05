@@ -41,6 +41,8 @@ IMAGE = "sha256:" + "1" * 64
 ENV_SHA = "sha256:" + "e" * 64                  # the keeper's environment hash in the in-process tests
 HERE = Path(__file__).resolve().parent
 DATE = "2026-12-04"
+# The baseline cache key of `_baseline_key` for the fixed input of the test below, from the 0.8.1 code (`f056f1c`).
+GOLDEN_BASELINE_KEY = "sha256:6773df7f35f1bcd8a328437fa736d805089759fb5ee8a864990777ab7b081126"
 
 
 def tmpdir(case: unittest.TestCase) -> Path:
@@ -684,6 +686,16 @@ class RegistrationTest(unittest.TestCase):
         wrong_kind = self.registration(generator_assets={"base": m}, baseline_asset="ocr")
         self.refused_register(wrong_kind, "baseline_asset")
 
+    def test_a_campaign_refuses_a_generator_with_assets_at_register(self):
+        """The register-time refusal, not only the evaluate-time one."""
+        reg = self.registration()
+        doc = {"sealed_id": self.sealed, "enrolment": None, "project_id": self.pid}
+        for kw in ({"regression": ({}, {})}, {"closing": {"claim": {}, "confirmation": None}}):
+            with self.subTest(kw), self.assertRaises(Refused) as cm:
+                self.state._check_registration(doc, {}, reg, **kw)
+            self.assertEqual(cm.exception.problems[0].rule, "AN-38")
+            self.assertIn("campaign", cm.exception.problems[0].message)
+
     # -- evaluate -----------------------------------------------------------------------------------------------------
 
     def evaluate(self, reg_hash: str, variant="c") -> dict:
@@ -864,6 +876,260 @@ class CapabilityHashesTest(unittest.TestCase):
         self.assertEqual(cm.exception.problems[0].rule, "AN-39")
         with self.assertRaises(Refused):
             trust_stages.capability_registration(ctx, pack.BATCH, {"kind": "ghost"}, "sha256:" + "b" * 64)
+
+
+class FingerprintCoverageTest(unittest.TestCase):
+    """Fingerprint ordering and coverage of generator assets and scripts."""
+
+    def setUp(self):
+        self.tmp = tmpdir(self)
+        self.state = self.tmp / "state"
+        self.state.mkdir(mode=0o700)
+        self.sock = docker_socket(self.tmp)
+        self.assets = self.tmp / "assets"
+        self.ocr = make_asset(self.assets, "ocr")
+        self.lock = write_lock(self.tmp / "lock" / "assets.json", [entry("ocr", "evaluator_model", self.ocr)])
+        self.model_dir = self.state / "models" / "abc" / "candidate"
+        self.model_dir.mkdir(parents=True, mode=0o700)
+        data = json.dumps({"a": "x"}).encode()
+        (self.model_dir / "table.json").write_bytes(data)
+        self.model = {"files": [{"path": str(self.model_dir / "table.json"), "sha256": sha256_bytes(data)}]}
+        self.script = self.tmp / "gen.py"                       # a copy of the pack's script: the test may edit it
+        shutil.copy(pack.BATCH.script, self.script)
+        self.gen = dataclasses.replace(pack.BATCH, script=self.script, assets=("ocr",))
+
+    def rt(self, handler=subprocess_handler):
+        return FakeRuntime({IMAGE: handler}, image_ids={IMAGE: IMAGE}, socket=str(self.sock))
+
+    def ki(self, rt=None) -> KeeperInference:
+        clock = Clock()
+        cfg = InferenceConfig(image_id=IMAGE, docker_host=f"unix://{self.sock}", asset_lock=self.lock,
+                              asset_dir=self.assets)
+        ki = KeeperInference(cfg, rt or self.rt(), self.state, probe=Probe(), sleep=clock.sleep, clock=clock)
+        ki._dist_files = frozenset({os.path.realpath(self.script)})
+        return ki
+
+    def run_gen(self, ki):
+        return ki.run_batch(self.gen, self.model, [{"input": "a"}], dict(pack.SAMPLER), list(pack.EVAL_SEEDS))
+
+    # -- an asset edited between the keeper's hashing and its fingerprinting -----------------------------------
+
+    def test_an_edit_during_the_start_hashing_is_refused(self):
+        real = envcheck.asset_manifest
+
+        def hash_then_edit(directory):
+            digest = real(directory)
+            with open(Path(directory) / "weights.bin", "ab") as f:      # after the hash, before the fingerprint
+                f.write(b"x")
+            return digest
+        from unittest import mock
+        with mock.patch.object(envcheck, "asset_manifest", hash_then_edit):
+            problems = self.ki().start_problems()
+        self.assertTrue(any(p.rule == "AN-38" and "while" in p.message for p in problems), problems)
+
+    def test_an_unedited_start_is_unchanged(self):
+        self.assertEqual(self.ki().start_problems(), [])
+
+    # -- the generator script is covered by a stat fingerprint --------------------------------------------------
+
+    def test_a_script_edited_after_the_first_look_is_refused_before_the_grant(self):
+        ki = self.ki()
+        ki.start_problems()
+        ki.ready(self.gen)
+        with open(self.script, "ab") as f:
+            f.write(b"\n# another version\n")
+        with self.assertRaises(Refused) as cm:
+            ki.ready(self.gen)
+        p = cm.exception.problems[0]
+        self.assertEqual(p.rule, "AN-38")
+        self.assertIn("script", p.message)
+        self.assertNotIn(str(self.tmp), p.message + p.fix)
+
+    def test_the_script_is_fingerprinted_at_start_for_every_installed_batch_generator(self):
+        from test_an_sampler_kinds import _EP, install
+        install(self, _EP("scriptpack", None, self.gen))
+        ki = self.ki()
+        ki.start_problems()
+        with open(self.script, "ab") as f:
+            f.write(b"\n# edited after start\n")
+        with self.assertRaises(Refused):
+            ki.ready(self.gen)
+
+    def test_a_script_edited_after_the_grant_is_a_crash(self):
+        ki = self.ki()
+        ki.start_problems()
+        ki.ready(self.gen)
+        with open(self.script, "ab") as f:
+            f.write(b"\n# edited after the grant\n")
+        with self.assertRaises(Refused) as cm:
+            self.run_gen(ki)
+        self.assertEqual(cm.exception.problems[0].rule, "AN-9")
+        self.assertEqual(self.rt().runs, [])
+
+    def test_the_script_of_a_generator_without_assets_is_covered_too(self):
+        gen = dataclasses.replace(pack.BATCH, script=self.script)
+        ki = self.ki()
+        ki._dist_files = frozenset({os.path.realpath(self.script)})
+        ki.ready(gen)
+        with open(self.script, "ab") as f:
+            f.write(b"\n# edited\n")
+        with self.assertRaises(Refused):
+            ki.ready(gen)
+
+    # -- a third comparison after the container exits -----------------------------------------------------------
+
+    def test_an_asset_changed_during_the_run_is_a_crash(self):
+        target = self.ocr / "weights.bin"
+
+        def edits_the_asset(spec, host_path):
+            with open(target, "ab") as f:
+                f.write(b"x")
+            return subprocess_handler(spec, host_path)
+        ki = self.ki(self.rt(edits_the_asset))
+        ki.start_problems()
+        with self.assertRaises(Refused) as cm:
+            self.run_gen(ki)
+        self.assertEqual(cm.exception.problems[0].rule, "AN-9")
+        self.assertNotIn(str(self.tmp), cm.exception.problems[0].message)
+
+    # -- each field of the fingerprint counts -----------------------------------------------------------------
+
+    def fingerprint_with(self, node: Path, **override):
+        from unittest import mock
+        real = os.lstat
+
+        class Changed:
+            def __init__(self, st):
+                self._st = st
+
+            def __getattr__(self, name):
+                return override[name] if name in override else getattr(self._st, name)
+
+        def lstat(path, *a, **k):
+            st = real(path, *a, **k)
+            return Changed(st) if os.fspath(path) == os.fspath(node) else st
+        with mock.patch.object(envcheck.os, "lstat", lstat):
+            return envcheck.asset_fingerprint(self.ocr)
+
+    def test_inode_size_mtime_ctime_and_type_each_change_the_fingerprint(self):
+        base = envcheck.asset_fingerprint(self.ocr)
+        node = self.ocr / "weights.bin"
+        st = os.lstat(node)
+        for field, value in (("st_ino", st.st_ino + 1), ("st_size", st.st_size + 1),
+                             ("st_mtime_ns", st.st_mtime_ns + 1), ("st_ctime_ns", st.st_ctime_ns + 1),
+                             ("st_dev", st.st_dev + 1), ("st_mode", 0o120777)):
+            with self.subTest(field):
+                self.assertNotEqual(self.fingerprint_with(node, **{field: value}), base)
+
+    def test_the_directory_chain_counts_and_its_times_do_not(self):
+        base = envcheck.asset_fingerprint(self.ocr)
+        parent = self.assets
+        st = os.lstat(parent)
+        for field, value in (("st_ino", st.st_ino + 1), ("st_dev", st.st_dev + 1), ("st_uid", st.st_uid + 1)):
+            with self.subTest(field):
+                self.assertNotEqual(self.fingerprint_with(parent, **{field: value}), base)
+        self.assertEqual(self.fingerprint_with(parent, st_mtime_ns=st.st_mtime_ns + 5, st_ctime_ns=st.st_ctime_ns + 5,
+                                               st_size=st.st_size + 5), base)
+
+    # -- the signed environment record of a real `serve` --------------------------------------------------------
+
+    def test_serve_signs_the_asset_record_into_the_environment_hash(self):
+        import threading
+        import time
+        from unittest import mock
+        from test_an_keeper_inference import write_host_tree
+        from gatedtrain.ainative.keeper import protocol, rootful
+        state, sock = self.tmp / "serve-state", self.tmp / "keeper.sock"
+        state.mkdir(mode=0o700)
+        cfg = InferenceConfig(image_id=IMAGE, docker_host=f"unix://{self.sock}", asset_lock=self.lock,
+                              asset_dir=self.assets)
+        view = rootful.HostView(root=write_host_tree(self.tmp / "host"), root_uid=os.getuid())
+        stop, errors = threading.Event(), []
+
+        def run():
+            try:
+                server.serve(state, sock, os.getuid(), stop=stop, host_view=view, inference=cfg, runtime=self.rt())
+            except BaseException as exc:
+                errors.append(exc)
+        with mock.patch.object(envcheck, "environment_record", return_value={"stub": 1}):
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+            try:
+                deadline = time.monotonic() + 10
+                while True:
+                    self.assertFalse(errors, errors)
+                    self.assertLess(time.monotonic(), deadline)
+                    if sock.exists():
+                        try:
+                            hello = protocol.KeeperClient(sock, timeout=2).call("hello", None, {})
+                            break
+                        except Refused:
+                            pass
+                    time.sleep(0.01)
+            finally:
+                stop.set()
+                t.join(10)
+        lock = assetlock.load_lock(self.lock, keeper_uid=os.getuid())
+        record = {"stub": 1, "mode": None, "mode_facts": None, "inference": {
+            "image_id": IMAGE, "docker_host": f"unix://{self.sock}", "eval_trees": [], "docker_cli_sha256": None,
+            "assets": {"lock_sha256": lock.sha256, "lock_root_owned": False, "note": assetlock.HASHED_AT_START,
+                       "assets": [{"name": "ocr", "kind": "evaluator_model", "manifest_sha256": manifest(self.ocr),
+                                   "fingerprint_sha256": envcheck.asset_fingerprint(self.ocr), "user_added": True}]}}}
+        from gatedtrain.ainative.keeper import modes
+        facts = modes.observe(os.geteuid(), os.getuid(), os.stat(state))
+        f = dict(facts["facts"])
+        f.pop("peer_uid")
+        record["mode"], record["mode_facts"] = facts["mode"], f
+        self.assertEqual(hello["environment_sha256"], envcheck.environment_sha256(record))
+        record["inference"]["assets"]["assets"][0]["manifest_sha256"] = "sha256:" + "0" * 64
+        self.assertNotEqual(hello["environment_sha256"], envcheck.environment_sha256(record))     # it is in the hash
+
+    # -- hygiene --------------------------------------------------------------------------------------------
+
+    def test_the_file_hash_follows_no_link_and_does_not_block_on_a_fifo(self):
+        import threading
+        fifo = self.tmp / "pipe"
+        os.mkfifo(fifo)
+        link = self.tmp / "link"
+        link.symlink_to(self.ocr / "weights.bin")
+        for path in (fifo, link):
+            out: list = []
+
+            def attempt(p=path):
+                try:
+                    out.append(envcheck._file_sha256(p))
+                except OSError as exc:
+                    out.append(exc)
+            t = threading.Thread(target=attempt, daemon=True)
+            t.start()
+            t.join(3)
+            self.assertFalse(t.is_alive(), f"hashing {path.name} blocked")
+            self.assertIsInstance(out[0], OSError)
+
+    def test_the_generator_assets_op_limits_the_names(self):
+        keeper = SimpleNamespace(state=KeeperState(self.state, owner_uid=os.getuid()))
+        self.addCleanup(keeper.state.close)
+        with self.assertRaises(Refused):
+            server.OPS["generator_assets"](keeper, None, {"names": ["a"] * (assetlock.MAX_ASSETS + 1)}, os.getuid())
+
+    # -- a project that uses nothing keeps its 0.8.1 records -------------------------------------------------
+
+    def test_the_baseline_key_of_a_project_that_uses_nothing_is_the_0_8_1_value(self):
+        full = {"sampler": {"name": "lookup", "temperature": 1.0, "max_new_tokens": 1},
+                "clause": {"eval_seeds": [11, 12]}}
+        ev = {"id": "exact_match.ainative@0.1", "manifest_hash": "sha256:" + "a" * 64}
+        self.assertEqual(KeeperState._baseline_key(None, "sha256:" + "b" * 64, full, ev), GOLDEN_BASELINE_KEY)
+
+    def test_the_signed_records_of_a_project_that_uses_nothing_keep_their_keys(self):
+        clock = Clock()
+        run = KeeperInference(InferenceConfig(image_id=IMAGE, docker_host=f"unix://{self.sock}"), self.rt(), self.state,
+                              probe=Probe(), sleep=clock.sleep, clock=clock)
+        run._dist_files = frozenset({os.path.realpath(self.script)})
+        gen = dataclasses.replace(pack.BATCH, script=self.script)
+        run.ready(gen)
+        run.run_batch(gen, self.model, [{"input": "a"}], dict(pack.SAMPLER), list(pack.EVAL_SEEDS))
+        self.assertEqual(set(run.last_run), {"arm", "image_id", "seconds", "gpu_seconds", "rc"})
+        self.assertNotIn("assets", run.environment())
 
 
 class CliOptionTest(unittest.TestCase):
