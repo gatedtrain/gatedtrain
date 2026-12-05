@@ -109,3 +109,13 @@ def driver_status(status: str) -> str:
 def first_clause(reg: dict) -> dict:
     """The superiority clause of a registration in the `clauses` form, or the one clause of the singular form."""
     return reg.get("clause") or (reg.get("clauses") or [{}])[0]
+
+
+def clause_set(reg: dict) -> list:
+    """The clause set of a registration, which is bound to its sealed set at the first attempt (AN-41): per clause the
+    role, name, evaluator entry (id, manifest hash, parameters), direction and margin, the superiority clause first.
+    A singular registration is the one superiority clause."""
+    evs = reg.get("evaluators") or []
+    clauses = reg["clauses"] if "clauses" in reg and "clause" not in reg else [reg.get("clause") or {}]
+    return [["superiority" if i == 0 else "guard", c.get("name", "superiority"), evs[i] if i < len(evs) else None,
+             c.get("direction"), c.get("margin")] for i, c in enumerate(clauses)]
