@@ -571,9 +571,11 @@ pack declares each guard it offers on the scorer's entry (`guard: {name, protect
 may declare `guards_required`, and declares `cluster_key` (a field of its items). `register` refuses a guard whose scorer
 declares none, a margin above `max_margin`, a missing required guard, a registration without the pack's `cluster_key` or
 with fewer than 30 clusters in the sealed set, `pairing`, greedy decoding, a campaign, a second superiority clause, an
-equivalence clause and a third guard. In this build a registration with guards is accepted and **not yet scored**:
-`evaluate` refuses it before anything is spent; per-clause scoring, the three driver statuses, the keeper-rendered
-confirmation and the planning figures follow in later commits.
+equivalence clause and a third guard. `evaluate` runs the generator once per arm and scores the same predictions with
+each clause's scorer; the gate tests each clause at the attempt's alpha, resampling the pack's clusters, and combines the
+results by `and`; one attempt spends alpha once and a PASS earns the payout once. A prediction that any scorer cannot score
+crashes the attempt and costs the alpha. The keeper-rendered confirmation of every clause and the planning figures follow
+in later commits.
 
 ### Trainer images and the image lock
 

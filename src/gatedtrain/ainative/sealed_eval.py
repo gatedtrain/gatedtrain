@@ -326,8 +326,9 @@ def power_record(s: dict, *, planning_alpha: float) -> dict:
 # ---------------------------------------------------------------------------
 
 def eval_seeds(full: dict) -> list:
-    """The registration's non-empty `clause.eval_seeds`; refuses (AN-8) otherwise."""
-    seeds = (full.get("clause") or {}).get("eval_seeds")
+    """The registration's non-empty `clause.eval_seeds` (the superiority clause's, in the `clauses` form: all clauses
+    share the seeds, AN-41); refuses (AN-8) otherwise."""
+    seeds = (full.get("clause") or (full.get("clauses") or [{}])[0]).get("eval_seeds")
     if not (isinstance(seeds, list) and seeds):
         raise _refuse("AN-8", "registration.clause.eval_seeds", "the registration has no eval_seeds",
                       "rerun preregister")
@@ -462,6 +463,8 @@ def _score_one(score: Callable[[Any, Any], float], prediction: Any, label: Any, 
     lo, hi = score_range
     try:
         value = score(prediction, label)
+    except ClauseScoreCrash:       # AN-41: the clause scorer's own crash, which names no clause
+        raise
     except Exception as exc:       # a pack scorer's message may quote the label: class name only
         raise _refuse("AN-8", "score", f"the scorer failed ({type(exc).__name__})",
                       "fix the scorer of the scenario pack") from None
@@ -574,6 +577,77 @@ def decide(full: dict, base: dict, cand: dict, *, alpha: float, n_sealed: int, e
     if bool(full.get("post_hoc", False)):
         result = gates.apply_post_hoc(result)
     return result
+
+
+class ClauseScoreCrash(Exception):
+    """A clause's scorer could not score a prediction (AN-41). One class for every clause: the crash text of the
+    keeper names neither the clause nor the scorer, nor the scorer's own exception."""
+
+
+def clause_scorer(clauses: list[tuple[str, Callable[[Any, Any], float], tuple[float, float]]]
+                  ) -> tuple[Callable[[Any, Any], float], dict[str, list[float]]]:
+    """One scoring function for the clauses of a registration with guards (AN-41): it returns the first clause's
+    value (the superiority clause's, which `score_arm` records) and keeps each other clause's value, in the order the
+    records are made, in the returned lists, so the generator runs once per arm and every scorer sees the same
+    predictions. A scorer that raises, or returns a value that is not a finite number in its range, raises
+    `ClauseScoreCrash` whichever clause it is. The lists are filled as `score_arm` runs: read them after it."""
+    kept: dict[str, list[float]] = {name: [] for name, _, _ in clauses[1:]}
+
+    def value(score: Callable[[Any, Any], float], rng: tuple[float, float], prediction: Any, label: Any) -> float:
+        try:
+            v = score(prediction, label)
+        except Exception:
+            raise ClauseScoreCrash() from None
+        if not (_num(v) and math.isfinite(v) and rng[0] <= v <= rng[1]):
+            raise ClauseScoreCrash()
+        return float(v)
+
+    def both(prediction: Any, label: Any) -> float:
+        first = value(clauses[0][1], clauses[0][2], prediction, label)
+        extra = [(name, value(fn, rng, prediction, label)) for name, fn, rng in clauses[1:]]
+        for name, v in extra:                      # nothing is kept for an item before every scorer took it
+            kept[name].append(v)
+        return first
+    return both, kept
+
+
+def clause_records(records: list[dict], kept: dict[str, list[float]]) -> dict[str, list[dict]]:
+    """The guards' records of one arm: the superiority records' items and seeds with each guard's own score."""
+    out = {}
+    for name, values in kept.items():
+        if len(values) != len(records):
+            raise _refuse("AN-9", "scores", f"{CRASH}: a clause was scored on {len(values)} predictions of "
+                          f"{len(records)}", CRASH_FIX)
+        out[name] = [{"item_id": r["item_id"], "seed": r["seed"], "score": v} for r, v in zip(records, values)]
+    return out
+
+
+def decide_clauses(full: dict, sets: dict[str, tuple[dict, dict]], *, alpha: float, n_sealed: int,
+                   expected_models: dict, ranges: dict[str, tuple[float, float]], clusters: dict | None) -> dict:
+    """The gate result of one test of a registration in the `clauses` form (AN-41), at `alpha` for every clause (no
+    split, §3.5): `sets` maps each clause name to its `(baseline, candidate)` arms as `decide` takes them, `ranges`
+    to its scorer's range, `clusters` maps every item to its cluster value (a clause that names a `cluster_key`
+    resamples them). `post_hoc` acts on each clause before the combination by `and` (§3.8). The result is the
+    superiority clause's, with `status` the combined status and `clauses` each clause's own result (`name`, `role`)."""
+    clauses = full["clauses"]
+    seeds = list(clauses[0]["eval_seeds"])
+    boot = full["bootstrap"]
+    post_hoc = bool(full.get("post_hoc", False))
+    results = []
+    for i, c in enumerate(clauses):
+        base, cand = sets[c["name"]]
+        clause = {**c, "alpha": alpha}
+        arms = [{"records": [convert_record(r, seeds) for r in arm["records"]],
+                 "model_manifest_hash": arm.get("model_ref_sha256")} for arm in (base, cand)]
+        res = gates.evaluate_items(clause, arms[0], arms[1], items=list(range(n_sealed)), seed=int(boot["seed"]),
+                                   n_boot=int(boot["replicates"]), min_paired=min_paired(full), max_unpaired=0,
+                                   score_range=ranges[c["name"]], expected_models=expected_models,
+                                   clusters=clusters if c.get("cluster_key") else None)
+        if post_hoc:
+            res = gates.apply_post_hoc(res)
+        results.append({"name": c["name"], "role": "superiority" if i == 0 else "guard", **res})
+    head = {k: v for k, v in results[0].items() if k not in ("name", "role")}
+    return {**head, "status": gates.combine(results), "clauses": results}
 
 
 # ---------------------------------------------------------------------------
