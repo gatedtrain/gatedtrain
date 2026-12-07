@@ -438,6 +438,7 @@ class CommandTest(Base):                                                # AN-34
         self.assertIn(f"--state {self.tmp}/st --socket /rt/xrun/", doc["data"]["unit"])
         self.assertEqual(doc["data"]["layout"]["keys"], {"same_user.state": "layout", "same_user.socket": "default",
                                                          "same_user.executable": "default",
+                                                         "keeper.allow_label_free": "default",
                                                          "inference.eval_trees": "default",
                                                          "inference.keeper_eval_python": "default",
                                                          "gpu.wait_s": "default", "gpu.busy_mib": "default"})
