@@ -244,11 +244,11 @@ class OneDefinitionTest(unittest.TestCase):
 
         self.assertEqual(sealed_eval.REPORT_SCHEMA_VERSION, 3)
         self.assertEqual(sealed_eval.LEGACY_REPORT_SCHEMA_VERSION, 2)
-        self.assertEqual(sealed_eval.REPORT_SCHEMA_VERSIONS, (2, 3))
+        self.assertEqual(sealed_eval.REPORT_SCHEMA_VERSIONS, (2, 3, 4))      # 4: a project that used a revision-31 capability
         self.assertIs(trust_stages.KEEPER_REPORT_VERSIONS, sealed_eval.REPORT_SCHEMA_VERSIONS)
         self.assertEqual(state.REPORT_SCHEMA_VERSION, sealed_eval.REPORT_SCHEMA_VERSION)
         self.assertEqual(keeper_trust.KEEPER_RECORD_VERSIONS,
-                         (sealed_eval.KEEPER_SCHEMA_VERSION, sealed_eval.REPORT_SCHEMA_VERSION))
+                         (sealed_eval.KEEPER_SCHEMA_VERSION, *sealed_eval.MODE_REPORT_VERSIONS))
         self.assertEqual(trust_stages.KEEPER_SCHEMA_VERSION, sealed_eval.KEEPER_SCHEMA_VERSION)
 
     def test_no_module_spells_the_report_version_as_a_literal(self):
