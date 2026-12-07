@@ -501,7 +501,10 @@ user's home), and must be owned by the keeper uid or root and writable by no one
 not own is marked `user_added`. The keeper hashes each asset when it starts and compares the directory's stat
 fingerprint before each run and once more after the grant: a difference refuses before the grant (no alpha) or crashes
 the attempt after it, and once more after the container exits (an asset or the generator's script changed during the
-run is a crash). The stat fingerprint cannot see a write through a mapping opened earlier, which updates times lazily.
+run is a crash). The stat fingerprint cannot see a write through a mapping opened earlier, which updates times lazily; it does not
+cover a swap of an ancestor of the asset directory away and back (only device, inode and owner of the ancestors are
+kept, and writing there needs the keeper user or root), and on a kernel or filesystem with coarse timestamps an edit
+within one tick of an earlier edit leaves the times equal.
 The keeper also takes a stat fingerprint of each installed batch generator's script at start and refuses a script that
 differs before the grant (helper modules stay covered by the environment record taken at start only). The signed
 environment record holds the manifests and fingerprints; the report does not list the assets yet, and its text "hashed
@@ -539,7 +542,9 @@ keeper's own function intersects the sealed inputs with the hashed key list (inp
 nonzero overlap with the count; nothing accepts an overlap, not even `accept_inconclusive`. A reference intake also
 refuses, by count, an input that an earlier ordinary intake released as training or an earlier sealed set holds, so a
 public benchmark is sealed once. `items_public` is true when the sealed file's sha256 is the one the pack declares;
-no caller flag sets it. The registration carries `training_data` and the keeper checks it against its intake record and
+no caller flag sets it. (The keeper does not know the pack at intake, so the intake record takes the caller's
+`public_items_sha256` as a claim; `register` compares it with the pack's declared hash in both directions and refuses
+before any alpha is spent, but a wrong claim has already sealed the inputs, which AN-16 does not seal a second time.) The registration carries `training_data` and the keeper checks it against its intake record and
 the installed pack in both directions. The keeper cannot see what a training job reads, and the overlap check finds
 exact key matches only; a campaign and the in-process backend refuse such a project. The report's qualifier and limits
 come with report schema 4.
