@@ -963,7 +963,7 @@ def cmd_keeper_confirm(args) -> int:
     from .ainative.keeper import texts
     from .ainative.keeper_trust import KeeperTrust
     from .ainative.project import Project
-    from .ainative.trust_stages import keeper_confirmations, sampling_clause_of_project
+    from .ainative.trust_stages import base_pack_of_project, keeper_confirmations, sampling_clause_of_project
 
     try:
         project = Project.load(Path(args.root))
@@ -972,7 +972,8 @@ def cmd_keeper_confirm(args) -> int:
         summary = trust.sealed_summary()
         # AN-39: the agent chose the sampler's values, so the owner is shown them (the keeper checks the clause)
         # AN-41: one confirmation per clause, each shown and answered; nothing is recorded until every one is `yes`
-        clauses = keeper_confirmations(decision, summary.get("n"), sampling=sampling_clause_of_project(project))
+        clauses = keeper_confirmations(decision, summary.get("n"), sampling=sampling_clause_of_project(project),
+                                       pack=base_pack_of_project(project))
         if not args.yes and _as_json(args):          # AN-1: under --json stdout is one object and stderr stays empty
             raise Refused([Problem("AN-18", "--yes", "--json cannot prompt; the sentences to confirm are: "
                                    + " | ".join(text for _, text in clauses),
