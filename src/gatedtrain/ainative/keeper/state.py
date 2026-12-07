@@ -2321,6 +2321,12 @@ class KeeperState:
             spec = found[0]
             if c.get("metric") != spec.name or c.get("direction") != spec.direction:
                 refuse(f, "the clause's metric and direction are not its scorer's", "register the scorer's own")
+            if spec.resolution is not None and _num(c.get("margin")) and c["margin"] > 0 \
+                    and spec.resolution > guards.RESOLUTION_SHARE * c["margin"]:
+                refuse(f"{f}.margin", f"the scorer {spec.name} resolves {spec.resolution:g} and the margin is "
+                       f"{c['margin']:g}: a resolution may not exceed {guards.RESOLUTION_SHARE:g} of the smallest margin "
+                       "it serves, or paired differences tie and the bound cannot clear the margin",
+                       "use a finer scorer, or a larger margin")
             wanted = guards.planned_clauses([("superiority" if i == 0 else "guard", c.get("name"), c.get("margin"), 1.0)],
                                             1.0, sealed_eval.DEFAULT_MDE)[0]
             if c.get("planning_effect") != wanted["planning_effect"] or c.get("power") != sealed_eval.DEFAULT_POWER or \

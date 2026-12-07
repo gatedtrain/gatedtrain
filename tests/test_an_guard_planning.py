@@ -186,6 +186,25 @@ class KeeperPlanningTest(Scoring):
         self.assertFalse(out["planning"]["conclusive_expected"])
         self.assertTrue(out["envelope"]["record"]["accept_inconclusive"])                  # the signed record says so
 
+    def with_resolution(self, resolution):
+        from test_an_guard_scoring import EP, SCORERS
+        from test_an_sampler_kinds import install
+
+        class Ep(EP):
+            def load(self):
+                ns = super().load()
+                ns.scorers = {**SCORERS, "g1": {**SCORERS["g1"], "resolution": resolution}}
+                return ns
+        install(self, Ep())
+
+    def test_a_scorers_resolution_may_not_exceed_a_tenth_of_the_margin_it_serves(self):
+        self.with_resolution(0.005)                                             # margin 0.05: exactly one tenth
+        self.assertTrue(self.state.register(self.pid, self.reg())["hash"])
+        self.with_resolution(0.0051)
+        p = self.refused(lambda: self.state.register(self.pid, self.reg()))
+        self.assertIn("resolution", p.message)
+        self.assertEqual(guards.RESOLUTION_SHARE, 0.1)
+
     def small_project(self):
         from gatedtrain.canonical import sha256_bytes
         from test_an_guard_clauses import clustered_rows
