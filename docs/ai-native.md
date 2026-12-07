@@ -578,8 +578,11 @@ crashes the attempt and costs the alpha. Each clause is confirmed by the person 
 confirmation carries the sentence the keeper renders from the scorer and the margin, the superiority confirmation carries
 the sentence that names every clause with its role and name, and the keeper refuses a registration whose clause is not
 matched by role, name, scorer, parameters, direction and margin. The clause set is bound to the sealed set at its first
-attempt: another clause set on a second project of that set must be `post_hoc`. The planning figures follow in a later
-commit.
+attempt: another clause set on a second project of that set must be `post_hoc`. In the `preregister` decision the guards
+are `"guards": [{"scorer": ..., "margin": ...}]`; a guard's name is the one its scorer's pack entry declares (a different
+`name` is refused), its margin is at most the entry's `max_margin`, and the pack's `guards_required` must all be named. Guards
+exist under the keeper only. `gatedtrain keeper confirm` shows one sentence per clause, takes `yes` for each, and records
+the confirmations only after every one was answered `yes`. The planning figures follow in a later commit.
 
 ### Trainer images and the image lock
 
