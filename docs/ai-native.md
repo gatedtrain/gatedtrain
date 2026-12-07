@@ -512,9 +512,13 @@ environment record holds the manifests and fingerprints; the report (schema 4) l
 whose generator declares assets registers `generator_assets` (the keeper's manifest hash per name) and
 `environment_sha256`; `evaluate` refuses a changed asset or a changed keeper environment before the grant, and the
 baseline cache key includes both. Only the keeper runs assets: the in-process backend and campaigns refuse a pack that
-declares them. A `base_weights` asset named as `baseline_asset` identifies the base model in the registration; running a
-baseline arm from it is not implemented yet (the design does not say how the container sees it), and `evaluate`
-refuses it.
+declares them. A `base_weights` asset named as `baseline_asset` identifies the base model in the registration (the
+registered `model_ref_sha256` is the asset's manifest hash). `evaluate` then takes a baseline record that lists no model
+files and runs the baseline arm with `/in/model` as an empty, read-only directory the keeper owns and the asset at
+`/assets/<name>`, like every declared asset; the candidate arm still lists non-empty model files and gets the keeper's
+copy of them. The baseline's identity in the claim, the run records and the baseline cache key is the asset's manifest
+hash; a baseline that lists files is refused before the grant. The generator tells the arms apart only by whether
+`/in/model` holds files.
 
 **Sampler kinds (AN-39, design revision 31).** A scenario pack may declare sampler kinds that are not an LLM sampler (a
 diffusion sampler, a control policy): `sampler_schemas = {kind: {keys, determinism, max_draws, seconds_per_item_seed,
@@ -559,7 +563,8 @@ whose policy is not the pack's (either way), a scorer that does not declare `lab
 scorers never do) or that declares it on a labelled one, a pack the keeper was not told to allow, and a confirmation
 that lacks the framework's fixed sentence ("No ground truth: these items have no correct answers. ...") with the
 scorer's statement verbatim. The allowance is the keeper owner's setting, `keeper serve --allow-label-free PACK`
-(repeatable; never read from a pack, a project or the environment), and is part of the signed environment record. In
+(repeatable; never read from a pack, a project or the environment; `gatedtrain setup keeper --allow-label-free PACK` or the
+layout key `keeper.allow_label_free` prints it into `ExecStart=`), and is part of the signed environment record. In
 a same-user keeper the setting is made by the account the agent runs as, so it holds nothing back from that account;
 the person's confirmation is likewise recorded as coming from the owner's uid (AN-18). A campaign and the in-process
 backend refuse label-free sets. The report's qualifier and limits are in report schema 4.
