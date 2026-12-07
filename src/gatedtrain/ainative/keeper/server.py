@@ -235,7 +235,9 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     "sealed_summary": _state_op(lambda st, pr, a, peer: st.sealed_summary(pr, peer)),
     "confirm_metric": _state_op(_confirm, ("scorer", "direction", "margin", "sentence"),
                                 ("scorer_params", "role", "clause")),     # AN-41: one confirmation per clause
-    "register": _state_op(lambda st, pr, a, peer: st.register(pr, a["registration"], peer), ("registration",)),
+    "register": _state_op(lambda st, pr, a, peer: st.register(pr, a["registration"], peer,
+                                                               accept_inconclusive=a.get("accept_inconclusive", False)),
+                          ("registration",), ("accept_inconclusive",)),
     "registration": _state_op(lambda st, pr, a, peer: st.registration(pr, a["hash"]), ("hash",)),
     "latest_registration": _state_op(lambda st, pr, a, peer: st.latest_registration(pr)),
     "records": _state_op(lambda st, pr, a, peer: st.records(pr)),
