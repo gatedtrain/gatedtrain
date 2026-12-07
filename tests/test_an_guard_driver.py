@@ -215,6 +215,42 @@ class RegisteredFactsTest(Scoring):
             verify._check_registration("stages/preregister/registration.json", {**doc, "margin": 0.5}, env)
 
 
+@skip_unless_linux
+class ProtocolCarriesTheClauseTest(unittest.TestCase):
+    """Through a real keeper process: `confirm_metric` takes `role` and `clause` (a state-level test does not see the
+    op's argument list, which once dropped both)."""
+
+    def setUp(self):
+        from _keeper import KeeperProcess
+        self.kp = KeeperProcess()
+        self.kp.__enter__()
+        self.addCleanup(self.kp.__exit__, None, None, None)
+
+    def take_in(self, pid):
+        from test_an_keeper_attempts import TOY
+        from test_an_keeper_intake import intake_args
+        self.kp.client.call("open_project", pid, {})
+        self.kp.client.call("intake", pid, {**intake_args(TOY), "accept_inconclusive": True})
+
+    def call(self, pid, **args):
+        return self.kp.client.call("confirm_metric", pid, {**confirm_args("exact_match"), **args})
+
+    def test_the_superiority_role_and_clause_reach_the_record(self):
+        from test_an_keeper_intake import project_id
+        pid = project_id("clause")
+        self.take_in(pid)
+        env = self.call(pid, role="superiority", clause="superiority")
+        self.assertEqual((env["record"]["role"], env["record"]["clause"]), ("superiority", "superiority"))
+
+    def test_a_guard_confirmation_reaches_the_guard_checks(self):
+        from test_an_keeper_intake import project_id
+        pid = project_id("clause2")
+        self.take_in(pid)
+        with self.assertRaises(Refused) as cm:
+            self.call(pid, role="guard", clause="speaker")        # exact_match declares no guard: a rule, not "unknown arg"
+        self.assertEqual(cm.exception.problems[0].rule, "AN-41")
+
+
 class KeeperConfirmCommandTest(unittest.TestCase):
     """`gatedtrain keeper confirm` shows and takes one confirmation per clause, and records them only after every
     clause was confirmed (a refused guard leaves nothing half confirmed)."""
