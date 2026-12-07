@@ -42,6 +42,11 @@ NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")          # a kind or a key: one lo
 MAX_KEYS = 32
 MAX_ENUM_VALUES = 32
 MAX_TEXT = 128                                          # an enum value or a provenance source is one short line
+# The confirmation sentence the owner signs is capped at 4000 characters (`keeper.state.MAX_SENTENCE_CHARS`); the clause
+# shares it with the scorer's own text, so a kind's worst-case clause may use half. Checked when the pack loads,
+# because a registration whose clause cannot be confirmed is refused for good. A trust constant: not a setting.
+MAX_CLAUSE_CHARS = 2000
+WORST_NUMBER = -1.23457e+15                              # the longest text `{:g}` gives a number (12 characters)
 _TOP_KEYS = frozenset({"keys", "determinism", "max_draws", "seconds_per_item_seed", "provenance"})
 _PROVENANCE_KEYS = frozenset({"source", "n", "date"})
 
@@ -154,9 +159,29 @@ def read_schema(pack: str, kind: Any, raw: Any) -> dict:
     seconds = raw["seconds_per_item_seed"]
     if not (_is_number(seconds) and 0 < seconds <= 1e9):
         raise _bad(pack, f"{kind}.seconds_per_item_seed", "must be a finite number of seconds above 0")
-    return {"keys": plain_keys, "determinism": raw["determinism"], "max_draws": draws,
-            "seconds_per_item_seed": seconds, "provenance": _provenance(pack, f"{kind}.provenance",
-                                                                        raw["provenance"])}
+    plain = {"keys": plain_keys, "determinism": raw["determinism"], "max_draws": draws,
+             "seconds_per_item_seed": seconds, "provenance": _provenance(pack, f"{kind}.provenance",
+                                                                         raw["provenance"])}
+    if worst_clause_chars(kind, plain) > MAX_CLAUSE_CHARS:
+        raise _bad(pack, kind, f"its confirmation clause could exceed {MAX_CLAUSE_CHARS} characters, more than the "
+                   "owner's confirmation can carry (fewer keys, or shorter enum values)")
+    return plain
+
+
+def worst_clause_chars(kind: str, schema: Mapping) -> int:
+    """The length of the longest confirmation clause a registration of this kind could need: every key at its longest
+    shown value, `max_draws` seeds of the widest canonical-JSON integer. Built with `clause` itself, so it cannot drift."""
+    worst = {"kind": kind}
+    for name, spec in schema["keys"].items():
+        if spec["type"] == "enum":
+            worst[name] = max(spec["values"], key=len)
+        elif spec["type"] == "bool":
+            worst[name] = False
+        elif spec["type"] == "int":
+            worst[name] = max((spec["min"], spec["max"]), key=lambda v: len(str(v)))
+        else:
+            worst[name] = WORST_NUMBER
+    return len(clause(worst, schema, [-MAX_SAFE] * schema["max_draws"]))
 
 
 def freeze(value: Any) -> Any:
