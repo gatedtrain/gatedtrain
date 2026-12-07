@@ -44,7 +44,7 @@ from .project import Project, _refuse_links, _write_atomic
 from .trust import SealedRef
 
 # Keeper-mode records are `schema_version` KEEPER_SCHEMA_VERSION; the keeper's report is REPORT_SCHEMA_VERSION since AN-27.
-KEEPER_RECORD_VERSIONS = (sealed_eval.KEEPER_SCHEMA_VERSION, sealed_eval.REPORT_SCHEMA_VERSION)
+KEEPER_RECORD_VERSIONS = (sealed_eval.KEEPER_SCHEMA_VERSION, *sealed_eval.MODE_REPORT_VERSIONS)
 KEEPER_BINDING = "trust/keeper.json"
 KEEPER_PUB = "trust/keeper.pub"
 RECEIPTS = "trust/keeper/records.jsonl"

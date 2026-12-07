@@ -69,14 +69,14 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import Problem, Refused
-from . import image_provenance, signing, verify_mode
+from . import image_provenance, report4, signing, verify_mode
 from .keeper import modes, protocol
 from .keeper.protocol import KeeperClient
 from .keeper.texts import (ACCEPTED_GUARANTEES, KEEPER_GUARANTEE_V1, KEEPER_OWNER_RUN_GUARANTEE,
                            KEEPER_ROOT_DOCKER_GUARANTEE, KEEPER_SAME_USER_GUARANTEE, SAME_USER_TEXTS)
 from .keeper_trust import KEEPER_PUB, RECEIPTS, _hello_key, load_binding, project_account_uids, project_id
 from .project import Project, _refuse_links
-from .sealed_eval import REPORT_SCHEMA_VERSION
+from .sealed_eval import FEATURE_REPORT_SCHEMA_VERSION, MODE_REPORT_VERSIONS
 from .trust_stages import (REPORT_MD, ROUND_GATE_KEYS, ROUND_RESULT_KEYS, SCHEMA_GATE_RESULT, SCHEMA_REGISTRATION,
                            SCHEMA_REPORT, SCHEMA_ROUND_RESULT, render_markdown)
 
@@ -309,6 +309,31 @@ def _check_registration(rel: str, doc: dict, env: dict) -> None:
         raise _bad(rel, "the registration record is not the registration the keeper signed")
 
 
+def _check_features(by_sha: dict, rel: str, doc: dict) -> None:
+    """Report schema 4 (design 05 §18.13.6): a report states the revision-31 capabilities its signed registration uses.
+    One that uses any is version 4 and lists exactly those `features`, with the headline qualifiers and known limits the
+    fields give (a version 3 report of such a project is refused, since it would carry none of them); one that uses none
+    is not version 4."""
+    want_hash = _dict(doc.get("registration")).get("hash")
+    reg = next((_dict(e["record"].get("registration")) for e in by_sha.values()
+                if e["kind"] == "registration" and e["record"].get("hash") == want_hash), None)
+    if reg is None:
+        return                                          # the cross-binding names a missing registration separately
+    want = report4.features(reg)
+    is_v4 = doc.get("schema_version") == FEATURE_REPORT_SCHEMA_VERSION
+    if bool(want) != is_v4 or (is_v4 and doc.get("features") != want):
+        raise _bad(f"{rel}.features", "the report does not state the capabilities its signed registration uses "
+                   f"(expected {want or 'none, and a version 3 report'})")
+    if is_v4 and (doc.get("qualifiers") != report4.qualifiers(doc) or
+                  [x for x in doc.get("known_limits") or [] if x.get("id") in _REPORT4_IDS] != report4.limits(doc)):
+        raise _bad(f"{rel}.known_limits", "the report's headline qualifiers or known limits are not the ones its "
+                   "fields give")
+
+
+_REPORT4_IDS = frozenset({"label_free", "public_items", "sampled_draws", "seed_free", "overlap", "training_data",
+                          "guard_noninferiority", "guard_visibility", "guard_intervals"})
+
+
 def verify_project(root: Path, *, keeper: Path | None, fingerprint: str | None) -> dict:
     """`{anchor: "keeper" | "fingerprint" | "none", checked, fingerprint, same_user, root_docker, report_guarantees,
     mode_basis, ...}`
@@ -373,8 +398,9 @@ def verify_project(root: Path, *, keeper: Path | None, fingerprint: str | None) 
             _cross_bind(by_sha, rel, doc)
             if _dict(doc.get("keeper")).get("fingerprint") != fp:
                 raise _bad(f"{rel}.keeper.fingerprint", "the report names another key than the anchor's")
+            _check_features(by_sha, rel, doc)                                   # schema 4 against the signed registration
             report_modes.append(verify_mode.report_mode(rel, doc, receipts))   # AN-14: refuses a contradiction
-            signed_report_mode = signed_report_mode or doc.get("schema_version") == REPORT_SCHEMA_VERSION
+            signed_report_mode = signed_report_mode or doc.get("schema_version") in MODE_REPORT_VERSIONS
             report_requirements.append(doc.get("require_keeper_mode"))
             md = str(Path(rel).with_name(REPORT_MD))
             _refuse_links(project.root, md)
