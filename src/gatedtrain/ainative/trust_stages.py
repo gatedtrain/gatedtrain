@@ -54,7 +54,7 @@ from .. import ANALYSIS_CODE_VERSION, gates
 from ..canonical import sha256_bytes
 from ..errors import Problem, Refused
 from ..registration import check_contents, resolved_evaluator_hash
-from . import alpha_investing, guards, image_provenance, samplerkinds, scorers, sealed_eval, signing, trainingref
+from . import alpha_investing, guards, image_provenance, report4, samplerkinds, scorers, sealed_eval, signing, trainingref
 from .batch import BatchGenerator
 from .keeper import modes, texts as keeper_texts
 from .project import ArtifactRef, Project, _refuse_links, _utc_now, _write_atomic
@@ -1541,7 +1541,12 @@ def _render_head(report: dict) -> list[str]:
     """The lines every report version shares: headline, effect, registration and power."""
     reg, gate, power, shown = report["registration"], report["gate_result"], report["power"], report["display"]
     status = _effective_status(report["status"], reg["post_hoc"])
-    lines = [_headline(report["status"], reg["post_hoc"]), ""]
+    if report.get(report4.GUARDS) is not None and not reg["post_hoc"]:          # AN-41: the clauses' own headline
+        first = report4.guard_headline(report)
+    else:
+        first = _headline(report["status"], reg["post_hoc"])
+    quals = " ".join(q["text"] for q in report.get("qualifiers") or [])         # AN-40, AN-42 (schema 4)
+    lines = [f"{first} {quals}" if quals else first, ""]
     if reg["post_hoc"]:
         lines += ["The registration was amended after training started, so this result is post hoc and is not a "
                   "confirmed gain.", ""]
@@ -1576,7 +1581,7 @@ def _render_keeper(report: dict) -> list[str]:
     rule = report["alpha_rule"]
     ledger = {row["attempt_id"]: row for row in report["ledger"]}
     lines = ["", "## Sealed attempts of this project"]
-    v3 = report.get("schema_version") == sealed_eval.REPORT_SCHEMA_VERSION              # AN-27: the attempt's keeper mode
+    v3 = report.get("schema_version") in sealed_eval.MODE_REPORT_VERSIONS               # AN-27: the attempt's keeper mode
     for a in report["attempts"]:
         row = ledger.get(a["attempt_id"], {})
         lines.append(f"- attempt {a['attempt_id']} (j = {a['j']}) at {a['utc']}: status {a['status']}, alpha "
@@ -1607,7 +1612,7 @@ def _render_keeper(report: dict) -> list[str]:
             lines += image_provenance.render_lines(b.get("images") or [])         # IMG-7
             if b.get("images"):
                 lines.append(f"- {keeper_texts.LIMIT_IMAGES_NOT_OBSERVED}")
-    return lines
+    return lines + report4.render_sections(report)                                 # schema 4: empty for a version 3
 
 
 def _mode_head(report: dict, lines: list[str]) -> list[str]:
@@ -1629,7 +1634,7 @@ def render_markdown(report: dict) -> str:
     `schema_version` 2 (the keeper's) lists every attempt with alpha spent and earned, the alpha rule and the key
     fingerprint; version 1 renders as in step 1."""
     lines = _render_head(report)
-    if report.get("schema_version") == sealed_eval.REPORT_SCHEMA_VERSION:
+    if report.get("schema_version") in sealed_eval.MODE_REPORT_VERSIONS:
         lines = _mode_head(report, lines)
     if report.get("schema_version") in KEEPER_REPORT_VERSIONS:
         lines += _render_keeper(report)
@@ -1766,7 +1771,8 @@ class Report:
             if env is None or env["record"] != report:
                 problems.append(Problem("AN-10", "report", "report.json is not the report the keeper signed",
                                         "rerun report; do not edit report.json"))
-            want = keeper_texts.known_limits(ctx.trust.sealed_guarantee, len(report.get("ledger") or []))
+            want = keeper_texts.known_limits(ctx.trust.sealed_guarantee, len(report.get("ledger") or [])) \
+                + report4.limits(report)
         else:
             want = known_limits(ctx.trust.sealed_guarantee, report.get("attempts") or [])
         if report.get("sealed_guarantee") != ctx.trust.sealed_guarantee or not isinstance(limits, list) or \
