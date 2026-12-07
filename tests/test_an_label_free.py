@@ -331,6 +331,14 @@ class RegisterTest(KeeperHarness):
                                   "plain", os.getuid())
         self.refused(self.registration(scorer="exact_match", policy=None), "label_policy")
 
+    def test_a_generator_of_another_pack_is_refused_at_register(self):
+        """The registered pack and generator are one pair the keeper serves, as for a sampler kind."""
+        install(self, _EP("lfpack", None, pack.BATCH, **self.pack_attrs), _EP("otherpack", None))
+        self.confirm()
+        reg = self.registration()
+        reg["base_model"] = {**reg["base_model"], "generator": "otherpack_gen"}
+        self.refused(reg, "generator")
+
     def test_a_scorer_must_match_the_policy_before_any_alpha_is_spent(self):
         self.state.confirm_metric(self.pid, {"scorer": "exact_match", "direction": "higher_is_better",
                                              "margin": 0.05}, "plain", os.getuid())

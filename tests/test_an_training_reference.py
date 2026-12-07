@@ -368,6 +368,13 @@ class RegisterTest(KeeperHarness):
     def test_a_matching_registration_is_accepted(self):
         self.state.register(self.pid, self.registration())
 
+    def test_a_generator_of_another_pack_is_refused_at_register(self):
+        """The registered pack and generator are one pair the keeper serves, as for a sampler kind."""
+        install(self, _EP("refpack", None, pack.BATCH, **self.pack_attrs), _EP("otherpack", None))
+        reg = self.registration()
+        reg["base_model"] = {**reg["base_model"], "generator": "otherpack_gen"}
+        self.refused(reg, "generator")
+
     def test_missing_wrong_and_surplus_training_data(self):
         self.refused(self.registration(training_data=None), "training_data")
         wrong = {"manifest_sha256": "sha256:" + "0" * 64, "size": 1234, "n_files": 3, "items_public": False}
