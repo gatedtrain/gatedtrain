@@ -635,6 +635,34 @@ class SchemaBoundsTest(unittest.TestCase):
                 self.assertEqual(cm.exception.problems[0].rule, "AN-39")
 
 
+class ClauseBoundTest(unittest.TestCase):
+    """A kind whose worst-case confirmation clause cannot fit the sentence cap is refused when the pack
+    loads, not left to a registration that can never be confirmed."""
+
+    def test_a_kind_whose_clause_can_exceed_the_cap_is_a_pack_load_refusal(self):
+        from gatedtrain.ainative import samplerkinds
+        text = "x" * (samplerkinds.MAX_TEXT - 2)
+        wide = copy.deepcopy(SAMPLED)
+        wide["keys"] = {f"k{i}": {"type": "enum", "values": [text + "a", text + "b"]} for i in range(32)}
+        install(self, _EP("diffpack", {"diffusion": wide}))
+        with self.assertRaises(Refused) as cm:
+            trust_stages.scenario_sampler_schemas()
+        self.assertEqual(cm.exception.problems[0].rule, "AN-39")
+        self.assertIn("clause", cm.exception.problems[0].message)
+
+    def test_the_worst_case_clause_of_a_normal_kind_is_far_inside_the_cap(self):
+        from gatedtrain.ainative import samplerkinds
+        from gatedtrain.ainative.keeper.state import MAX_SENTENCE_CHARS
+        self.assertLessEqual(samplerkinds.MAX_CLAUSE_CHARS * 2, MAX_SENTENCE_CHARS)
+        for schema in (SAMPLED, SEED_FREE):
+            self.assertLess(samplerkinds.worst_clause_chars("diffusion", schema), samplerkinds.MAX_CLAUSE_CHARS // 4)
+
+    def test_the_worst_case_is_at_least_every_real_clause(self):
+        from gatedtrain.ainative import samplerkinds
+        real = samplerkinds.clause({**SAMPLER_OK, "guidance": 12.3457, "steps": 100}, SAMPLED, [10 ** 15, -10 ** 15, 3, 4])
+        self.assertGreaterEqual(samplerkinds.worst_clause_chars("diffusion", SAMPLED), len(real))
+
+
 class EvaluateSeedDependentTest(KeeperHarness):
     """The generator's output depends on its seed."""
 
