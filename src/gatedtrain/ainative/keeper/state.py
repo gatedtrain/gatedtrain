@@ -2715,16 +2715,6 @@ class KeeperState:
                 refuse("baseline_asset", "the base model is not identified by the baseline_asset's manifest hash",
                        "register base_model.model_ref_sha256 as the asset's manifest hash")
 
-    @staticmethod
-    def _refuse_baseline_asset(full: dict) -> None:
-        """AN-38: a registration whose base model is a `base_weights` asset registers, but no baseline arm runs from
-        it yet: design 05 §18.13.1 does not say how the container sees the base weights for the baseline arm. Refused
-        before anything else is compared (fail closed), and reported as an open design question."""
-        if full.get("baseline_asset") is not None:
-            raise _problem("AN-38", "registration.baseline_asset", "this keeper does not yet run a baseline arm from "
-                           "a base_weights asset (design 05 §18.13.1 does not say how the container sees it)",
-                           "use a baseline that lists model files")
-
     def _check_environment_hash(self, reg: dict) -> None:
         """AN-38: a project that uses a capability of revision 31 registers the keeper's environment hash."""
         if reg.get("environment_sha256") is None or reg["environment_sha256"] != self.environment_sha256:
@@ -3185,10 +3175,17 @@ class KeeperState:
                 raise _problem("AN-8", "registration_hash", "the registration is not the project's latest",
                                "send the hash of the project's latest registration")
             full = self._stored_registration(project_id, registration_hash)["registration"]
-            self._refuse_baseline_asset(full)
+            base_asset = full.get("baseline_asset")
             if rnd is not None:                         # spec 5.3: one deployment for every round, before the spend
                 self._check_deployment(self.campaigns.get(doc["enrolment"]["campaign_id"]), full)
-            if base_sha != registered_base(full):
+            if base_asset is not None:                  # AN-38: the base model is a `base_weights` asset (design rev. 32)
+                if base_rec.get("files") not in (None, []):
+                    raise _problem("AN-8", "baseline.record.files", "the base model of this registration is a "
+                                   "base_weights asset, so the baseline lists no model files (the keeper gives its arm an "
+                                   "empty model directory and the asset at /assets/<name>)",
+                                   "send a baseline record without files")
+                base_sha = registered_base(full)        # its identity is the asset's manifest hash (claim, runs, key)
+            elif base_sha != registered_base(full):
                 raise _problem("AN-8", "baseline.sha256", "the baseline is not the base model that was registered",
                                "send the registered base model's record")
             if cand_sha == base_sha:
@@ -3211,7 +3208,7 @@ class KeeperState:
                 raise _problem("AN-8", "registration.evaluators[0]", "the registered evaluator is not the scorer the "
                                "keeper runs", "register again with the scorer the keeper serves")
             if gen is not None:
-                self._check_batch(base_rec, cand_rec)
+                self._check_batch(base_rec, cand_rec, baseline_asset=base_asset is not None)
             self._check_assets_for_evaluate(full, gen)         # AN-38: before the copies and the grant
             copies = self.dir / MODELS_DIR / secrets.token_hex(16)      # this attempt's copies (AN-13)
             try:
@@ -3219,7 +3216,10 @@ class KeeperState:
                 copies.mkdir(mode=0o700)
                 runs, files = {}, {}
                 for arm, model_rec in (("baseline", base_rec), ("candidate", cand_rec)):   # before the grant
-                    runs[arm], files[arm] = self._model_files(arm, model_rec, copies / arm)
+                    if arm == "baseline" and base_asset is not None:     # nothing to copy: an empty directory
+                        runs[arm], files[arm] = self._empty_model_arm(model_rec, copies / arm)
+                    else:
+                        runs[arm], files[arm] = self._model_files(arm, model_rec, copies / arm)
                 if rnd is not None and files["baseline"] != rnd["start_files"]:      # the baseline is the chain head
                     raise _problem("AN-8", "baseline.record.files", f"the baseline's {len(files['baseline'])} files "
                                    f"are not the {len(rnd['start_files'])} files of round {rnd['n']}'s start model "
@@ -3276,7 +3276,17 @@ class KeeperState:
                 raise _problem(CAMPAIGN_RULE, "candidate.record.files", f"a candidate's {FILE_NAME_MESSAGE} (it "
                                "would become the chain head's name)", "give the model files plain names")
 
-    def _check_batch(self, base_rec: dict, cand_rec: dict) -> None:
+    def _empty_model_arm(self, record: dict, dest: Path) -> tuple[dict, list]:
+        """AN-38 (design rev. 32): the baseline arm of a `baseline_asset` registration has no model files. Its model
+        directory is an empty, read-only directory the keeper owns (the generator reads the base weights from
+        `/assets/<name>`); the record the generator path receives names it under the keeper's own key (a key of the same
+        name in the sent record is dropped), which `KeeperInference._model_dir` accepts for an empty `files` list only."""
+        dest.mkdir(mode=0o700)
+        os.chmod(dest, 0o500)
+        sent = {k: v for k, v in record.items() if k not in ("files", "empty_model_dir")}
+        return {**sent, "files": [], "empty_model_dir": str(dest)}, []
+
+    def _check_batch(self, base_rec: dict, cand_rec: dict, *, baseline_asset: bool = False) -> None:
         """AN-8 (revision 25), before the grant: a batch generator runs only in the keeper's inference container, on
         the copy of the model files each arm lists."""
         if self.inference is None or not hasattr(self.inference, "ready"):
@@ -3284,6 +3294,8 @@ class KeeperState:
                            "start the keeper with an inference image (--inference-image; `gatedtrain setup host` "
                            "prints the command), or register a per-item generator")
         for arm, rec in (("baseline", base_rec), ("candidate", cand_rec)):
+            if baseline_asset and arm == "baseline":          # the base is the asset; its record lists no files
+                continue
             files = rec.get("files")
             if not (isinstance(files, list) and files):
                 raise _problem("AN-8", f"{arm}.record.files", "a batch generator's model reference must list its "
