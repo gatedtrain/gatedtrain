@@ -42,8 +42,8 @@ class ConstantsTest(unittest.TestCase):
         from gatedtrain.ainative import keeper_trust, trust_stages, verify_mode
         from gatedtrain.ainative.keeper import state
 
-        self.assertEqual(trust_stages.KEEPER_REPORT_VERSIONS, (2, 3))      # 3: the mode; 2 still verifies
-        self.assertEqual(keeper_trust.KEEPER_RECORD_VERSIONS, (2, 3))
+        self.assertEqual(trust_stages.KEEPER_REPORT_VERSIONS, (2, 3, 4))   # 3: the mode; 2 still verifies; 4: capabilities
+        self.assertEqual(keeper_trust.KEEPER_RECORD_VERSIONS, (2, 3, 4))
         self.assertEqual(state.REPORT_SCHEMA_VERSION, 3)
         self.assertEqual(state.SCHEMA_MODE_SEEN, "gatedtrain.keeper.mode_seen")
         self.assertEqual(verify_mode.ACCEPT_MODES, ("same-user",))         # the only weaker mode a reader may accept

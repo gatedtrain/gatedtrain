@@ -14,7 +14,7 @@ from typing import Any
 
 from ..errors import Problem, Refused
 from .keeper import modes
-from .sealed_eval import REPORT_SCHEMA_VERSION
+from .sealed_eval import MODE_REPORT_VERSIONS
 from .keeper.texts import ACCEPTED_GUARANTEES, SAME_USER_TEXTS
 
 # The only value `--accept-mode` takes. Accepting a weaker mode is the reader's own decision, taken per call; there is
@@ -77,7 +77,7 @@ def report_mode(rel: str, report: dict, receipts: tuple[list[str], dict[str, str
     than the receipts). None when the text is unknown (the unknown-text warning covers it)."""
     seen_in_receipts, by_attempt = receipts
     from_text = modes.mode_of_text(report.get("sealed_guarantee"))
-    if report.get("schema_version") != REPORT_SCHEMA_VERSION:
+    if report.get("schema_version") not in MODE_REPORT_VERSIONS:
         claimed = from_text
     else:
         claimed = report.get("keeper_mode")

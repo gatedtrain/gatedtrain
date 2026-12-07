@@ -452,3 +452,53 @@ def planning_sentence(plan: dict) -> str:
         text += (" The set is too small for the registered power: the test will most likely be inconclusive, and the "
                  "registration is accepted only if the person accepts an inconclusive test.")
     return text
+
+
+# ---- report schema 4 (design 05 §18.13.6): qualifiers and known limits of the revision-31 rules ----------------------
+
+HEADLINE_TRAINING_NOT_VERIFIED = "(training data not verified by the keeper)"          # AN-42
+HEADLINE_PUBLIC_ITEMS = "(public items)"                                                # AN-42
+
+ASSETS_HASHED = "hashed when the keeper started; a stat comparison before each run; not hashed again"       # AN-38
+LABEL_FREE_ALLOWED_SEPARATE = "label-free allowed by the keeper's setting for this pack"                    # AN-40
+LABEL_FREE_ALLOWED_SAME_USER = ("label-free allowed by a setting of a keeper started by the user's own account; an "
+                                "agent in that account can set it")
+
+LIMIT_PUBLIC_ITEMS = ("Public items: the sealed items are published, so that something trained on them is not excluded; "
+                      "the seal protects the choice among candidates (AN-8, §18.5), not the secrecy of the items.")
+LIMIT_TRAINING_DATA = ("The keeper holds only a hash of the user's statement of the training directory; it cannot see what "
+                       "training read, the directory may have changed after the statement, and the overlap check finds "
+                       "exact key matches only.")
+LIMIT_OVERLAP = ("The overlap check compares the sha256 of each sealed input's key with the hashed key list the user "
+                 "stated and refused a nonzero count; near-duplicates are not checked. Because the count answers a "
+                 "question about the sealed items for any list the caller sends, it is a membership oracle in the sense "
+                 "of the known limit `oracles`; hashing the keys makes a guess cost the key's entropy, which is low for "
+                 "names and ids and high for text.")
+LIMIT_SAMPLED_DRAWS = ("The sampler kind is `sampled`: the draws are not guaranteed to be bitwise reproducible across "
+                       "runs, and the baseline's draw is cached by file hash and reused, so the tests of later attempts "
+                       "are dependent through one shared baseline draw, which the alpha-investing argument does not "
+                       "assume (§18.5).")
+LIMIT_SEED_FREE = ("The sampler kind is `seed_free`: the control pass runs in the same container as the registered pass, "
+                   "so an output that depends on wall-clock time or on GPU reduction order passes the check and may "
+                   "differ in another process, where a cached baseline is reused.")
+LIMIT_GUARD_NONINFERIORITY = ("A guard shows that the difference is not below minus the margin at the stated level; the "
+                              "margin is a judgement confirmed under AN-18, not a measured tolerance.")
+LIMIT_GUARD_VISIBILITY = ("The driver was told PASS, NOT_PASSED or CRASHED for each attempt, not which clause failed; "
+                          "that limits what one attempt tells the agent and does not prevent it from learning about a "
+                          "guard: a second project with another clause set on the same sealed set (which shares the "
+                          "wealth) is post hoc and cannot PASS, but its status still differs for one more bid, so the "
+                          "bound on what can be learned is the alpha ledger, and in same-user keeper mode the signed "
+                          "gate record is readable by the agent's own account.")
+LIMIT_GUARD_INTERVALS = ("Each clause's interval is a percentile or BCa bootstrap interval over the pack's clusters at the "
+                         "one-sided level alpha_j of the attempt, not a fixed 95%; with few clusters it is somewhat too "
+                         "short in its tail, so the level of the conjunction can exceed alpha_j (about 1.3 to 2 times alpha_j on the cluster "
+                         "structures of a statistical recipe, simulated) and is not controlled at alpha_j, so the mFDR statement holds only up "
+                         "to about that factor.")
+
+GUARD_HEADLINE_PASS = ("# PASS: the new model beats the base model by more than {sup} on {sup_metric}, and is not worse "
+                       "than the base model by more than {guards} (non-inferiority; this does not show that nothing "
+                       "changed).")
+GUARD_HEADLINE_NOT_PASSED = "# NOT PASSED: at least one registered clause did not pass; see the clause lines."
+GUARD_HEADLINE_CRASHED = "# CRASHED: the sealed records are incomplete, so no verdict"
+GUARD_CLAUSE_STATUS = {"PASS": "PASS", "FAIL": "FAIL (the interval does not clear the margin)",
+                       "MISSING": "MISSING (the sealed records are incomplete)"}

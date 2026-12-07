@@ -130,7 +130,8 @@ from ...registration import check_contents, check_deployment, is_greedy, is_mult
 # The largest GPU budget or estimate a campaign takes: 0.7.1's ceiling for the host file's `gpu_cap_h` (more than one
 # 8-GPU node can burn in a year), so a campaign budget above it bounds nothing; a larger value is refused (AN-37).
 from ...ext.launch import MAX_GPU_CAP_H
-from .. import alpha_investing as ai, guards, image_provenance, samplerkinds, scorers, sealed_eval, signing, trainingref
+from .. import (alpha_investing as ai, guards, image_provenance, report4, samplerkinds, scorers, sealed_eval, signing,
+                trainingref)
 from ..campaign_rules import (DEFAULT_MAX_CONSECUTIVE_FAILS, DEFAULT_MAX_ROUNDS, HARD_CEILING, RULE as CAMPAIGN_RULE,
                               MAX_FILE_NAME_CHARS, Caps, admit_round, plain_file_name, r_can_fund)
 from ..batch import BatchGenerator, BatchRunner
@@ -4543,7 +4544,8 @@ class KeeperState:
                      "alpha": a["grant"]["record"]["alpha"], "status": a["summary"]["record"]["status"],
                      "utc": a["claim"]["record"]["utc"],
                      "keeper_mode": a["claim"]["record"].get("keeper_mode", keeper_mode)} for a in mine]
-        return {"schema": SCHEMA_REPORT, "schema_version": REPORT_SCHEMA_VERSION,
+        extra = self._report_features(rec, full, reg_record, gate, keeper_mode)
+        report = {"schema": SCHEMA_REPORT, "schema_version": REPORT_SCHEMA_VERSION,
                 "status": self._report_status(gate["status"], registration["post_hoc"], full),
                 "metric": {"scorer": clause.get("metric"), "unit": found[0].unit},
                 "n_sealed": power["n_sealed"],
@@ -4561,6 +4563,52 @@ class KeeperState:
                 "keeper": {"fingerprint": signing.fingerprint(self.key),
                            "environment_sha256": self.environment_sha256},
                 "compute": {"keeper": _keeper_compute(mine), "backend": backend}}
+        if extra:                       # design 05 §18.13.6: a project that used a revision-31 capability is version 4
+            report = {**report, "schema_version": sealed_eval.FEATURE_REPORT_SCHEMA_VERSION, **extra}
+            report["known_limits"] = [*report["known_limits"], *report4.limits(report)]
+        return report
+
+    def _report_features(self, rec: dict, full: dict, reg_record: dict, gate: dict, keeper_mode: str) -> dict:
+        """The fields report schema 4 adds for the capabilities this registration uses (`report4`), or {} for a
+        project that uses none (its report stays version 3, byte for byte). Read from the signed records only."""
+        feats = report4.features(full)
+        if not feats:
+            return {}
+        served = registered_generator(full)
+        assets = kind = label_free = guard_clauses = training = None
+        if report4.ASSETS in feats:
+            names = tuple(full["generator_assets"])
+            held = self.inference.asset_records(list(names)) if self.inference is not None and \
+                hasattr(self.inference, "asset_records") else [{"name": n, "manifest_sha256": h}
+                                                               for n, h in full["generator_assets"].items()]
+            assets = {"assets": held, "environment_sha256": full.get("environment_sha256"),
+                      "text": texts.ASSETS_HASHED}
+        if report4.KIND in feats:
+            found = scenario_sampler_schemas().get(full["sampler"]["kind"])
+            kind = {"kind": full["sampler"]["kind"], "sampler_schema_sha256": full.get("sampler_schema_sha256"),
+                    "determinism": found[1]["determinism"] if found else None,
+                    "samples_per_item": len(guards.first_clause(full).get("eval_seeds") or [])}
+        if report4.LABEL_FREE in feats:
+            spec = scorers.spec_for_evaluator((full.get("evaluators") or [{}])[0])[0]
+            label_free = {"statement": spec.label_free_statement, "pack": served[0] if served else None,
+                          "allowed_by": texts.LABEL_FREE_ALLOWED_SAME_USER if keeper_mode == modes.SAME_USER
+                          else texts.LABEL_FREE_ALLOWED_SEPARATE}
+        if report4.GUARDS in feats:
+            plan = self._guard_plan({"sealed_id": rec["sealed_id"]}, full)
+            rows = []
+            for i, (c, ev, res) in enumerate(zip(full["clauses"], full["evaluators"], gate["clauses"])):
+                spec = scorers.spec_for_evaluator(ev)[0]
+                rows.append(report4.clause_record(c["name"], "superiority" if i == 0 else "guard", spec.name, spec.unit,
+                                                  c["margin"], res, plan["clauses"][i], spec.resolution))
+            guard_clauses = {"clauses": rows, "planning": plan, "cluster_key": guards.first_clause(full).get("cluster_key"),
+                             "min_clusters": guards.MIN_CLUSTERS,
+                             "accepted_inconclusive": reg_record.get("accept_inconclusive") is True}
+        if report4.TRAINING in feats:
+            training = {**{k: full["training_data"][k] for k in ("manifest_sha256", "size", "n_files")},
+                        "overlap": dict(rec["overlap"]), "items_public": rec["items_public"] is True,
+                        "released_input_hashes": list(rec.get("released_input_hashes") or [])}
+        return report4.build(features_=feats, assets=assets, kind=kind, label_free=label_free,
+                             guard_clauses=guard_clauses, training=training)
 
 
 MAX_COMPUTE = 2 ** 53 - 1

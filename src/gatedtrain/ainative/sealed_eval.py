@@ -49,7 +49,9 @@ MAX_SEALED_FRACTION = 0.5
 KEEPER_SCHEMA_VERSION = 2          # the keeper-mode records (registration, gate result, ...) of the step 1 schema ids
 LEGACY_REPORT_SCHEMA_VERSION = 2
 REPORT_SCHEMA_VERSION = 3          # adds the observed keeper mode (AN-27) and the registered policy (AN-28)
-REPORT_SCHEMA_VERSIONS = (LEGACY_REPORT_SCHEMA_VERSION, REPORT_SCHEMA_VERSION)
+FEATURE_REPORT_SCHEMA_VERSION = 4  # a project that registered a revision-31 capability (design 05 §18.13.6)
+REPORT_SCHEMA_VERSIONS = (LEGACY_REPORT_SCHEMA_VERSION, REPORT_SCHEMA_VERSION, FEATURE_REPORT_SCHEMA_VERSION)
+MODE_REPORT_VERSIONS = (REPORT_SCHEMA_VERSION, FEATURE_REPORT_SCHEMA_VERSION)    # the versions that carry the keeper mode
 
 
 def _refuse(rule: str, field: str, message: str, fix: str) -> Refused:

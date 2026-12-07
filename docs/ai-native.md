@@ -507,8 +507,8 @@ kept, and writing there needs the keeper user or root), and on a kernel or files
 within one tick of an earlier edit leaves the times equal.
 The keeper also takes a stat fingerprint of each installed batch generator's script at start and refuses a script that
 differs before the grant (helper modules stay covered by the environment record taken at start only). The signed
-environment record holds the manifests and fingerprints; the report does not list the assets yet, and its text "hashed
-when the keeper started; a stat comparison before each run; not hashed again" comes with report schema 4. The container gets each declared asset read-only at `/assets/<name>` and nothing else new. A project
+environment record holds the manifests and fingerprints; the report (schema 4) lists each asset with its kind, manifest hash, licence, provenance, independence statement and
+`user_added`, with the text "hashed when the keeper started; a stat comparison before each run; not hashed again". The container gets each declared asset read-only at `/assets/<name>` and nothing else new. A project
 whose generator declares assets registers `generator_assets` (the keeper's manifest hash per name) and
 `environment_sha256`; `evaluate` refuses a changed asset or a changed keeper environment before the grant, and the
 baseline cache key includes both. Only the keeper runs assets: the in-process backend and campaigns refuse a pack that
@@ -547,7 +547,7 @@ no caller flag sets it. (The keeper does not know the pack at intake, so the int
 before any alpha is spent, but a wrong claim has already sealed the inputs, which AN-16 does not seal a second time.) The registration carries `training_data` and the keeper checks it against its intake record and
 the installed pack in both directions. The keeper cannot see what a training job reads, and the overlap check finds
 exact key matches only; a campaign and the in-process backend refuse such a project. The report's qualifier and limits
-come with report schema 4.
+are in report schema 4 (see Report schema 4).
 
 **Label-free items (AN-40, design revisions 31 and 32).** A pack may declare `label_policy: "none"`, and each of its
 scorers usable on items without a ground truth declares `label_free: true` with a `label_free_statement` (one printable
@@ -562,7 +562,7 @@ scorer's statement verbatim. The allowance is the keeper owner's setting, `keepe
 (repeatable; never read from a pack, a project or the environment), and is part of the signed environment record. In
 a same-user keeper the setting is made by the account the agent runs as, so it holds nothing back from that account;
 the person's confirmation is likewise recorded as coming from the owner's uid (AN-18). A campaign and the in-process
-backend refuse label-free sets. The report's qualifier and limit come with report schema 4.
+backend refuse label-free sets. The report's qualifier and limits are in report schema 4.
 
 **Guard clauses (AN-41, design revision 31).** Under the keeper a registration may
 hold one superiority clause and one or two guard clauses in the `clauses` form with `multiplicity: {plan:
@@ -592,6 +592,23 @@ joint power of the second and third attempts, which are tested at a lower alpha.
 refuses a registration whose planning effect, power or sigma plan differ. A set too small for the registered power
 (`conclusive_expected` false) is registered only with `accept_inconclusive` in the decision; the signed registration
 then says so. `register` answers with the figures.
+
+### Report schema 4
+
+A project that registered none of generator assets, a sampler kind, label-free items, guard clauses or training data by
+reference keeps its `schema_version` 3 report, unchanged. A report of one that did is `schema_version` 4 and adds, each only
+when it applies: `generator_assets` (with the hashing text), `sampler_kind` (with the determinism), `label_policy` and
+`label_free` (the scorer's statement, the pack, and who allowed it: the keeper's setting for the pack in a separate-user
+keeper, a setting of the user's own account in a same-user one), `guard_clauses` (each clause's effect, interval at the
+attempt's one-sided level, number of clusters, margin, planned and achieved power, planning and observed SD, design effect,
+the scorer's resolution and the planning figures) and `training_data` (the statement, the overlap check, `items_public` and
+`released_input_hashes`), a `features` list, and the headline `qualifiers` "(no ground truth)", "(training data not verified
+by the keeper)" and "(public items)". The known limits get fixed ids: `label_free`, `public_items`, `sampled_draws`,
+`seed_free`, `overlap`, `training_data`, `guard_noninferiority`, and `guard_visibility` and `guard_intervals` for guard
+projects. A guard project's headline is the PASS text that names every clause, or "NOT PASSED: at least one registered clause
+did not pass; see the clause lines." `report.md` is rendered from `report.json` alone. `verify` accepts versions 3 and 4,
+refuses a version 3 report of a project whose signed registration used a capability, and re-derives the qualifiers and
+limits from the report's fields; a verifier of an earlier release refuses version 4 by its version.
 
 ### Trainer images and the image lock
 
