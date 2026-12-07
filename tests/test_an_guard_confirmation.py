@@ -148,6 +148,9 @@ class ConfirmationTest(ConfirmBase):
         sup = {k: v for k, v in confirm_args("sup").items() if k != "sentence"} | {"margin": 0.05}
         self.state.confirm_metric(pid2, sup, "I will count x; the new model must beat the base model by more than 5 "
                                   "points.", os.getuid())
+        from test_an_guard_registration_hardening import pack_with
+        from test_an_sampler_kinds import install
+        install(self, pack_with(cluster_key=None))             # a pack that declares nothing takes the singular form
         p = self.refused(lambda: self.register(pid2, single))
         self.assertIn("clause set", p.message)
 
