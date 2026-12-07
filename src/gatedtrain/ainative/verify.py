@@ -300,7 +300,7 @@ def _dict(value: Any) -> dict:
 def _check_registration(rel: str, doc: dict, env: dict) -> None:
     rec = env["record"]
     reg = _dict(rec.get("registration"))
-    clause = _dict(reg.get("clause"))
+    clause = _dict(reg.get("clause") or (reg.get("clauses") or [None])[0])      # AN-41: the first of the clauses
     want = {"hash": rec.get("hash"), "scorer": clause.get("metric"), "direction": clause.get("direction"),
             "margin": clause.get("margin"), "alpha": clause.get("alpha"),
             "item_set_hash": _dict(reg.get("eval_distribution")).get("item_set_hash"),
