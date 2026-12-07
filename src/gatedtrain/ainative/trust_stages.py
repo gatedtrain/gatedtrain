@@ -639,6 +639,19 @@ def registered_base(full: dict) -> str | None:
     return h if isinstance(h, str) else None
 
 
+def baseline_identity(full: dict, reference_sha: str) -> str:
+    """AN-38: the baseline's identity in the receipts and the keeper's claim: the `base_weights` asset's manifest hash when
+    the registration names a `baseline_asset` (the registered base model), else the base model reference's own hash."""
+    return registered_base(full) if full.get("baseline_asset") is not None else reference_sha
+
+
+def baseline_is_registered(full: dict, reference_sha: str) -> bool:
+    """Whether the baseline reference is the registered base model: its hash equals the registered one, or the base model
+    is an asset (then the reference is the generator's record of it, which lists no files, and the asset's manifest is
+    the base; the keeper refuses a baseline that lists files)."""
+    return full.get("baseline_asset") is not None or reference_sha == registered_base(full)
+
+
 def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served: tuple[str, str] | None = None,
                   evaluator: dict | None = None, signed_by: str = "prototype-unsigned", *,
                   clause: dict | None = None, generator_assets: dict | None = None,
@@ -1227,7 +1240,7 @@ class EvaluateSealed:
         item_set = full["eval_distribution"]["item_set_hash"]
         sealed = SealedRef(item_set)
         base_ref, cand_ref = ctx.inputs["baseline_model"], ctx.inputs["candidate_model"]
-        if base_ref.sha256 != registered_base(full):
+        if not baseline_is_registered(full, base_ref.sha256):
             raise _refuse("AN-8", "inputs.baseline_model", "the baseline is not the base model that was registered",
                           "wire baseline_model from the stage that produced the registered base model")
         if cand_ref.sha256 == base_ref.sha256:
@@ -1241,7 +1254,7 @@ class EvaluateSealed:
             raise _refuse("AN-8", "registration.base_model", "the registration names no scenario pack and generator",
                           "register again with preregister, with a base model whose `generator` a scenario pack serves")
         if _keeper(ctx):
-            return self._run_keeper(ctx, reg, served[1], item_set)
+            return self._run_keeper(ctx, reg, served[1], item_set, baseline_identity(full, base_ref.sha256))
         if served[1] in scenario_batch_generators():
             # AN-8 (revision 25): a batch generator runs only in the keeper's inference container. Refused here,
             # before the claim, so the project's one sealed scoring is not used up.
@@ -1291,9 +1304,11 @@ class EvaluateSealed:
                                                                 SCHEMA_SEALED_RECORDS)
         return out
 
-    def _run_keeper(self, ctx: StageContext, reg: dict, generator: str, item_set: str) -> dict[str, ArtifactRef]:
+    def _run_keeper(self, ctx: StageContext, reg: dict, generator: str, item_set: str,
+                    baseline_sha: str | None = None) -> dict[str, ArtifactRef]:
         """One sealed attempt in the keeper (AN-8, AN-15): it spends alpha, signs the claim and scores; the project
-        gets a receipt per arm that names the claim, never a record."""
+        gets a receipt per arm that names the claim, never a record. `baseline_sha` (AN-38): the baseline's identity
+        when it is not the reference's own hash (a `baseline_asset` registration: the asset's manifest hash)."""
         models: dict[str, tuple[dict, str]] = {}
         for arm in ("baseline", "candidate"):
             ref = ctx.inputs[f"{arm}_model"]
@@ -1311,7 +1326,8 @@ class EvaluateSealed:
         for arm in ("baseline", "candidate"):
             doc = {**_meta(SCHEMA_SEALED_RECORDS, KEEPER_SCHEMA_VERSION), "arm": arm, "held_by": "keeper",
                    "attempt_id": claim["attempt_id"], "registration_hash": reg["hash"], "item_set_hash": item_set,
-                   "model_ref_sha256": models[arm][1], "claim_sha256": signing.envelope_sha256(env)}
+                   "model_ref_sha256": baseline_sha if arm == "baseline" and baseline_sha else models[arm][1],
+                   "claim_sha256": signing.envelope_sha256(env)}
             out[f"{arm}_records"] = ctx.project.write_artifact(ctx.stage or self.name, f"{arm}_records", doc,
                                                                 SCHEMA_SEALED_RECORDS)
         return out
