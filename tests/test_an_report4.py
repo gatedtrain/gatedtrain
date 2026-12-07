@@ -171,6 +171,9 @@ class KeeperReportTest(Scoring):
         self.assertEqual(trust_stages.render_markdown(rep), trust_stages.render_markdown(copy.deepcopy(rep)))
 
     def test_a_project_without_guards_keeps_its_version_3_report(self):
+        from test_an_guard_registration_hardening import pack_with
+        from test_an_sampler_kinds import install
+        install(self, pack_with(cluster_key=None))             # a pack that declares nothing takes the singular form
         pid = self.fresh_plain()
         h = self.state.register(pid, self.plain_registration())["hash"]
         att = self.state.evaluate(pid, h, arm(BASE), arm(GOOD))

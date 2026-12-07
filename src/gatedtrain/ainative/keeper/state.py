@@ -2171,6 +2171,8 @@ class KeeperState:
         if multi is not None:                   # AN-41: the superiority clause and its guards
             reg = self._guard_view(doc, reg, campaign=regression is not None or closing is not None
                                    or doc.get("enrolment") is not None)
+        if multi is None and regression is None and closing is None and doc.get("enrolment") is None:
+            self._refuse_singular_on_declared_pack(reg)           # a campaign's own tests keep their single clauses
         clause = reg.get("clause")
         if not isinstance(clause, dict):
             raise _problem("AN-7", "registration.clause", "the keeper takes a registration with one clause",
@@ -2286,6 +2288,21 @@ class KeeperState:
         return digest, spec
 
     # ---- guard clauses (AN-41) ------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _refuse_singular_on_declared_pack(reg: dict) -> None:
+        """AN-41: a pack that declares `guards_required` or a `cluster_key` is registered in the `clauses` form
+        only. The singular form never meets `_guard_view`, so it would skip the required guards, the cluster resampling and
+        `min_clusters` (a guard-failing candidate would PASS). The keeper is the boundary, not the driver's `with_guards`."""
+        served = registered_generator(reg)
+        decl = scenario_guard_declarations().get(served[0]) if served else None
+        if not decl:
+            return
+        need = f"the required guard {decl['guards_required'][0]!r}" if decl["guards_required"] else \
+            f"the pack's cluster key {decl['cluster_key']!r}"
+        raise _problem(guards.RULE, "registration.clauses", f"the scenario pack declares guards or a cluster key, so a "
+                       f"registration is in the `clauses` form with {need} (a superiority-only registration skips them)",
+                       "name the pack's guards in the preregister decision (`guards`)")
 
     def _guard_view(self, doc: dict, reg: dict, *, campaign: bool) -> dict:
         """AN-41 at `register`: a registration in the `clauses` form holds one superiority clause and one or two guards
@@ -3175,6 +3192,8 @@ class KeeperState:
                 raise _problem("AN-8", "registration_hash", "the registration is not the project's latest",
                                "send the hash of the project's latest registration")
             full = self._stored_registration(project_id, registration_hash)["registration"]
+            if rnd is None:             # AN-41: the clause set bound at the first attempt, before the grant too
+                self._check_clause_set_binding(doc, full)
             base_asset = full.get("baseline_asset")
             if rnd is not None:                         # spec 5.3: one deployment for every round, before the spend
                 self._check_deployment(self.campaigns.get(doc["enrolment"]["campaign_id"]), full)
