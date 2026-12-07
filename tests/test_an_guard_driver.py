@@ -98,7 +98,7 @@ class ConfirmationsTest(unittest.TestCase):
         self.assertNotIn("clause", values)
 
     def test_one_confirmation_per_clause_superiority_first(self):
-        got = trust_stages.keeper_confirmations(DECISION, 450)
+        got = trust_stages.keeper_confirmations(DECISION, 450, pack="guardpack")
         self.assertEqual(len(got), 2)
         (sup, sup_sentence), (guard, guard_sentence) = got
         self.assertEqual((sup["role"], sup["clause"], sup["scorer"], sup["margin"]), ("superiority", "superiority", "sup", 0.05))
@@ -108,13 +108,24 @@ class ConfirmationsTest(unittest.TestCase):
         self.assertEqual(guard_sentence, texts.guard_clause_sentence("intelligibility", spec.what, 0.02, spec.planning_sd))
         self.assertIn(texts.clause_set_sentence([("superiority", "superiority", scorers.resolve("sup").what, 0.05),
                                                  ("guard", "intelligibility", spec.what, 0.02)]), sup_sentence)
+        plan = trust_stages.clause_plan([("superiority", "superiority", "sup", 0.05),
+                                         ("guard", "intelligibility", "g1", 0.02)], 450, "guardpack")
+        self.assertIn(texts.planning_sentence(plan), sup_sentence)             # the person sees the planned power
+        self.assertNotIn("planning", guard_sentence.replace("planning SDs", ""))
+
+    def test_guards_without_a_pack_are_refused_because_the_figures_depend_on_it(self):
+        with self.assertRaises(Refused) as cm:
+            trust_stages.keeper_confirmations(DECISION, 450)
+        self.assertEqual(cm.exception.problems[0].rule, "AN-41")
+        self.assertIn("base model", cm.exception.problems[0].message)
 
     def test_a_bad_guard_is_refused_before_anything_is_shown(self):
         with self.assertRaises(Refused):
             trust_stages.keeper_confirmations({**DECISION, "guards": [{"scorer": "g1", "margin": 0.9}]}, 450)
 
     def test_the_sampling_clause_still_comes_with_the_superiority_confirmation(self):
-        _, sentence = trust_stages.keeper_confirmations(DECISION, 450, sampling="every model answers with kind k")[0]
+        _, sentence = trust_stages.keeper_confirmations(DECISION, 450, sampling="every model answers with kind k",
+                                                        pack="guardpack")[0]
         self.assertIn("every model answers with kind k", sentence)
 
 
@@ -130,6 +141,10 @@ class KeeperAcceptsTheDriversConfirmationsTest(Scoring):
             ("guardpack", GENERATOR), scorers.evaluator_entry(scorers.resolve("sup"), {}))
         return trust_stages.with_guards(base, decision, "guardpack")
 
+    def confirmations(self, pid):
+        return trust_stages.keeper_confirmations(DECISION, len(self.state._items(self.state._taken_in(pid)[0]["sealed_id"])),
+                                                 pack="guardpack")
+
     def fresh(self):
         from test_an_keeper_intake import project_id
         from gatedtrain.canonical import sha256_bytes
@@ -140,7 +155,7 @@ class KeeperAcceptsTheDriversConfirmationsTest(Scoring):
 
     def test_confirm_every_clause_then_register(self):
         pid = self.fresh()
-        for values, sentence in trust_stages.keeper_confirmations(DECISION, 450):
+        for values, sentence in self.confirmations(pid):
             self.state.confirm_metric(pid, values, sentence, os.getuid())
         reg = self.reg_from_decision()
         self.assertEqual([c["name"] for c in reg["clauses"]], ["superiority", "intelligibility"])
@@ -149,7 +164,7 @@ class KeeperAcceptsTheDriversConfirmationsTest(Scoring):
 
     def test_without_the_guards_confirmation_the_registration_is_refused(self):
         pid = self.fresh()
-        values, sentence = trust_stages.keeper_confirmations(DECISION, 450)[0]
+        values, sentence = self.confirmations(pid)[0]
         self.state.confirm_metric(pid, values, sentence, os.getuid())
         with self.assertRaises(Refused) as cm:
             self.state.register(pid, self.reg_from_decision())
@@ -284,6 +299,7 @@ class KeeperConfirmCommandTest(unittest.TestCase):
         with mock.patch("gatedtrain.ainative.keeper_trust.KeeperTrust", self.FakeTrust), \
                 mock.patch("gatedtrain.ainative.project.Project.load", lambda root: SimpleNamespace(
                     read_attempts=lambda: [])), \
+                mock.patch("gatedtrain.ainative.trust_stages.base_pack_of_project", lambda project: "guardpack"), \
                 mock.patch("sys.stdin", io.StringIO(stdin)), redirect_stdout(out), redirect_stderr(err), \
                 mock.patch.object(cli, "_as_json", lambda a: False):
             code = cli.cmd_keeper_confirm(args)

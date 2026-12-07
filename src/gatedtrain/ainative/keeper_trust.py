@@ -418,8 +418,10 @@ class KeeperTrust:
         self._keep(env, "metric_confirmation")
         return env
 
-    def register(self, registration: dict) -> str:
-        out = self._call("register", {"registration": registration})
+    def register(self, registration: dict, *, accept_inconclusive: bool = False) -> str:
+        # AN-41: sent only when the person accepts an inconclusive test, so every other request is unchanged
+        out = self._call("register", {"registration": registration,
+                                      **({"accept_inconclusive": True} if accept_inconclusive else {})})
         env = out.get("envelope") if isinstance(out, dict) else None
         record = self._keep(env, "registration")
         digest = out.get("hash")

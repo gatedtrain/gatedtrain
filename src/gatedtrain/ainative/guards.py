@@ -35,6 +35,7 @@ FIELD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")      # a field of the pack
 NOT_PASSED = "NOT_PASSED"      # what the driver is told for FAIL and INCONCLUSIVE (design 05 §18.13.4)
 CRASHED = "CRASHED"            # ... for MISSING
 _GUARD_KEYS = frozenset({"name", "protects", "max_margin"})
+MAX_DESIGN_EFFECT = 100.0      # a pack's declared design effect for its clustered items: 1 (no clustering) up to this
 
 
 def _is_num(v: Any) -> bool:
@@ -75,9 +76,14 @@ def read_declaration(pack_name: str, pack: Any) -> Mapping | None:
             raise bad("guards_required", f"must be at most {MAX_GUARDS} distinct guard names")
     if key is not None and not (isinstance(key, str) and FIELD_RE.fullmatch(key)):
         raise bad("cluster_key", "must be a field name of the pack's items")
+    effect = getattr(pack, "cluster_design_effect", None)
+    if effect is not None and not (key is not None and _is_num(effect) and 1 <= effect <= MAX_DESIGN_EFFECT):
+        raise bad("cluster_design_effect", f"must be a number from 1 to {MAX_DESIGN_EFFECT:g}, and only a pack that "
+                  "declares a cluster_key has one")
     if required is None and key is None:
         return None
-    return MappingProxyType({"guards_required": tuple(required or ()), "cluster_key": key})
+    return MappingProxyType({"guards_required": tuple(required or ()), "cluster_key": key,
+                             **({"design_effect": float(effect)} if effect is not None else {})})
 
 
 def shape_problems(reg: Any) -> list[Problem]:
@@ -177,3 +183,15 @@ def plan(clauses: list[dict], n: int) -> dict:
     joint = [math.prod(r["power"][k] for r in out) for k in range(len(alphas))]
     return {"n": n, "per_clause_power": per_clause, "alphas": alphas, "clauses": out, "joint_power": joint,
             "conclusive_expected": all(r["n_required"] <= n for r in out)}
+
+
+def planned_clauses(rows: list[tuple], design_effect: float, mde: float) -> list[dict]:
+    """The clauses `plan` takes, from `(role, name, margin, planning_sd)` rows: the planning inputs are the framework's,
+    never the registration's. A superiority clause is planned at its margin plus `mde` (over a null at its margin), a guard
+    at a true difference of 0 (its distance from the null is its margin)."""
+    out = []
+    for role, name, margin, sigma in rows:
+        sup = role == "superiority"
+        out.append({"name": name, "role": role, "type": "superiority" if sup else "non_inferiority", "margin": margin,
+                    "planning_effect": margin + mde if sup else 0.0, "sigma": sigma, "design_effect": design_effect})
+    return out
