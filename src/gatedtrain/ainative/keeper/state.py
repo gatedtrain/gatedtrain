@@ -2185,6 +2185,18 @@ class KeeperState:
 
     # ---- label-free items (AN-40) ---------------------------------------------------------------------------------
 
+    @staticmethod
+    def _require_served_pair(reg: dict, rule: str) -> tuple[str, str]:
+        """The (pack, generator) a registration binds is a pair the keeper serves (the generator is the
+        pack's own), so a pack's allowance or declaration is never applied to another pack's generator; `evaluate`
+        refuses such a pair too, but only after the registration was stored."""
+        served = registered_generator(reg)
+        if served is None or scenario_pack_of(served[1]) != served[0] or (
+                served[1] not in scenario_batch_generators() and served[1] not in scenario_generators()):
+            raise _problem(rule, "registration.base_model.generator", "the registered generator is not one the keeper "
+                           "serves for the registered scenario pack", "register the pack's own generator")
+        return served
+
     def _check_label_free(self, doc: dict, rec: dict, reg: dict, *, campaign: bool) -> None:
         """AN-40 at `register`, before any alpha is spent: the pack's label policy equals the set's (both ways) and the
         registration says it; the deciding scorer declares `label_free` exactly when the set is label-free; and a
@@ -2199,6 +2211,8 @@ class KeeperState:
                 refuse("label_policy", "a campaign takes no label-free set", "run the pack as a project")
             return
         served = registered_generator(reg)
+        if served is not None and served[0] in scenario_label_policies() or free:
+            served = self._require_served_pair(reg, "AN-40")
         pack_free = bool(served) and served[0] in scenario_label_policies()
         if pack_free != free:
             refuse("label_policy", "the pack's label_policy is " + ("none" if pack_free else "required") + " and the "
@@ -2335,6 +2349,8 @@ class KeeperState:
                        "run the pack as a project")
             return
         served = registered_generator(reg)
+        if served is not None and served[0] in scenario_training_declarations() or rec.get("training_data") is not None:
+            served = self._require_served_pair(reg, "AN-42")
         decl = scenario_training_declarations().get(served[0]) if served else None
         by_reference = rec.get("training_data") is not None
         if (decl is not None) != by_reference:
