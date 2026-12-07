@@ -701,6 +701,14 @@ class KeeperInference:
     def _model_dir(self, model: dict) -> str:
         """The keeper's copy directory of the arm's model files: one directory under `state/models`."""
         files = model.get("files") if isinstance(model, dict) else None
+        empty = model.get("empty_model_dir") if isinstance(model, dict) else None
+        if isinstance(files, list) and not files and isinstance(empty, str):
+            # a `baseline_asset` registration's baseline arm (AN-38): the keeper's own empty directory, nothing else
+            models = os.path.realpath(self.state_dir / "models") + os.sep
+            real = os.path.realpath(empty)
+            if not (real.startswith(models) and os.path.isdir(real) and not os.listdir(real)):
+                raise _crash("the baseline's model directory is not the keeper's empty directory")
+            return empty
         if not (isinstance(files, list) and files and
                 all(isinstance(f, dict) and isinstance(f.get("path"), str) for f in files)):
             raise _crash("the model reference lists no model files for the inference container")
