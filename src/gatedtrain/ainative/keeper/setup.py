@@ -96,10 +96,24 @@ def format_seconds(value: float) -> str:
     return plain_decimal(value)
 
 
+PACK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")      # an installed scenario pack's entry point name
+
+
+def check_pack_names(names: Any, field: str = "--allow-label-free", rule: str = RULE) -> tuple[str, ...]:
+    """AN-40: the keeper owner's `--allow-label-free` pack names (repeatable; a layout key), each an entry point name, as
+    a sorted tuple without repeats. Refused under `rule` for anything else, so a name cannot carry a shell word into the
+    printed `ExecStart=`. The one validator of `keeper serve`, `setup keeper` and the layout file."""
+    given = list(names) if isinstance(names, (list, tuple)) else None
+    if given is None or not all(isinstance(n, str) and PACK_NAME.fullmatch(n) for n in given):
+        raise Refused([Problem(rule, field, "a pack name is not an entry point name (letters, digits, `.`, `_`, `-`; at "
+                               "most 64)", "pass the installed pack's name, one --allow-label-free per pack")])
+    return tuple(sorted(set(given)))
+
+
 def serve_argv(venv: PurePosixPath, state: PurePosixPath, socket: PurePosixPath, owner_uid: int, *,
                inference_image: str | None = None, eval_trees: list[str] | tuple[str, ...] = (),
                docker_host: str | None = None, gpu_wait_s: float | None = None, gpu_busy_mib: int | None = None,
-               eval_python: str | None = None) -> list[str]:
+               eval_python: str | None = None, allow_label_free: tuple[str, ...] = ()) -> list[str]:
     """The keeper's `serve` command as argv, the one source of the unit's `ExecStart=` (here) and of the inference
     drop-in `gatedtrain setup host` prints. The caller has validated every value. The GPU and eval-interpreter options
     (AN-23, AN-25) are printed only when given."""
@@ -117,6 +131,8 @@ def serve_argv(venv: PurePosixPath, state: PurePosixPath, socket: PurePosixPath,
         argv += ["--gpu-busy-mib", str(gpu_busy_mib)]
     if eval_python is not None:
         argv += ["--eval-python", eval_python]
+    for pack in sorted(set(allow_label_free)):                 # AN-40: the owner's setting, printed and reviewable
+        argv += ["--allow-label-free", pack]
     return argv
 
 
@@ -227,7 +243,7 @@ def setup_commands(*, user: str = DEFAULT_USER, state: str = DEFAULT_STATE, sock
                    venv: str = DEFAULT_VENV, owner_uid: int, packages: list[str] | None = None,
                    inference_image: str | None = None, eval_trees: list[str] | None = None,
                    docker_host: str | None = None, gpu_wait_s: float | None = None, gpu_busy_mib: int | None = None,
-                   eval_python: str | None = None) -> dict:
+                   eval_python: str | None = None, allow_label_free: list[str] | None = None) -> dict:
     """`{commands: [str], unit: str}` for installing the keeper (AN-19). Refused (AN-19) on a user name, path or
     package spec that is not safe to print as a command: an unpinned package would let the keeper run whatever
     version is current when the user runs the command. The inference options (AN-25) go into `ExecStart=`."""
@@ -243,6 +259,7 @@ def setup_commands(*, user: str = DEFAULT_USER, state: str = DEFAULT_STATE, sock
                       "use a shorter path, such as the default")
     image, trees, host = _inference_options(inference_image, eval_trees, docker_host)
     _gpu_options(gpu_wait_s, gpu_busy_mib, eval_python, inference_image)
+    labels = check_pack_names(allow_label_free or [])
     pins = installed_packs() if packages is None else list(packages)
     for spec in pins:
         if not _PINNED.fullmatch(spec):
@@ -253,7 +270,7 @@ def setup_commands(*, user: str = DEFAULT_USER, state: str = DEFAULT_STATE, sock
     runtime_dir = sock_dir.name if sock_dir.parent == PurePosixPath("/run") else None
     unit = _unit(user, serve_argv(venv_p, state_p, socket_p, owner_uid, inference_image=image, eval_trees=trees,
                                   docker_host=host, gpu_wait_s=gpu_wait_s, gpu_busy_mib=gpu_busy_mib,
-                                  eval_python=eval_python), runtime_dir)
+                                  eval_python=eval_python, allow_label_free=labels), runtime_dir)
     commands = [
         f"sudo useradd --system --user-group --home-dir {q(str(state_p))} --no-create-home "
         f"--shell /usr/sbin/nologin {q(user)}",

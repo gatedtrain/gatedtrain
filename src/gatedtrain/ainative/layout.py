@@ -131,6 +131,10 @@ def _same_user_executable(value: str, scope: str) -> None:
     setup_user._executable_path(value)
 
 
+def _pack_name(value: str, scope: str) -> None:
+    setup.check_pack_names([value], "allow_label_free")
+
+
 def _keeper_eval_python(value: str, scope: str) -> None:
     setup.check_eval_python(value, "keeper_eval_python")
 
@@ -174,6 +178,9 @@ LAYOUT_KEYS: tuple[Key, ...] = (
         "the keeper's Unix socket", default=lambda: setup.DEFAULT_SOCKET),
     Key("keeper", "venv", "str", _path, _kf("--venv", "--venv"),
         "the keeper's root-owned virtual environment", default=lambda: setup.DEFAULT_VENV),
+    Key("keeper", "allow_label_free", "list", _pack_name, {SEPARATE: "--allow-label-free", SAME: "--allow-label-free"},
+        "the scenario packs whose label-free sets (AN-40) this keeper registers: the keeper owner's setting, printed into "
+        "ExecStart= and recorded in the signed environment record", placeholder='["PACK"]'),
     Key("same_user", "state", "str", _same_user_path, {SAME: "--state"},
         "the keeper's state directory (default: under your XDG data directory)", computed="state"),
     Key("same_user", "socket", "str", _same_user_socket, {SAME: "--socket"},

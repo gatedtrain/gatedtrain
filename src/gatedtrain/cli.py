@@ -902,12 +902,9 @@ def _inference_config(args):
 def _allow_label_free(args) -> frozenset:
     """AN-40: the keeper's `--allow-label-free` pack names (repeatable), validated as entry point names. The owner's
     setting only: never read from a pack, a project or the environment."""
-    names = list(getattr(args, "allow_label_free", None) or [])
-    bad = [n for n in names if not (isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", n))]
-    if bad:
-        raise Refused([Problem("AN-40", "--allow-label-free", "a pack name is not an entry point name (letters, digits, "
-                               "`.`, `_`, `-`; at most 64)", "pass the installed pack's name")])
-    return frozenset(names)
+    from .ainative.keeper.setup import check_pack_names
+
+    return frozenset(check_pack_names(list(getattr(args, "allow_label_free", None) or []), rule="AN-40"))
 
 
 def _add_keeper_gpu_options(c, where: str) -> None:
@@ -1033,7 +1030,8 @@ def cmd_setup_keeper(args) -> int:
                              packages=args.packages, inference_image=args.inference_image,
                              eval_trees=lay.values["eval_trees"], docker_host=args.docker_host,
                              gpu_wait_s=lay.values["wait_s"], gpu_busy_mib=lay.values["busy_mib"],
-                             eval_python=lay.values["keeper_eval_python"])
+                             eval_python=lay.values["keeper_eval_python"],
+                             allow_label_free=lay.values["allow_label_free"])
     except Refused as exc:
         return _krefuse(args, exc.problems)
     out["commands"] = [*lay.header, *out["commands"]]
@@ -1060,7 +1058,8 @@ def _cmd_setup_keeper_same_user(args, owner: int, lay, warnings: list[str]) -> i
                                                   inference_image=args.inference_image,
                                                   eval_trees=lay.values["eval_trees"], docker_host=args.docker_host,
                                                   gpu_wait_s=lay.values["wait_s"], gpu_busy_mib=lay.values["busy_mib"],
-                                                  eval_python=lay.values["keeper_eval_python"])
+                                                  eval_python=lay.values["keeper_eval_python"],
+                                                  allow_label_free=lay.values["allow_label_free"])
     except Refused as exc:
         return _krefuse(args, exc.problems)
     if args.packages is not None:
@@ -2098,6 +2097,9 @@ def _add_keeper(sub) -> None:
     c.add_argument("--docker-host", metavar="URL",
                    help="the keeper's rootless daemon printed into ExecStart= (needs --inference-image)")
     _add_keeper_gpu_options(c, "printed into ExecStart= (needs --inference-image)")
+    c.add_argument("--allow-label-free", action="append", metavar="PACK",
+                   help="register label-free sets (items without a ground truth, AN-40) for this installed scenario "
+                        "pack: printed into ExecStart= (repeatable); the keeper owner's setting")
     c.set_defaults(func=cmd_setup_keeper)
 
     from .ainative import hostsetup
