@@ -31,7 +31,9 @@ MAX_SAMPLED_DRAWS = 8
 
 # The most hashed example keys one `intake` op may carry for a project whose training data are by reference (AN-42),
 # and the most bytes of their canonical JSON. The design names the two constants and leaves their values to the
-# implementation: 200,000 keys at 71 bytes is 14.2 MB, inside 16 MiB and far inside the request cap
-# (`MAX_REQUEST_BYTES`) next to a sealed-item file of up to `MAX_DATA_BYTES`. A trust constant: not a setting.
+# implementation: 200,000 keys at 74 bytes each (71 characters, two quotes, a comma) is 14.1 MiB, inside 16 MiB. Next to
+# a sealed-item file the request cap (`MAX_REQUEST_BYTES`) binds first: the file travels base64, so a file above about
+# 61 MiB with the full key list is refused by the protocol cap, not by a named rule (it fails closed). A trust constant:
+# not a setting.
 MAX_OVERLAP_KEYS = 200_000
 MAX_OVERLAP_KEY_BYTES = 16 * MIB
