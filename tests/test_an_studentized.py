@@ -112,6 +112,15 @@ class VariantTest(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertNotEqual(run(clause(), diffs, labels, seed=6)["ci_lower"], a["ci_lower"])
 
+    def test_achieved_power_and_mde_use_the_t_quantile_with_the_observed_clusters(self):
+        diffs, labels = small()
+        out = run(clause(), diffs, labels)
+        se = out["sd_diff"] * math.sqrt(out["design_effect"] / out["n_items"])
+        want = gates.studentized_power(out["margin"], se, out["alpha"], out["n_clusters"])
+        self.assertAlmostEqual(out["achieved_power"], want, places=12)
+        other = run(clause(variant="percentile"), diffs, labels)
+        self.assertNotAlmostEqual(other["achieved_power"], want, places=6)             # the normal approximation
+
     def test_it_needs_clusters_and_the_mean_estimator(self):
         diffs, labels = small()
         with self.assertRaises(ValueError):

@@ -110,6 +110,11 @@ class PlanningSentenceTest(unittest.TestCase):
             self.assertIn(part, text)
         self.assertNotIn("conservative", text)
 
+    def test_it_says_which_interval_and_how_many_clusters_the_figures_are_for(self):
+        text = texts.planning_sentence(guards.plan([SUP, GUARD], 450))
+        self.assertIn("studentized cluster interval at 30 clusters", text)
+        self.assertIn("100 clusters", texts.planning_sentence(guards.plan([SUP, GUARD], 450, clusters=100)))
+
     def test_a_set_too_small_says_so(self):
         text = texts.planning_sentence(guards.plan([SUP, GUARD], 50))
         self.assertIn("too small", text)

@@ -462,8 +462,7 @@ def evaluate(clause: dict, baseline: dict, candidate: dict, *, plan: dict | None
                                                    n_boot=n_boot)
 
     achieved_power, observed_mde = _power_and_mde(clause, sd=sd, sd_zero=sd_zero, n=n, alpha=alpha,
-                                                  power_target=power_target, de=de,
-                                                  clusters=len(ckeys) if variant == "studentized" and ckeys else None)
+                                                  power_target=power_target, de=de)
 
     # 05 section 3.6: underpowered when achieved power < target (04:102, 05:82), when n < n_required
     # (plan), or when power cannot be computed, so a non-rejection is INCONCLUSIVE, never FAIL (05:82).
@@ -1004,7 +1003,8 @@ def evaluate_items(clause: dict, baseline: dict, candidate: dict, *, items, seed
     out["design_effect"] = de
     sd_zero = sd is not None and zero_width
     achieved_power, observed_mde = _power_and_mde(clause, sd=sd, sd_zero=sd_zero, n=n, alpha=alpha,
-                                                  power_target=power_target, de=de)
+                                                  power_target=power_target, de=de,
+                                                  clusters=len(ckeys) if variant == "studentized" and ckeys else None)
     underpowered = achieved_power is None or achieved_power < power_target
     if plan is not None:
         n_req = plan.get("n_required")

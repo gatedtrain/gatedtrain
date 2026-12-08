@@ -127,7 +127,7 @@ def clause_lines(report: dict) -> list[str]:
                      f"({c['n_clusters']} clusters), margin {c['margin']}, planned power {_r(c['planned_power'])}, "
                      f"achieved power {_r(c['achieved_power'])}, planning SD {_r(c['planning_sd'])}, observed SD "
                      f"{_r(c['observed_sd'])}, design effect {_r(c['design_effect'])}"
-                     + (f", resolution {c['resolution']:g}" if "resolution" in c else ""))
+                     + (f", resolution {c['resolution']:g}" if "resolution" in c else ", resolution not declared"))
     lines.append(f"- cluster key: {g['cluster_key']}; at least {g['min_clusters']} clusters are required")
     if g.get("accepted_inconclusive"):
         lines.append("- the person accepted a set too small for the registered power; the test was expected to be "
