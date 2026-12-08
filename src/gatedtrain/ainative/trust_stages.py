@@ -690,7 +690,7 @@ def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served:
         "evaluators": [dict(evaluator)],
         "multiplicity": {"plan": "single_gate", "family": None},
         "analysis_code_version": ANALYSIS_CODE_VERSION,
-        "bootstrap": {"replicates": 10000, "seed": int(item_set_hash.removeprefix("sha256:")[:8], 16)},
+        "bootstrap": {"replicates": guards.BOOTSTRAP_REPLICATES, "seed": guards.bootstrap_seed(item_set_hash)},
     }
     if generator_assets is not None:
         reg["generator_assets"] = dict(generator_assets)
