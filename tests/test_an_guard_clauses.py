@@ -25,7 +25,7 @@ from _keeper import skip_unless_linux
 from test_an_keeper_intake import confirm_args, project_id
 from test_an_sampler_kinds import _EP, install
 from gatedtrain import registration as registration_mod
-from gatedtrain.ainative import guards, scorers, sealed_eval, trust_stages
+from gatedtrain.ainative import guards, guards as guards_mod, scorers, sealed_eval, trust_stages
 from gatedtrain.ainative.alpha_investing import PLANNING_ALPHA
 from gatedtrain.ainative.keeper.state import KeeperState
 from gatedtrain.canonical import canonical_json, file_sha256, sha256_bytes
@@ -273,6 +273,7 @@ class KeeperRegisterTest(unittest.TestCase):
         except Refused:
             pass
         reg["eval_distribution"] = {**reg["eval_distribution"], "item_set_hash": self.sealed}
+        reg["bootstrap"] = {**reg["bootstrap"], "seed": guards_mod.bootstrap_seed(self.sealed)}
         reg["base_model"] = {**reg["base_model"], "scenario_pack": "guardpack", "generator": "guardpack_gen"}
         return reg
 
@@ -333,6 +334,7 @@ class KeeperRegisterTest(unittest.TestCase):
         r = self.state.intake(pid, few, sha256_bytes(few))
         reg = self.reg()
         reg["eval_distribution"] = {**reg["eval_distribution"], "item_set_hash": r["sealed_id"]}
+        reg["bootstrap"] = {**reg["bootstrap"], "seed": guards.bootstrap_seed(r["sealed_id"])}
         args = confirm_args("sup")
         sentence = args.pop("sentence")
         self.state.confirm_metric(pid, args, sentence, os.getuid())

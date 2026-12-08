@@ -220,6 +220,7 @@ class KeeperPlanningTest(Scoring):
     def reg_for(self, pid):
         reg = self.reg()
         reg["eval_distribution"] = {**reg["eval_distribution"], "item_set_hash": self.small_sealed}
+        reg["bootstrap"] = {**reg["bootstrap"], "seed": guards.bootstrap_seed(self.small_sealed)}
         return reg
 
     def fresh_project(self):
