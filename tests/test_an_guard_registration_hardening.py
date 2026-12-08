@@ -378,15 +378,17 @@ class SignedLimitStatementsTest(unittest.TestCase):
     (design revision 33): the studentized cluster interval, its
     measured range, the cells that were not measured, no "about 1.25"."""
 
-    def test_the_interval_limit_states_the_measured_range_under_the_registration_rule(self):
+    def test_the_interval_limit_states_the_measured_range_under_the_registration_rules(self):
         from gatedtrain.ainative.keeper import texts
         t = texts.LIMIT_GUARD_INTERVALS
-        self.assertNotIn("1.25", t)
+        self.assertNotIn("1.25 times", t)                        # the old claim ("at most about 1.25 times alpha_j")
+        self.assertNotIn("0.9 to 1.4", t)                        # the range before the cluster share cap
         self.assertNotIn("1.00 to 1.03", t)                      # the figures of the first, even-cluster simulation
         self.assertNotIn("so the level of the conjunction is about alpha_j", t)
-        for part in ("studentized", "effective number of clusters", "at least 25", "144,000 sets", "0.9 to 1.4",
-                     "about 1.1 on average", "12% or more", "1.3", "heavy-tailed", "1.65", "alpha_j", "simulation",
-                     "fewer than 30 clusters", "not measured", "the data the user supplied"):
+        for part in ("studentized", "effective number of clusters", "at least 25", "more than 12% of the items",
+                     "0.9 to 1.3", "1.0 to 1.1 on average", "heavy-tailed", "about 1.3 on average", "up to about 1.7",
+                     "does not check", "alpha_j", "simulation", "fewer than 30 clusters", "not measured",
+                     "the data the user supplied"):
             self.assertIn(part, t)
 
     def test_no_text_in_the_code_or_the_docs_claims_about_1_25(self):
