@@ -1065,8 +1065,8 @@ def guard_registration(base: dict, specs: list[dict], *, cluster_key: str | None
                         "eval_seeds": list(sup["eval_seeds"]), "interval": sup["interval"], "blocking": True,
                         "name": g["name"], "evaluator": entry["id"]})
         evaluators.append(entry)
-    if cluster_key is not None:
-        clauses = [{**c, "cluster_key": cluster_key} for c in clauses]
+    if cluster_key is not None:       # clustered items: the studentized cluster interval on every clause (revision 33)
+        clauses = [{**c, "cluster_key": cluster_key, "bootstrap_variant": guards.CLAUSE_INTERVAL} for c in clauses]
     reg = {k: v for k, v in base.items() if k != "clause"}
     reg.update(clauses=clauses, evaluators=evaluators, multiplicity={"plan": guards.PLAN, "family": None},
                sigma_pilot={c["name"]: dict(base["sigma_pilot"]) for c in clauses})

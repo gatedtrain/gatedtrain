@@ -47,7 +47,7 @@ in `clauses` instead of the one `clause`. Each entry has the 05 section 3.1 fiel
 `evaluator` (the id of a listed evaluator, one evaluator per clause, which decides that clause); `multiplicity` is then
 `{plan: all_clauses_must_pass}` (intersection-union, each clause at its own alpha); `sigma_pilot` and an optional
 `baseline_pilot_mean` are keyed by clause name. Any clause may set `cluster_key` (an item field: clusters of items are
-resampled) and `bootstrap_variant` (`bca`, the default, or `percentile`). The singular `clause` form is unchanged:
+resampled) and `bootstrap_variant` (`bca`, the default, `percentile`, or `studentized`: clusters and the mean estimator only). The singular `clause` form is unchanged:
 a registration without these fields validates exactly as before.
 """
 
@@ -1211,7 +1211,12 @@ def _check_clause(c: dict, bad, evaluator_id: str | None = None, *, constraint: 
         elif c["bootstrap_variant"] not in BOOTSTRAP_VARIANTS:
             bad(f"{prefix}.bootstrap_variant", f"bootstrap_variant {c['bootstrap_variant']!r} is not one of "
                 f"{', '.join(BOOTSTRAP_VARIANTS)} (05 section 3.4, R18-4)",
-                "set `bootstrap_variant: bca` (the default) or `percentile`")
+                "set `bootstrap_variant: bca` (the default), `percentile` or `studentized`")
+        elif c["bootstrap_variant"] == "studentized" and not (
+                "cluster_key" in c and c.get("estimator", "mean") == "mean" and c.get("type") != "equivalence"):
+            bad(f"{prefix}.bootstrap_variant", "the studentized interval resamples clusters of the mean paired "
+                "difference: it needs a `cluster_key`, the mean estimator and a superiority or non-inferiority clause "
+                "(design revision 33)", "name the cluster key, or use `bca` or `percentile`")
     kf = "samples_per_item" if "samples_per_item" in c else "samples_per_prompt"
     k, seeds = c.get(kf), c.get("eval_seeds")
     if kf in c and k is not None and not (_int(k) and k >= 1):

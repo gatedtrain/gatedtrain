@@ -27,6 +27,7 @@ MAX_GUARDS = 2                 # design 05 §18.13.4: one superiority clause and
 MIN_CLUSTERS = 30              # resampling fewer clusters gives intervals that are too short in the tail
 RESOLUTION_SHARE = 0.1         # a scorer's resolution must not exceed one tenth of the smallest margin it serves
 PLAN = "all_clauses_must_pass"
+CLAUSE_INTERVAL = "studentized"   # design revision 33: the interval of every clause of a guard registration
 BOOTSTRAP_REPLICATES = 10000   # the gate's bootstrap size: a registration's `bootstrap.replicates` is this, never the agent's
 PLANNED_ATTEMPTS = 3           # design 05 §18.13.4: the joint power of the first three attempts is stated (about three
                                # attempts fit the ledger of a sealed set, §18.5)
@@ -150,42 +151,64 @@ def attempt_alphas(attempts: int = PLANNED_ATTEMPTS) -> list[float]:
     return out
 
 
-def _power(distance: float, sigma: float, design_effect: float, n: int, alpha: float) -> float:
-    """One-sided power of a clause whose planning distance from its null is `distance` (normal approximation, §3.4)."""
-    se = sigma * math.sqrt(design_effect / n)
-    return float(norm.cdf(distance / se - norm.ppf(1.0 - alpha)))
+def _power(distance: float, sigma: float, design_effect: float, n: int, alpha: float, clusters: int) -> float:
+    """Power of a clause whose planning distance from its null is `distance` for the studentized bound the guard
+    registrations use (`gates.studentized_power`: a t quantile, not the normal approximation, which is 0.04 to 0.1 too
+    high at 30 clusters)."""
+    return gates.studentized_power(distance, sigma * math.sqrt(design_effect / n), alpha, clusters)
 
 
-def plan(clauses: list[dict], n: int) -> dict:
-    """The planning figures of a registration's clause set on `n` sealed items (design 05 §18.13.4). Each
-    clause is `{name, role, type, margin, planning_effect, sigma, design_effect}`. Each clause is sized at the per-clause
-    power `REGISTERED_POWER ** (1 / m)`, m the number of clauses (`n_required`); `power` is its power at its planning
-    effect at the first attempts' levels (`attempt_alphas`); `certifiable_margin` is the smallest margin or gain the set
-    certifies at the per-clause power at the planning alpha; a guard also has its power at a true difference of 0 and of
-    minus half its margin (the planning alpha). `joint_power` is the product over the clauses for each attempt: exact for
-    independent clauses, and it may be too high when they are negatively associated. `conclusive_expected` is true when
-    every clause has the items its per-clause power needs. Plain data, deterministic."""
+def _items_for(distance: float, sigma: float, design_effect: float, alpha: float, power: float, clusters: int) -> int:
+    """The smallest item count whose studentized power reaches `power` (power increases with n; bisection)."""
+    lo, hi = 1, 1
+    while _power(distance, sigma, design_effect, hi, alpha, clusters) < power:
+        lo, hi = hi, hi * 2
+        if hi > 10 ** 12:
+            return hi
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if _power(distance, sigma, design_effect, mid, alpha, clusters) >= power:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def plan(clauses: list[dict], n: int, clusters: int = MIN_CLUSTERS) -> dict:
+    """The planning figures of a registration's clause set on `n` sealed items (design 05 §18.13.4; revision 33).
+    Each clause is `{name, role, type, margin, planning_effect, sigma, design_effect}`. The gate's bound is the
+    studentized cluster interval, so every figure uses its t quantile on `clusters` clusters (default: the registration's
+    minimum, a lower bound on the power the sealed set has). Each clause is sized at the per-clause power
+    `REGISTERED_POWER ** (1 / m)`, m the number of clauses (`n_required`); `power` is its power at its planning effect at
+    the first attempts' levels (`attempt_alphas`); `certifiable_margin` is the smallest margin or gain the set certifies at
+    the per-clause power at the planning alpha; a guard also has its power at a true difference of 0 and of minus half its
+    margin (the planning alpha). `joint_power` is the product over the clauses for each attempt: exact for independent
+    clauses, and it may be too high when they are negatively associated. `conclusive_expected` is true when every clause
+    has the items its per-clause power needs. Plain data, deterministic."""
+    from scipy.stats import t as student
+
     m = len(clauses)
     per_clause = REGISTERED_POWER ** (1.0 / m)
     alphas = attempt_alphas()
     first = alphas[0]
+    df = gates.studentized_df(clusters)
     out = []
     for c in clauses:
         de = c["design_effect"]
         distance = gates.planning_distance(c)
+        se = c["sigma"] * math.sqrt(de / n)
         row = {"name": c["name"], "role": c["role"], "margin": c["margin"], "planning_sd": c["sigma"],
                "design_effect": de,
-               "n_required": int(math.ceil(de * ((norm.ppf(1.0 - first) + norm.ppf(per_clause)) * c["sigma"]
-                                                 / distance) ** 2)),
-               "power": [_power(distance, c["sigma"], de, n, a) for a in alphas],
-               "certifiable_margin": gates.mde(alpha=first, power=per_clause, sigma=c["sigma"], n=n, design_effect=de)}
+               "n_required": _items_for(distance, c["sigma"], de, first, per_clause, clusters),
+               "power": [_power(distance, c["sigma"], de, n, a, clusters) for a in alphas],
+               "certifiable_margin": float((student.ppf(1 - first, df) + student.ppf(per_clause, df)) * se)}
         if c["role"] == "guard":
-            row["power_at_zero"] = _power(c["margin"], c["sigma"], de, n, first)
-            row["power_at_half_margin_loss"] = _power(c["margin"] / 2.0, c["sigma"], de, n, first)
+            row["power_at_zero"] = _power(c["margin"], c["sigma"], de, n, first, clusters)
+            row["power_at_half_margin_loss"] = _power(c["margin"] / 2.0, c["sigma"], de, n, first, clusters)
         out.append(row)
     joint = [math.prod(r["power"][k] for r in out) for k in range(len(alphas))]
-    return {"n": n, "per_clause_power": per_clause, "alphas": alphas, "clauses": out, "joint_power": joint,
-            "conclusive_expected": all(r["n_required"] <= n for r in out)}
+    return {"n": n, "clusters": clusters, "per_clause_power": per_clause, "alphas": alphas, "clauses": out,
+            "joint_power": joint, "conclusive_expected": all(r["n_required"] <= n for r in out)}
 
 
 def planned_clauses(rows: list[tuple], design_effect: float, mde: float) -> list[dict]:
@@ -201,8 +224,9 @@ def planned_clauses(rows: list[tuple], design_effect: float, mde: float) -> list
 
 
 _CLAUSE_KEYS = frozenset({"type", "metric", "direction", "margin", "alpha", "power", "planning_effect", "sigma_plan", "unit",
-                          "samples_per_item", "eval_seeds", "interval", "blocking", "name", "evaluator", "cluster_key"})
-_CLAUSE_REQUIRED = _CLAUSE_KEYS - {"cluster_key"}
+                          "samples_per_item", "eval_seeds", "interval", "blocking", "name", "evaluator", "cluster_key",
+                          "bootstrap_variant"})
+_CLAUSE_REQUIRED = _CLAUSE_KEYS - {"cluster_key", "bootstrap_variant"}   # the pack's cluster key, and the interval it brings
 
 
 def bootstrap_seed(item_set_hash: str) -> int:
@@ -232,6 +256,12 @@ def field_problems(reg: dict, planning_alpha: float) -> list[tuple[str, str]]:
         for key, value in want.items():
             if c.get(key) != value or type(c.get(key)) is not type(value):
                 out.append((f"{f}.{key}", f"{key} is {value!r} for this clause"))
+        # revision 33: clustered items are tested with the studentized cluster interval, unclustered ones (a pack that
+        # declares no cluster key) by item resampling with the gate's default interval
+        if (c.get("bootstrap_variant") == CLAUSE_INTERVAL) is not (c.get("cluster_key") is not None) or \
+                ("bootstrap_variant" in c and c["bootstrap_variant"] != CLAUSE_INTERVAL):
+            out.append((f"{f}.bootstrap_variant", f"a clause that resamples clusters has bootstrap_variant "
+                        f"{CLAUSE_INTERVAL!r} and one that does not has none"))
         if c.get("eval_seeds") != sup.get("eval_seeds"):
             out.append((f"{f}.eval_seeds", "every clause scores the same evaluation seeds"))
         seeds = c.get("eval_seeds")
