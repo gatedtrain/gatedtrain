@@ -27,6 +27,7 @@ MAX_GUARDS = 2                 # design 05 §18.13.4: one superiority clause and
 MIN_CLUSTERS = 30              # resampling fewer clusters gives intervals that are too short in the tail
 RESOLUTION_SHARE = 0.1         # a scorer's resolution must not exceed one tenth of the smallest margin it serves
 PLAN = "all_clauses_must_pass"
+BOOTSTRAP_REPLICATES = 10000   # the gate's bootstrap size: a registration's `bootstrap.replicates` is this, never the agent's
 PLANNED_ATTEMPTS = 3           # design 05 §18.13.4: the joint power of the first three attempts is stated (about three
                                # attempts fit the ledger of a sealed set, §18.5)
 REGISTERED_POWER = 0.8         # the power the registration plans for the whole conjunction (`sealed_eval.DEFAULT_POWER`)
@@ -112,11 +113,13 @@ def shape_problems(reg: Any) -> list[Problem]:
     return out
 
 
-def driver_status(status: str) -> str:
-    """The one of PASS, NOT_PASSED and CRASHED the driver is told for a combined status. FAIL, INCONCLUSIVE and MISSING
-    are not told apart: under the `and` precedence the combined status is a function of each clause (on a set too small
-    for the superiority clause a combined FAIL would mean that a guard failed)."""
-    return "PASS" if status == "PASS" else CRASHED if status == "MISSING" else NOT_PASSED
+def driver_status(status: str, crashed: bool = False) -> str:
+    """The one of PASS, NOT_PASSED and CRASHED the driver is told. FAIL, INCONCLUSIVE and a gate MISSING are not told apart
+    (a MISSING that is not a crash can only come from the keeper or from a registration, and under the `and` precedence it
+    would tell the clauses apart); only an attempt that crashed after the grant (`crashed`) is CRASHED."""
+    if crashed:
+        return CRASHED
+    return "PASS" if status == "PASS" else NOT_PASSED
 
 
 def first_clause(reg: dict) -> dict:
@@ -195,3 +198,56 @@ def planned_clauses(rows: list[tuple], design_effect: float, mde: float) -> list
         out.append({"name": name, "role": role, "type": "superiority" if sup else "non_inferiority", "margin": margin,
                     "planning_effect": margin + mde if sup else 0.0, "sigma": sigma, "design_effect": design_effect})
     return out
+
+
+_CLAUSE_KEYS = frozenset({"type", "metric", "direction", "margin", "alpha", "power", "planning_effect", "sigma_plan", "unit",
+                          "samples_per_item", "eval_seeds", "interval", "blocking", "name", "evaluator", "cluster_key"})
+_CLAUSE_REQUIRED = _CLAUSE_KEYS - {"cluster_key"}
+
+
+def bootstrap_seed(item_set_hash: str) -> int:
+    """The gate's bootstrap seed: the first eight hex digits of the item set hash (what `preregister` writes)."""
+    return int(item_set_hash.removeprefix("sha256:")[:8], 16)
+
+
+def field_problems(reg: dict, planning_alpha: float) -> list[tuple[str, str]]:
+    """AN-41: every field of a registration in the `clauses` form that the framework chooses is the
+    framework's, as `(field, message)` pairs. A clause has exactly the keys `preregister` writes (an extra `estimator` or
+    `bootstrap_variant` could make one clause MISSING for every candidate, which turned the combined status into an
+    oracle on the other clause, or choose the interval after a failure), the same evaluation seeds and sampling as the
+    superiority clause, the item unit, the cluster bootstrap, blocking, the planning alpha; and the bootstrap is the
+    gate's own size with the seed of the set hash (a few replicates make the test liberal)."""
+    out: list[tuple[str, str]] = []
+    clauses = reg["clauses"]
+    sup = clauses[0]
+    for i, c in enumerate(clauses):
+        f = f"registration.clauses[{i}]"
+        keys = set(c)
+        if not _CLAUSE_REQUIRED <= keys or not keys <= _CLAUSE_KEYS:
+            odd = sorted(keys - _CLAUSE_KEYS) or sorted(_CLAUSE_REQUIRED - keys)
+            out.append((f, f"a clause has exactly the fields preregister writes ({odd[0]!r} is not one of them or is missing)"))
+            continue
+        want = {"type": "superiority" if i == 0 else "non_inferiority", "unit": "item", "interval": "cluster_bootstrap",
+                "blocking": True, "alpha": planning_alpha}
+        for key, value in want.items():
+            if c.get(key) != value or type(c.get(key)) is not type(value):
+                out.append((f"{f}.{key}", f"{key} is {value!r} for this clause"))
+        if c.get("eval_seeds") != sup.get("eval_seeds"):
+            out.append((f"{f}.eval_seeds", "every clause scores the same evaluation seeds"))
+        seeds = c.get("eval_seeds")
+        if not (isinstance(seeds, list) and c.get("samples_per_item") == len(seeds)):
+            out.append((f"{f}.samples_per_item", "samples_per_item is the number of evaluation seeds"))
+    out += bootstrap_problems(reg)
+    return out
+
+
+def bootstrap_problems(reg: dict) -> list[tuple[str, str]]:
+    """The bootstrap of any registration the keeper takes under a project is the gate's own: 10,000
+    replicates and the seed of the item set hash, as `preregister` writes. An agent that picks few replicates makes the
+    test liberal (up to 4.3 times alpha_j at 100 replicates, simulated) and, with the seed, moves the interval."""
+    hash_ = (reg.get("eval_distribution") or {}).get("item_set_hash")
+    expect = {"replicates": BOOTSTRAP_REPLICATES, "seed": bootstrap_seed(hash_)} if isinstance(hash_, str) else None
+    if reg.get("bootstrap") == expect:
+        return []
+    return [("registration.bootstrap", f"the gate's bootstrap is {BOOTSTRAP_REPLICATES} replicates with the seed of the "
+             "item set hash")]

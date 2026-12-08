@@ -27,7 +27,7 @@ from test_an_guard_clauses import GUARD1, clause_rows, clustered_rows, confirm_c
 from test_an_keeper_intake import confirm_args, project_id
 from test_an_sampler_kinds import install
 from gatedtrain import gates
-from gatedtrain.ainative import scorers, sealed_eval, trust_stages
+from gatedtrain.ainative import guards, scorers, sealed_eval, trust_stages
 from gatedtrain.ainative.keeper import texts
 from gatedtrain.ainative.keeper.protocol import RefusedAfterSpend
 from gatedtrain.ainative.keeper.state import SCHEMA_ARM_RECORDS, KeeperState
@@ -124,6 +124,7 @@ class Scoring(unittest.TestCase):
     def reg(self, **kw) -> dict:
         reg = multi_registration(("g1",), margins=self.margins, cluster_key="spk", base_sha=arm(BASE)["sha256"], **kw)
         reg["eval_distribution"] = {**reg["eval_distribution"], "item_set_hash": self.sealed}
+        reg["bootstrap"] = {**reg["bootstrap"], "seed": guards.bootstrap_seed(self.sealed)}   # the seed of the real set
         reg["base_model"] = {**reg["base_model"], "scenario_pack": "guardpack", "generator": GENERATOR}
         return reg
 

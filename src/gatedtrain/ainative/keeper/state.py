@@ -2173,6 +2173,8 @@ class KeeperState:
                                    or doc.get("enrolment") is not None)
         if multi is None and regression is None and closing is None and doc.get("enrolment") is None:
             self._refuse_singular_on_declared_pack(reg)           # a campaign's own tests keep their single clauses
+            for field, message in guards.bootstrap_problems(reg):
+                raise _problem(guards.RULE, field, message, "build the registration with `preregister`")
         clause = reg.get("clause")
         if not isinstance(clause, dict):
             raise _problem("AN-7", "registration.clause", "the keeper takes a registration with one clause",
@@ -2329,6 +2331,8 @@ class KeeperState:
         if not (isinstance(evs, list) and len(evs) == len(reg["clauses"])):
             refuse("evaluators", "evaluators lists each clause's scorer, in the clauses' order",
                    "build the registration with `preregister`")
+        for field, message in guards.field_problems(reg, PLANNING_ALPHA):
+            refuse(field.removeprefix("registration."), message, "build the registration with `preregister`")
         names: list[str] = []
         for i, (c, ev) in enumerate(zip(reg["clauses"], evs)):
             found = scorers.spec_for_evaluator(ev) if isinstance(ev, dict) else None
@@ -3266,7 +3270,7 @@ class KeeperState:
                         "AN-8", "evaluate", f"the sealed evaluation failed after alpha was granted "
                         f"({type(exc).__name__}); the attempt settles as not passed", "check the keeper (its disk "
                         "and its scenario pack), then train a new candidate")]  # class name only: may hold an item
-                    settled = self._settle(att)
+                    settled = self._settle(att, crashed=True)
                     shown = {"settle": settled["settle"]} if rnd is not None else \
                         {"summary": settled["summary"], "settle": settled["settle"]}   # a round: no status
                     raise RefusedAfterSpend(problems, {**self._claim_response(settled), **shown}) from None
@@ -3535,7 +3539,7 @@ class KeeperState:
             "inference": list(att.get("inference") or []), "utc": utc})
         summary = signing.sign(self.key, "gate_summary", {
             **ident, "registration_hash": att["registration_hash"],
-            "status": guards.driver_status(status) if is_multi(full) else status, "alpha": alpha,
+            "status": guards.driver_status(status, crashed) if is_multi(full) else status, "alpha": alpha,
             "alpha_spent": row["cost"], "alpha_earned": row["earned"], "wealth_after": row["wealth_after"],
             "post_hoc": post_hoc})
         settle = signing.sign(self.key, "ledger_entry", {"entry": "settle", **ident, **row, "utc": utc})
@@ -4537,11 +4541,14 @@ class KeeperState:
                 "gpu_seconds": total, "gpu_hours": total / 3600.0}
 
     @staticmethod
-    def _report_status(status: str, post_hoc: bool, full: dict) -> str:
+    def _report_status(status: str, post_hoc: bool, full: dict, told: str | None = None) -> str:
         """The report's status: the effective status, and for a registration with guards the one of PASS, NOT_PASSED
-        and CRASHED the driver was told (the clause lines carry the detail)."""
+        and CRASHED the driver was told (`told`: the head attempt's signed summary status; the clause lines carry the
+        detail). A post hoc PASS is not a pass."""
         shown = sealed_eval.effective_status(status, post_hoc)
-        return guards.driver_status(shown) if is_multi(full) else shown
+        if not is_multi(full):
+            return shown
+        return told if told == guards.CRASHED else guards.driver_status(shown)
 
     def _build_report(self, project_id: str, rec: dict, atts: list[dict], mine: list[dict],
                       backend: dict | None = None) -> dict:
@@ -4577,7 +4584,8 @@ class KeeperState:
                      "keeper_mode": a["claim"]["record"].get("keeper_mode", keeper_mode)} for a in mine]
         extra = self._report_features(rec, full, reg_record, gate, keeper_mode)
         report = {"schema": SCHEMA_REPORT, "schema_version": REPORT_SCHEMA_VERSION,
-                "status": self._report_status(gate["status"], registration["post_hoc"], full),
+                "status": self._report_status(gate["status"], registration["post_hoc"], full,
+                                              head["summary"]["record"]["status"]),
                 "metric": {"scorer": clause.get("metric"), "unit": found[0].unit},
                 "n_sealed": power["n_sealed"],
                 "registration": registration,
