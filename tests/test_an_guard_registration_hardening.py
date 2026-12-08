@@ -374,16 +374,17 @@ class VerifyRunsTheFeatureCheckTest(CliProject, unittest.TestCase):
 
 
 class SignedLimitStatementsTest(unittest.TestCase):
-    """What the signed report says about the level matches what was measured for the implemented gate
-    (the simulation record): the clustered BCa interval, the measured range, no "about 1.25"."""
+    """What the signed report says about the level matches what was measured for the implemented interval
+    (design revision 33): the studentized cluster interval, its
+    measured range, the cells that were not measured, no "about 1.25"."""
 
-    def test_the_interval_limit_states_the_measured_range_of_the_implemented_gate(self):
+    def test_the_interval_limit_states_the_measured_range_of_the_studentized_interval(self):
         from gatedtrain.ainative.keeper import texts
         t = texts.LIMIT_GUARD_INTERVALS
         self.assertNotIn("1.25", t)
-        self.assertNotIn("percentile or BCa", t)
-        for part in ("BCa", "1.26 to 1.67", "38 clusters", "1.40 to 1.96", "30 clusters", "alpha_j", "not alpha_j",
-                     "simulation"):
+        self.assertNotIn("1.26 to 1.67", t)                      # the BCa figures are not this interval's
+        for part in ("studentized", "1.00 to 1.03", "30 and at 38 clusters", "0.96 to 1.23", "alpha_j", "simulation",
+                     "fewer than 30 clusters", "not measured"):
             self.assertIn(part, t)
 
     def test_no_text_in_the_code_or_the_docs_claims_about_1_25(self):
@@ -392,6 +393,113 @@ class SignedLimitStatementsTest(unittest.TestCase):
         for rel in ("src/gatedtrain/ainative/keeper/texts.py", "src/gatedtrain/ainative/report4.py",
                     "src/gatedtrain/ainative/sealed_eval.py", "src/gatedtrain/ainative/guards.py", "docs/ai-native.md"):
             self.assertNotIn("1.25 times", (root / rel).read_text(), rel)
+
+
+@skip_unless_linux
+class M4BindingTest(H2BindingAtEvaluateTest):
+    """The binding covers every field of a clause, not five: a second project that changes the evaluation seeds (or any
+    other clause field) after the first attempt must be post hoc."""
+
+    test_a_weaker_set_registered_before_the_first_attempt_cannot_be_evaluated_afterwards = None
+    test_the_same_set_in_a_second_project_is_evaluated = None
+    test_a_post_hoc_registration_of_another_set_is_still_evaluated = None
+
+    def test_other_evaluation_seeds_in_a_second_project_are_another_clause_set(self):
+        strong = self.state.register(self.pid, self.reg())["hash"]
+        self.state.gate(self.pid, self.state.evaluate(self.pid, strong, arm(BASE), arm(SAME))["attempt_id"])
+        pid2, reg2 = self.second_project(0.05)
+        for c in reg2["clauses"]:
+            c["eval_seeds"] = [21, 22]
+        reg2["sampler"] = dict(reg2["sampler"])
+        with self.assertRaises(Refused) as cm:
+            self.state.register(pid2, reg2)
+        self.assertEqual(cm.exception.problems[0].rule, "AN-41")
+        self.assertIn("clause set", cm.exception.problems[0].message)
+        reg2["post_hoc"] = True
+        self.assertTrue(self.state.register(pid2, reg2)["hash"])               # post hoc: allowed, cannot PASS
+
+    def test_the_clause_set_holds_every_field_of_every_clause(self):
+        from gatedtrain.ainative import guards
+        reg = self.reg()
+        base = guards.clause_set(reg)
+        for field, value in (("eval_seeds", [1, 2]), ("cluster_key", "other"), ("bootstrap_variant", "bca"),
+                             ("alpha", 0.1), ("unit", "x")):
+            other = self.reg()
+            other["clauses"][1][field] = value
+            with self.subTest(field):
+                self.assertNotEqual(guards.clause_set(other), base)
+
+
+class FollowUpStatementsTest(unittest.TestCase):
+    """What the signed report and the person's sentence say."""
+
+    def test_l1_the_limit_says_the_clusters_are_the_datas(self):
+        from gatedtrain.ainative.keeper import texts
+        self.assertIn("the data the user supplied", texts.LIMIT_GUARD_INTERVALS)
+        self.assertIn("cannot check", texts.LIMIT_GUARD_INTERVALS)
+
+    def test_l2_confirming_the_sentence_is_the_persons_acceptance_of_a_set_that_is_too_small(self):
+        from gatedtrain.ainative import guards
+        from gatedtrain.ainative.keeper import texts
+        from test_an_guard_planning import GUARD, SUP
+        small = texts.planning_sentence(guards.plan([SUP, GUARD], 50))
+        self.assertIn("By confirming this sentence the person accepts", small)
+        self.assertNotIn("By confirming this sentence", texts.planning_sentence(guards.plan([SUP, GUARD], 100000)))
+
+    def test_l3_a_clause_without_a_declared_resolution_says_so(self):
+        from gatedtrain.ainative import guards, report4
+        from test_an_guard_planning import GUARD, SUP
+        row = {"name": "a", "role": "guard", "scorer": "s", "unit": "u", "margin": 0.1, "status": "PASS", "effect": 0.2,
+               "ci_lower": 0.1, "ci_upper": 0.3, "ci_level": 0.9, "alpha": 0.02, "n_clusters": 30, "planned_power": 0.9,
+               "achieved_power": 0.9, "planning_sd": 0.1, "observed_sd": 0.1, "design_effect": 1.2}
+        report = {"guard_clauses": {"clauses": [row, {**row, "resolution": 0.01}], "cluster_key": "spk",
+                                    "min_clusters": 30, "planning": guards.plan([SUP, GUARD], 450)}}
+        lines = [x for x in report4.clause_lines(report) if x.startswith("- a ")]
+        self.assertIn("resolution not declared", lines[0])
+        self.assertIn("resolution 0.01", lines[1])
+        self.assertNotIn("not declared", lines[1])
+
+
+@skip_unless_linux
+class M2RealVersion4ReportTest(Scoring):
+    """`verify`'s schema-4 check against the keeper's own signed envelopes and its own version 4 report (not
+    stubs): accepted as written, refused when downgraded or when a field the headline depends on is removed."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_attempt(GOOD)
+        self.report = self.state.report(self.pid)["report"]["record"]
+        from gatedtrain.ainative import signing
+        self.by_sha = {signing.envelope_sha256(e): e for e in self.state.records(self.pid)}
+
+    def check(self, doc):
+        from gatedtrain.ainative import verify
+        verify._check_features(self.by_sha, "stages/report/report.json", doc)
+
+    def test_the_real_report_is_version_4_and_passes(self):
+        self.assertEqual(self.report["schema_version"], 4)
+        self.assertTrue(any(e["kind"] == "registration" for e in self.by_sha.values()))
+        self.check(self.report)
+
+    def test_a_downgrade_a_missing_feature_list_or_an_edited_limit_is_refused(self):
+        import copy
+        for name, mut in (("version 3", lambda r: r.update(schema_version=3)),
+                          ("no features", lambda r: r.pop("features")),
+                          ("wrong features", lambda r: r.update(features=["label_free"])),
+                          ("no qualifiers key", lambda r: r.update(qualifiers=[{"id": "x", "text": "y"}])),
+                          ("limit dropped", lambda r: r.update(known_limits=r["known_limits"][:-1])),
+                          ("limit edited", lambda r: r["known_limits"][-1].update(text="all is well"))):
+            doc = copy.deepcopy(self.report)
+            mut(doc)
+            with self.subTest(name), self.assertRaises(Refused) as cm:
+                self.check(doc)
+            self.assertEqual(cm.exception.problems[0].rule, "AN-14")
+
+    def test_the_markdown_the_driver_renders_is_the_one_verify_compares(self):
+        from gatedtrain.ainative import trust_stages
+        md = trust_stages.render_markdown(self.report)
+        self.assertIn("studentized cluster bootstrap interval", md)
+        self.assertEqual(md, trust_stages.render_markdown(self.report))
 
 
 if __name__ == "__main__":
