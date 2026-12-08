@@ -51,8 +51,8 @@ class EffectiveClustersTest(unittest.TestCase):
 
 
 @skip_unless_linux
-class RegisterRefusalTest(Scoring):
-    """The keeper's check at `register`, on the sealed set it holds."""
+class SealedHelpers(Scoring):
+    """Helpers: a project on a sealed set of given cluster sizes, and the problem a refused registration gives (no tests)."""
 
     def sealed_project(self, name: str, sizes: list[int]):
         raw = rows(sizes, name)
@@ -75,6 +75,11 @@ class RegisterRefusalTest(Scoring):
             self.state.register(pid, reg)
         self.assertEqual(self.state.alpha(pid), before)
         return cm.exception.problems[0]
+
+
+@skip_unless_linux
+class RegisterRefusalTest(SealedHelpers):
+    """The keeper's check at `register`, on the sealed set it holds."""
 
     def test_an_even_set_is_accepted(self):
         pid, reg, counts = self.sealed_project("even", [60] * 40)
@@ -123,6 +128,69 @@ class RegisterRefusalTest(Scoring):
         reg2["eval_distribution"] = reg["eval_distribution"]
         reg2["bootstrap"] = reg["bootstrap"]
         self.assertEqual(self.refusal(pid, reg2).message, first.message)
+
+
+class ClusterShareTest(unittest.TestCase):
+    """AN-41: no cluster of the sealed set may hold more than `guards.MAX_CLUSTER_SHARE` of the
+    items. The G_eff floor leaves sets in which one cluster holds 12% or more of the items, where the studentized interval is
+    still liberal (about 1.3 times alpha_j for the guard); the cap was chosen from a simulation of the gate.
+    """
+
+    def test_the_share_of_the_largest_cluster(self):
+        self.assertEqual(guards.max_cluster_share([10, 10, 10, 10]), 0.25)
+        self.assertAlmostEqual(guards.max_cluster_share([30, 5, 5]), 0.75)
+        self.assertEqual(guards.max_cluster_share([]), 0.0)
+        self.assertEqual(guards.max_cluster_share([7]), 1.0)
+
+    def test_the_constant_is_a_share_that_the_other_rules_allow(self):
+        self.assertTrue(1.0 / guards.MIN_CLUSTERS < guards.MAX_CLUSTER_SHARE < 0.5)
+        # a set at the cap with the rest even can still meet the effective-cluster floor, so the cap is not vacuous
+        rest = (1 - guards.MAX_CLUSTER_SHARE)
+        self.assertGreater(1 / (guards.MAX_CLUSTER_SHARE ** 2 + rest ** 2 / 60), guards.MIN_EFFECTIVE_CLUSTERS)
+
+
+@skip_unless_linux
+class ShareRefusalTest(SealedHelpers):
+    """The keeper's check at `register` on the sealed set it holds: after the count rule and the effective-cluster rule."""
+
+    def big_cluster_sizes(self, share: float, others: int = 80, per_other: int = 20) -> list[int]:
+        """A set in which one cluster holds `share` of the rows and the rest are even: enough clusters, G_eff far above 25."""
+        total = others * per_other
+        return [round(share * total / (1 - share))] + [per_other] * others
+
+    def sealed_share(self, counts):
+        return guards.max_cluster_share(counts)
+
+    def test_a_set_whose_largest_cluster_is_over_the_cap_is_refused_although_the_other_rules_pass_it(self):
+        pid, reg, counts = self.sealed_project("big", self.big_cluster_sizes(guards.MAX_CLUSTER_SHARE + 0.04, 100, 15))
+        self.assertGreaterEqual(len(counts), guards.MIN_CLUSTERS)
+        self.assertGreaterEqual(guards.effective_clusters(counts), guards.MIN_EFFECTIVE_CLUSTERS)
+        self.assertGreater(self.sealed_share(counts), guards.MAX_CLUSTER_SHARE)
+        p = self.refusal(pid, reg)
+        self.assertEqual((p.rule, p.field), ("AN-41", "registration.clauses[0].cluster_key"))
+        self.assertIn("share", p.message)
+
+    def test_a_set_under_the_cap_is_accepted(self):
+        pid, reg, counts = self.sealed_project("fits", self.big_cluster_sizes(guards.MAX_CLUSTER_SHARE - 0.05))
+        self.assertLessEqual(self.sealed_share(counts), guards.MAX_CLUSTER_SHARE)
+        self.assertTrue(self.state.register(pid, reg)["hash"])
+
+    def test_the_refusal_is_count_free_and_one_text_for_every_such_set(self):
+        a_pid, a_reg, a_counts = self.sealed_project("sA", self.big_cluster_sizes(guards.MAX_CLUSTER_SHARE + 0.04, 100, 15))
+        b_pid, b_reg, b_counts = self.sealed_project("sB", self.big_cluster_sizes(guards.MAX_CLUSTER_SHARE + 0.035, 90, 20))
+        a, b = self.refusal(a_pid, a_reg), self.refusal(b_pid, b_reg)
+        self.assertNotEqual(max(a_counts), max(b_counts))
+        self.assertEqual((a.rule, a.field, a.message, a.fix), (b.rule, b.field, b.message, b.fix))
+        numbers = set(re.findall(r"\d+(?:\.\d+)?", a.message + " " + a.fix))
+        allowed = {f"{guards.MAX_CLUSTER_SHARE * 100:g}", str(guards.MIN_EFFECTIVE_CLUSTERS), str(guards.MIN_CLUSTERS)}
+        self.assertLessEqual(numbers, allowed)
+        for sealed_number in (len(a_counts), max(a_counts), round(self.sealed_share(a_counts) * 100)):
+            self.assertNotIn(str(sealed_number), numbers - allowed)
+
+    def test_a_set_that_fails_the_effective_cluster_rule_gets_that_refusal_not_this_one(self):
+        pid, reg, counts = self.sealed_project("both", [800, 800, 800] + [40] * 37)
+        self.assertGreater(self.sealed_share(counts), guards.MAX_CLUSTER_SHARE)
+        self.assertIn("effective", self.refusal(pid, reg).message)
 
 
 if __name__ == "__main__":

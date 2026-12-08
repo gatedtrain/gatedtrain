@@ -265,10 +265,9 @@ def _size_chunk(args):
     while done < sets:
         sizes = sim_sizes(rng, g, law)
         s = sizes.astype(float)
-        if law != "dir4" and float(s.sum() ** 2 / np.sum(s ** 2)) < guards.MIN_EFFECTIVE_CLUSTERS:
-            continue                                  # a refused registration
-        if float(s.sum() ** 2 / np.sum(s ** 2)) < guards.MIN_EFFECTIVE_CLUSTERS:
-            continue
+        if guards.effective_clusters(s) < guards.MIN_EFFECTIVE_CLUSTERS or \
+                guards.max_cluster_share(s) > guards.MAX_CLUSTER_SHARE:
+            continue                                  # a refused registration: the keeper's three rules on the sealed set
         idx = np.repeat(np.arange(g), sizes)
         labels = [f"s{i}" for i in idx]
         rho = min((DE - 1.0) / (float(np.sum(s ** 2)) / N - 1.0), 0.95)
