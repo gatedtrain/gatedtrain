@@ -122,6 +122,21 @@ class VariantTest(unittest.TestCase):
         other = run(clause(variant="percentile"), diffs, labels)
         self.assertNotAlmostEqual(other["achieved_power"], want, places=6)             # the normal approximation
 
+    def test_the_gates_power_counts_the_effective_not_the_nominal_clusters(self):
+        """Uneven cluster sizes: G_eff is well below the count, and the gate's `achieved_power` follows G_eff."""
+        sizes = [60, 20, 10, 10, 5, 5, 5, 5, 3, 3, 2, 2]
+        labels = [f"c{i}" for i, m in enumerate(sizes) for _ in range(m)]
+        rng = np.random.default_rng(2)
+        diffs = 0.03 + rng.normal(0, 0.05, len(labels))
+        out = run(clause(), diffs, labels)
+        geff = gates.effective_clusters(sizes)
+        self.assertLess(geff, 6)                                           # 12 clusters, about 3.5 effective ones
+        se = out["sd_diff"] * math.sqrt(out["design_effect"] / out["n_items"])
+        self.assertAlmostEqual(out["achieved_power"], gates.studentized_power(out["margin"], se, out["alpha"], geff),
+                               places=12)
+        self.assertNotAlmostEqual(out["achieved_power"], gates.studentized_power(out["margin"], se, out["alpha"], 12.0),
+                                  places=3)
+
     def test_it_needs_clusters_and_the_mean_estimator(self):
         diffs, labels = small()
         with self.assertRaises(ValueError):
