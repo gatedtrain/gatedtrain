@@ -130,12 +130,15 @@ def first_clause(reg: dict) -> dict:
 
 def clause_set(reg: dict) -> list:
     """The clause set of a registration, which is bound to its sealed set at the first attempt (AN-41): per clause the
-    role, name, evaluator entry (id, manifest hash, parameters), direction and margin, the superiority clause first.
-    A singular registration is the one superiority clause."""
+    role, name, evaluator entry (id, manifest hash, parameters), direction and margin, the superiority clause first, and
+ every field of the clause, then the bootstrap and the sampler: a second project may not change the
+    evaluation seeds, the clusters, the interval or the sampler without being post hoc. A singular registration is the one
+    superiority clause."""
     evs = reg.get("evaluators") or []
     clauses = reg["clauses"] if "clauses" in reg and "clause" not in reg else [reg.get("clause") or {}]
-    return [["superiority" if i == 0 else "guard", c.get("name", "superiority"), evs[i] if i < len(evs) else None,
-             c.get("direction"), c.get("margin")] for i, c in enumerate(clauses)]
+    rows: list = [["superiority" if i == 0 else "guard", c.get("name", "superiority"), evs[i] if i < len(evs) else None,
+                   c.get("direction"), c.get("margin"), c] for i, c in enumerate(clauses)]
+    return [*rows, ["bootstrap", reg.get("bootstrap")], ["sampler", reg.get("sampler")]]
 
 
 def attempt_alphas(attempts: int = PLANNED_ATTEMPTS) -> list[float]:
