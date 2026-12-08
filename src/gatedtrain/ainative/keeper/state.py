@@ -2409,6 +2409,13 @@ class KeeperState:
                        f"registration with guards needs an effective number of clusters, (sum of sizes) squared over the sum of "
                        f"squared sizes, of at least {guards.MIN_EFFECTIVE_CLUSTERS}",
                        "take in data whose clusters are more even in size, or more clusters")
+            if guards.max_cluster_share(sizes.values()) > guards.MAX_CLUSTER_SHARE:
+                # The owner's cap (2026-12-08) on the largest cluster. The same discipline as the refusal above: one text for
+                # every failing set, naming the rule's constant and no number taken from the sealed set (not the largest
+                # cluster's size or share, not the count). A set that also fails the effective-cluster rule gets that refusal.
+                refuse("clauses[0].cluster_key", f"one cluster of the sealed set holds too large a share of the items: a "
+                       f"registration with guards allows no cluster more than {guards.MAX_CLUSTER_SHARE * 100:g}% of them",
+                       "take in data whose clusters are more even in size, or split the largest cluster")
         return {**{k: v for k, v in reg.items() if k not in ("clauses", "evaluators", "multiplicity", "sigma_pilot")},
                 "clause": reg["clauses"][0], "evaluators": [evs[0]], "multiplicity": {"plan": "single_gate",
                                                                                       "family": None},

@@ -28,6 +28,10 @@ MIN_CLUSTERS = 30              # resampling fewer clusters gives intervals that 
 MIN_EFFECTIVE_CLUSTERS = 25    # G_eff = (sum m)^2 / sum m^2 of the sealed set
                                # is at least this, on top of `MIN_CLUSTERS`; with uneven cluster sizes the studentized interval is
                                # liberal (1.3 to 3.1 times alpha_j at G_eff 8 to 15), at about alpha_j from 25 (simulated)
+MAX_CLUSTER_SHARE = 0.12       # no cluster of the sealed set holds more than this share of the
+                               # items, on top of the two rules above. Chosen from the through-the-gate simulation of
+                               # simulated through the gate: up to 14% the size is 0.9 to 1.3 times alpha_j
+                               # (pooled 0.95 to 1.17), from 14% it reaches 1.25 to 1.7; 12% is the loosest tested cap under that
 RESOLUTION_SHARE = 0.1         # a scorer's resolution must not exceed one tenth of the smallest margin it serves
 PLAN = "all_clauses_must_pass"
 CLAUSE_INTERVAL = "studentized"   # design revision 33: the interval of every clause of a guard registration
@@ -240,6 +244,13 @@ def effective_clusters(sizes) -> float:
     """The effective number of clusters of items grouped into clusters of the given sizes: (sum m)^2 / sum m^2 (see
     `gates.effective_clusters`)."""
     return gates.effective_clusters(sizes)
+
+
+def max_cluster_share(sizes) -> float:
+    """The share of the items that the largest cluster holds; 0 for no clusters."""
+    sizes = [float(m) for m in sizes]
+    total = sum(sizes)
+    return max(sizes) / total if total > 0 else 0.0
 
 
 def bootstrap_seed(item_set_hash: str) -> int:
