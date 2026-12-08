@@ -378,13 +378,15 @@ class SignedLimitStatementsTest(unittest.TestCase):
     (design revision 33): the studentized cluster interval, its
     measured range, the cells that were not measured, no "about 1.25"."""
 
-    def test_the_interval_limit_states_the_measured_range_of_the_studentized_interval(self):
+    def test_the_interval_limit_states_the_measured_range_under_the_registration_rule(self):
         from gatedtrain.ainative.keeper import texts
         t = texts.LIMIT_GUARD_INTERVALS
         self.assertNotIn("1.25", t)
-        self.assertNotIn("1.26 to 1.67", t)                      # the BCa figures are not this interval's
-        for part in ("studentized", "1.00 to 1.03", "30 and at 38 clusters", "0.96 to 1.23", "alpha_j", "simulation",
-                     "fewer than 30 clusters", "not measured"):
+        self.assertNotIn("1.00 to 1.03", t)                      # the figures of the first, even-cluster simulation
+        self.assertNotIn("so the level of the conjunction is about alpha_j", t)
+        for part in ("studentized", "effective number of clusters", "at least 25", "144,000 sets", "0.9 to 1.4",
+                     "about 1.1 on average", "12% or more", "1.3", "heavy-tailed", "1.65", "alpha_j", "simulation",
+                     "fewer than 30 clusters", "not measured", "the data the user supplied"):
             self.assertIn(part, t)
 
     def test_no_text_in_the_code_or_the_docs_claims_about_1_25(self):
@@ -418,6 +420,18 @@ class M4BindingTest(H2BindingAtEvaluateTest):
         reg2["post_hoc"] = True
         self.assertTrue(self.state.register(pid2, reg2)["hash"])               # post hoc: allowed, cannot PASS
 
+    def test_another_sampler_in_a_second_project_is_another_clause_set(self):
+        """The sampler is bound with the clauses (design rev. 33 absorbs this)."""
+        strong = self.state.register(self.pid, self.reg())["hash"]
+        self.state.gate(self.pid, self.state.evaluate(self.pid, strong, arm(BASE), arm(SAME))["attempt_id"])
+        pid2, reg2 = self.second_project(0.05)
+        reg2["sampler"] = {**reg2["sampler"], "temperature": 0.5}
+        with self.assertRaises(Refused) as cm:
+            self.state.register(pid2, reg2)
+        self.assertIn("clause set", cm.exception.problems[0].message)
+        reg2["post_hoc"] = True
+        self.assertTrue(self.state.register(pid2, reg2)["hash"])
+
     def test_the_clause_set_holds_every_field_of_every_clause(self):
         from gatedtrain.ainative import guards
         reg = self.reg()
@@ -428,6 +442,39 @@ class M4BindingTest(H2BindingAtEvaluateTest):
             other["clauses"][1][field] = value
             with self.subTest(field):
                 self.assertNotEqual(guards.clause_set(other), base)
+
+
+@skip_unless_linux
+class A7UntestedBranchesTest(Scoring):
+    """The campaign exemption of the superiority-only refusal and the CRASHED branch of the report status."""
+
+    def test_an_enrolled_round_project_is_not_held_to_the_singular_form_refusal(self):
+        """A campaign's own tests keep their single clauses: the refusal of the singular form on a pack that declares guards or a
+        cluster key does not apply to an enrolled round project (it is refused for other reasons, never for that one)."""
+        doc = {"sealed_id": self.sealed, "enrolment": {"campaign_id": "c"}, "project_id": self.pid}
+        try:
+            self.state._check_registration(doc, {}, singular(self.reg()))
+        except Refused as exc:
+            for p in exc.problems:
+                self.assertNotIn("declares guards or a cluster key", p.message)
+
+    def test_an_ordinary_project_is_held_to_it(self):
+        doc = {"sealed_id": self.sealed, "enrolment": None, "project_id": self.pid}
+        with self.assertRaises(Refused) as cm:
+            self.state._check_registration(doc, {}, singular(self.reg()))
+        self.assertIn("declares guards or a cluster key", cm.exception.problems[0].message)
+
+    def test_the_report_status_of_a_crashed_head_attempt_is_crashed(self):
+        from gatedtrain import gates
+        from gatedtrain.ainative.keeper.state import KeeperState
+        multi = {"clauses": [{}, {}]}
+        status = KeeperState._report_status
+        self.assertEqual(status(gates.MISSING, False, multi, "CRASHED"), "CRASHED")        # a crash after the grant
+        self.assertEqual(status(gates.MISSING, False, multi, "NOT_PASSED"), "NOT_PASSED")  # a gate MISSING is not a crash
+        self.assertEqual(status(gates.PASS, False, multi, "PASS"), "PASS")
+        self.assertEqual(status(gates.PASS, True, multi, "PASS"), "NOT_PASSED")            # a post hoc PASS is not a pass
+        self.assertEqual(status(gates.FAIL, False, multi), "NOT_PASSED")
+        self.assertEqual(status(gates.FAIL, False, {"clause": {}}), gates.FAIL)             # a single clause keeps its status
 
 
 class FollowUpStatementsTest(unittest.TestCase):
