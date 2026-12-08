@@ -78,10 +78,11 @@ class DriverSeesThreeStatuses(Scoring):
 
     def test_the_statuses_are_pass_not_passed_and_crashed_only(self):
         self.assertEqual(self.visible(GOOD)["gate"]["summary"]["record"]["status"], "PASS")
-        self.assertEqual({guards.driver_status(s) for s in ("PASS", "FAIL", "INCONCLUSIVE", "MISSING")},
-                         {"PASS", "NOT_PASSED", "CRASHED"})
+        self.assertEqual({guards.driver_status(s, crashed) for s in ("PASS", "FAIL", "INCONCLUSIVE", "MISSING")
+                          for crashed in (False, True)}, {"PASS", "NOT_PASSED", "CRASHED"})
         self.assertEqual(guards.driver_status("FAIL"), guards.driver_status("INCONCLUSIVE"))
-        self.assertEqual(guards.driver_status("MISSING"), "CRASHED")
+        self.assertEqual(guards.driver_status("MISSING"), "NOT_PASSED")
+        self.assertEqual(guards.driver_status("MISSING", crashed=True), "CRASHED")
 
     def crash(self, candidate: dict):
         h = self.state.register(self.pid, self.reg())["hash"]
