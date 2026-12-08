@@ -115,6 +115,7 @@ class PlanningSentenceTest(unittest.TestCase):
     def test_it_says_which_interval_and_how_many_clusters_the_figures_are_for(self):
         text = texts.planning_sentence(guards.plan([SUP, GUARD], 450))
         self.assertIn("studentized cluster interval at 25 effective clusters", text)
+        self.assertIn("lower bound of the power", text)
         self.assertIn("100 effective clusters", texts.planning_sentence(guards.plan([SUP, GUARD], 450, clusters=100)))
 
     def test_a_set_too_small_says_so(self):
