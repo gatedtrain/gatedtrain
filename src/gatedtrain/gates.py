@@ -661,11 +661,13 @@ def _ratio_bca(num_b: np.ndarray, den_b: np.ndarray, num_c: np.ndarray, den_c: n
 
 
 BOOTSTRAP_VARIANTS = ("bca", "percentile", "studentized")
-# The share of a studentized bound's G - 1 clusters that its t quantile counts as degrees of freedom, fitted to the simulation
-# of the simulation record (30 and 38 clusters, uneven Dirichlet(4) cluster sizes, the
-# recipe's guard): 0.5 reproduces the simulated power within 0.01, 1.0 is 0.03 to 0.05 too high. A planning constant, not a
-# test setting: the gate's own interval does not use it.
-STUDENTIZED_DF_SHARE = 0.5
+# The share of a studentized bound's K - 1 effective clusters (K = G_eff = (sum m)^2 / sum m^2) that its t quantile counts as
+# degrees of freedom in power and MDE. Fitted on three cluster-size laws (Dirichlet 4 at 30 and 38 clusters, lognormal 0.7 at 45)
+# and VALIDATED on other laws, numbers of clusters and seeds (lognormal 0.7 at 38, lognormal 1 at 45 and 60, three huge clusters,
+# Pareto, Dirichlet 4 at 50): the largest |model - gate| over the validation cells is 0.019 (rmse 0.009; the Monte Carlo se of a
+# cell is 0.005); the earlier 0.5 on the clusters' count was out by up to 0.058 one-sidedly.
+# A planning constant, not a test setting: the gate's own interval does not use it.
+STUDENTIZED_DF_SHARE = 0.85
 
 
 def _cluster_value_ok(v: Any) -> bool:
@@ -744,13 +746,21 @@ def _studentized_bounds_p(theta: float, se: float, t: np.ndarray, *, alpha: floa
     return lower, upper, max(count / len(t), 1.0 / (len(t) + 1)), count == 0
 
 
-def studentized_df(clusters: int) -> float:
+def effective_clusters(sizes) -> float:
+    """The effective number of clusters, (sum m)^2 / sum m^2 over the clusters' item counts: the count for equal sizes, less as
+    a few clusters hold most of the items; 0 for none."""
+    sizes = [float(m) for m in sizes]
+    total = sum(sizes)
+    return total * total / sum(m * m for m in sizes) if total > 0 else 0.0
+
+
+def studentized_df(clusters: float) -> float:
     """The degrees of freedom of the t quantile that stands for the studentized bound in power and MDE: a share of the
-    clusters' G - 1 (`STUDENTIZED_DF_SHARE`)."""
-    return max(1.0, (int(clusters) - 1) * STUDENTIZED_DF_SHARE)
+    effective clusters' K - 1 (`STUDENTIZED_DF_SHARE`)."""
+    return max(1.0, (float(clusters) - 1.0) * STUDENTIZED_DF_SHARE)
 
 
-def studentized_power(distance: float, se: float, alpha: float, clusters: int) -> float:
+def studentized_power(distance: float, se: float, alpha: float, clusters: float) -> float:
     """The planned power of a studentized bound: P(T' > t_(1-alpha)) for a noncentral t with `studentized_df(clusters)`
     degrees of freedom and noncentrality distance / se (the normal-approximation power is 0.04 to 0.1 too high at 30
     clusters, simulated)."""
@@ -775,7 +785,7 @@ def _cluster_design_effect(values: np.ndarray, labels: list, ckeys: list) -> flo
 
 
 def _power_and_mde(clause: dict, *, sd: float | None, sd_zero: bool, n: int, alpha: float, power_target: float,
-                   de: float = 1.0, clusters: int | None = None) -> tuple[float | None, float | None]:
+                   de: float = 1.0, clusters: float | None = None) -> tuple[float | None, float | None]:
     """Achieved power at the registered planning effect and the observed MDE (05 section 3.6; R10A-1)."""
     if sd is None:
         return None, None
@@ -1004,7 +1014,8 @@ def evaluate_items(clause: dict, baseline: dict, candidate: dict, *, items, seed
     sd_zero = sd is not None and zero_width
     achieved_power, observed_mde = _power_and_mde(clause, sd=sd, sd_zero=sd_zero, n=n, alpha=alpha,
                                                   power_target=power_target, de=de,
-                                                  clusters=len(ckeys) if variant == "studentized" and ckeys else None)
+                                                  clusters=effective_clusters(_cluster_counts(labels, ckeys))
+                                                  if variant == "studentized" and ckeys else None)
     underpowered = achieved_power is None or achieved_power < power_target
     if plan is not None:
         n_req = plan.get("n_required")
