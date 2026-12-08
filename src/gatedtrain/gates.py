@@ -462,7 +462,8 @@ def evaluate(clause: dict, baseline: dict, candidate: dict, *, plan: dict | None
                                                    n_boot=n_boot)
 
     achieved_power, observed_mde = _power_and_mde(clause, sd=sd, sd_zero=sd_zero, n=n, alpha=alpha,
-                                                  power_target=power_target, de=de)
+                                                  power_target=power_target, de=de,
+                                                  clusters=len(ckeys) if variant == "studentized" and ckeys else None)
 
     # 05 section 3.6: underpowered when achieved power < target (04:102, 05:82), when n < n_required
     # (plan), or when power cannot be computed, so a non-rejection is INCONCLUSIVE, never FAIL (05:82).
@@ -660,7 +661,12 @@ def _ratio_bca(num_b: np.ndarray, den_b: np.ndarray, num_c: np.ndarray, den_c: n
     return boots, z0, a
 
 
-BOOTSTRAP_VARIANTS = ("bca", "percentile")
+BOOTSTRAP_VARIANTS = ("bca", "percentile", "studentized")
+# The share of a studentized bound's G - 1 clusters that its t quantile counts as degrees of freedom, fitted to the simulation
+# of the simulation record (30 and 38 clusters, uneven Dirichlet(4) cluster sizes, the
+# recipe's guard): 0.5 reproduces the simulated power within 0.01, 1.0 is 0.03 to 0.05 too high. A planning constant, not a
+# test setting: the gate's own interval does not use it.
+STUDENTIZED_DF_SHARE = 0.5
 
 
 def _cluster_value_ok(v: Any) -> bool:
@@ -704,6 +710,57 @@ def _cluster_mean_parts(diffs: np.ndarray, labels: list, ckeys: list, *, theta: 
     return boots, z0, a
 
 
+def _studentized_parts(diffs: np.ndarray, labels: list, ckeys: list, *, seed: int,
+                       n_boot: int) -> tuple[float, float, np.ndarray]:
+    """The studentized cluster bootstrap of the mean paired difference (design revision 33):
+    `(theta_hat, se_hat, t*)` where `se` is the cluster-robust standard error G/(G-1) * sum_g (S_g - theta * m_g)^2 over
+    the item count, and `t*` = (theta* - theta_hat) / se* over `n_boot` resamples of the clusters (with replacement, both
+    arms together, clusters in sorted order). A replicate whose se* is 0 (the drawn clusters are all alike) has t* 0 when
+    theta* = theta_hat and an infinite t* otherwise, so it never shortens the bound."""
+    sums, counts = _cluster_sums(diffs, labels, ckeys), _cluster_counts(labels, ckeys).astype(np.float64)
+    g = len(ckeys)
+    theta = float(sums.sum() / counts.sum())
+    se = math.sqrt(g / (g - 1.0) * float(np.sum((sums - theta * counts) ** 2))) / float(counts.sum())
+    rng = np.random.default_rng(seed)
+    draws = rng.multinomial(g, np.full(g, 1.0 / g), size=n_boot).astype(np.float64)
+    tot = draws @ counts
+    theta_b = draws @ sums / tot
+    var_b = g / (g - 1.0) * np.sum(draws * (sums - theta_b[:, None] * counts) ** 2, axis=1) / tot**2
+    delta = theta_b - theta
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = np.where(var_b > 0.0, delta / np.sqrt(var_b), np.where(delta == 0.0, 0.0, np.sign(delta) * np.inf))
+    return theta, se, t
+
+
+def _studentized_bounds_p(theta: float, se: float, t: np.ndarray, *, alpha: float, hypothesis: str,
+                          margin: float) -> tuple[float, float, float, bool]:
+    """`(lower, upper, p_value, at_floor)` of the studentized interval: the bounds theta - q_(1-alpha)(t*) se and
+    theta - q_alpha(t*) se (order statistics, so a pass is exactly p < alpha) and the one-sided p-value
+    P*(t* >= (theta - null) / se) for H0: Delta <= null (null = margin; -margin for non-inferiority), floored at
+    1/(B+1)."""
+    lower = theta - float(np.quantile(t, 1.0 - alpha, method="inverted_cdf")) * se
+    upper = theta - float(np.quantile(t, alpha, method="inverted_cdf")) * se
+    null = margin if hypothesis == "superiority" else -margin
+    count = int(np.sum(t >= (theta - null) / se))
+    return lower, upper, max(count / len(t), 1.0 / (len(t) + 1)), count == 0
+
+
+def studentized_df(clusters: int) -> float:
+    """The degrees of freedom of the t quantile that stands for the studentized bound in power and MDE: a share of the
+    clusters' G - 1 (`STUDENTIZED_DF_SHARE`)."""
+    return max(1.0, (int(clusters) - 1) * STUDENTIZED_DF_SHARE)
+
+
+def studentized_power(distance: float, se: float, alpha: float, clusters: int) -> float:
+    """The planned power of a studentized bound: P(T' > t_(1-alpha)) for a noncentral t with `studentized_df(clusters)`
+    degrees of freedom and noncentrality distance / se (the normal-approximation power is 0.04 to 0.1 too high at 30
+    clusters, simulated)."""
+    from scipy.stats import nct, t as student
+
+    df = studentized_df(clusters)
+    return float(nct.sf(student.ppf(1.0 - alpha, df), df, distance / se))
+
+
 def _cluster_design_effect(values: np.ndarray, labels: list, ckeys: list) -> float:
     """Observed design effect of a clustered clause (05 section 3.6, R18-3): the cluster-robust variance of the mean
     of the per-item values, G/(G-1) * sum_g (S_g - mean * m_g)^2 / n^2, over the item-level variance sd^2 / n;
@@ -719,13 +776,19 @@ def _cluster_design_effect(values: np.ndarray, labels: list, ckeys: list) -> flo
 
 
 def _power_and_mde(clause: dict, *, sd: float | None, sd_zero: bool, n: int, alpha: float, power_target: float,
-                   de: float = 1.0) -> tuple[float | None, float | None]:
+                   de: float = 1.0, clusters: int | None = None) -> tuple[float | None, float | None]:
     """Achieved power at the registered planning effect and the observed MDE (05 section 3.6; R10A-1)."""
     if sd is None:
         return None, None
     margin, theta = float(clause["margin"]), float(clause["planning_effect"])
     observed_mde = mde(alpha=alpha, power=power_target, sigma=sd, n=n, design_effect=de)
     d = planning_distance(clause)
+    if clusters is not None and d is not None and not sd_zero and sd > 0:      # a studentized bound: its t quantile
+        from scipy.stats import t as student
+        df = studentized_df(clusters)
+        se = sd * math.sqrt(de / n)
+        return (studentized_power(d, se, alpha, clusters),
+                float((student.ppf(1 - alpha, df) + student.ppf(power_target, df)) * se))
     if d is None:                                              # equivalence, TOST (05 section 3.6)
         if sd_zero:
             return (1.0 if margin > abs(theta) else 0.0), observed_mde      # G-13: limit of the formula
@@ -771,7 +834,10 @@ def evaluate_items(clause: dict, baseline: dict, candidate: dict, *, items, seed
     clusters' sums; BCa uses the leave-one-cluster-out jackknife; fewer than two clusters is a zero-width interval;
     power and MDE use the observed design effect (cluster-robust variance over the item variance, at least 1).
     `bootstrap_variant: percentile` takes the plain (alpha, 1 - alpha) quantiles of the replicates (BCa with
-    z0 = a = 0) and the p-value G(null). Without either field the result is the revision 11 result, key for key.
+    z0 = a = 0) and the p-value G(null). `bootstrap_variant: studentized` (design revision 33; clusters, the mean
+    estimator, superiority or non-inferiority) takes the bound theta - q_(1-alpha)(t*) se of the cluster bootstrap-t and the
+    p-value P*(t* >= (theta - null) / se); its power and MDE use a t quantile on `studentized_df`. Without either field the
+    result is the revision 11 result, key for key.
 
     Raises ValueError for a repeated ID in `items` (R11A-27) and for a constraint clause (R12A-20).
     """
@@ -802,6 +868,9 @@ def evaluate_items(clause: dict, baseline: dict, candidate: dict, *, items, seed
     if variant not in BOOTSTRAP_VARIANTS:
         raise ValueError(f"unknown bootstrap_variant {variant!r}")
     cluster_key = clause.get("cluster_key")
+    if variant == "studentized" and (cluster_key is None or ratio or hypothesis == "equivalence"):
+        raise ValueError("bootstrap_variant studentized needs a cluster_key, the mean estimator and a superiority or "
+                         "non-inferiority clause")
     if cluster_key is not None:
         # R18-3: the cluster of every registered item, read from the item set by the caller.
         if not isinstance(clusters, dict) or any(it not in clusters for it in item_list):
@@ -915,14 +984,23 @@ def evaluate_items(clause: dict, baseline: dict, candidate: dict, *, items, seed
             else:
                 if ckeys is not None:
                     de = _cluster_design_effect(diffs, labels, ckeys)
-                    boots, z0, a = _cluster_mean_parts(diffs, labels, ckeys, theta=delta_hat, seed=seed,
-                                                       n_boot=n_boot)
+                if variant == "studentized":                    # design revision 33: the cluster bootstrap-t
+                    theta, se_hat, t_star = _studentized_parts(diffs, labels, ckeys, seed=seed, n_boot=n_boot)
+                    if se_hat > 0.0:
+                        lower, upper, p_value, p_value_at_floor = _studentized_bounds_p(
+                            theta, se_hat, t_star, alpha=alpha, hypothesis=hypothesis, margin=margin)
+                    else:
+                        zero_width, lower, upper, p_value, p_value_at_floor = True, delta_hat, delta_hat, None, False
                 else:
-                    boots, z0, a = _bca_parts(diffs, seed=seed, n_boot=n_boot)
-                if variant == "percentile":
-                    z0, a = 0.0, 0.0                            # R18-4: plain quantiles
-                lower, upper = _bca_bounds(boots, z0, a, alpha=alpha)
-                p_value, p_value_at_floor = _bca_p_detail(boots, z0, a, hypothesis=hypothesis, margin=margin)
+                    if ckeys is not None:
+                        boots, z0, a = _cluster_mean_parts(diffs, labels, ckeys, theta=delta_hat, seed=seed,
+                                                           n_boot=n_boot)
+                    else:
+                        boots, z0, a = _bca_parts(diffs, seed=seed, n_boot=n_boot)
+                    if variant == "percentile":
+                        z0, a = 0.0, 0.0                        # R18-4: plain quantiles
+                    lower, upper = _bca_bounds(boots, z0, a, alpha=alpha)
+                    p_value, p_value_at_floor = _bca_p_detail(boots, z0, a, hypothesis=hypothesis, margin=margin)
     out["design_effect"] = de
     sd_zero = sd is not None and zero_width
     achieved_power, observed_mde = _power_and_mde(clause, sd=sd, sd_zero=sd_zero, n=n, alpha=alpha,

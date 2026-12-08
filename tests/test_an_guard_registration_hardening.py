@@ -30,7 +30,7 @@ def pack_with(**attrs):
 def singular(reg: dict) -> dict:
     """The superiority-only form of a multi registration (what an agent that skips the guards registers)."""
     single = {k: v for k, v in reg.items() if k not in ("clauses", "multiplicity")}
-    single["clause"] = {k: v for k, v in reg["clauses"][0].items() if k not in ("name", "evaluator", "cluster_key")}
+    single["clause"] = {k: v for k, v in reg["clauses"][0].items() if k not in ("name", "evaluator", "cluster_key", "bootstrap_variant")}
     single["evaluators"] = [reg["evaluators"][0]]
     single["sigma_pilot"] = reg["sigma_pilot"]["superiority"]
     single["multiplicity"] = {"plan": "single_gate", "family": None}
@@ -148,6 +148,40 @@ class H3ClauseFieldsTest(Scoring):
 
     def test_the_honest_registration_is_still_accepted(self):
         self.assertTrue(self.state.register(self.pid, self.reg())["hash"])
+
+    def test_every_clause_carries_the_studentized_interval(self):
+        """Design revision 33: the guards' interval (and the superiority clause's, so the conjunction does not mix
+        methods) is the studentized cluster interval; the keeper requires it on every clause."""
+        reg = self.reg()
+        self.assertEqual([c["bootstrap_variant"] for c in reg["clauses"]], ["studentized", "studentized"])
+        for i in (0, 1):
+            for what in ("bca", "percentile", None):
+                bad = self.reg()
+                if what is None:
+                    del bad["clauses"][i]["bootstrap_variant"]
+                else:
+                    bad["clauses"][i]["bootstrap_variant"] = what
+                with self.subTest(clause=i, variant=what), self.assertRaises(Refused) as cm:
+                    self.state.register(self.pid, bad)
+                self.assertEqual(cm.exception.problems[0].rule, "AN-41")
+
+    def test_an_unclustered_guard_registration_has_no_variant(self):
+        """A pack that declares no cluster key resamples items with the gate's default interval; the variant needs clusters."""
+        from test_an_guard_clauses import multi_registration
+        plain = multi_registration(("g1",), cluster_key=None)
+        self.assertTrue(all("bootstrap_variant" not in c for c in plain["clauses"]))
+        from gatedtrain.ainative import guards
+        self.assertEqual([f for f, _ in guards.field_problems(plain, 0.02375) if "variant" in f], [])
+        plain["clauses"][0]["bootstrap_variant"] = "studentized"                  # no clusters to resample
+        self.assertTrue([f for f, _ in guards.field_problems(plain, 0.02375) if "variant" in f])
+
+    def test_the_gate_runs_the_studentized_interval_on_every_clause(self):
+        h = self.state.register(self.pid, self.reg())["hash"]
+        att = self.state.evaluate(self.pid, h, arm(BASE), arm(GOOD))
+        self.state.gate(self.pid, att["attempt_id"])
+        res = self.stored()["gate_record"]["record"]["result"]
+        self.assertEqual({c["bootstrap_variant"] for c in res["clauses"]}, {"studentized"})
+        self.assertEqual(res["bootstrap_variant"], "studentized")
 
     def test_a_gate_missing_that_is_not_a_crash_looks_like_any_other_non_pass_to_the_driver(self):
         """Even if a clause were MISSING for a reason the framework did not foresee, the driver reads NOT_PASSED, so the
@@ -287,19 +321,21 @@ class FurtherBindingsTest(Scoring):
 
 
 class PlanDesignEffectTest(unittest.TestCase):
-    def test_n_required_follows_the_design_effect(self):
-        """`plan_n_required_no_de`: n_required = ceil(DE * ((z_alpha + z_power) * sigma / distance)^2)."""
-        import math
-        from scipy.stats import norm
+    def test_n_required_is_the_least_item_count_that_reaches_the_per_clause_power(self):
+        """`plan_n_required_no_de`: the smallest n whose studentized power reaches 0.8^(1/m), design effect included."""
+        from gatedtrain import gates
         from gatedtrain.ainative import guards
         from test_an_guard_planning import GUARD, SUP
         plan = guards.plan([SUP, GUARD], 450)
         per = guards.REGISTERED_POWER ** 0.5
         for row, c in zip(plan["clauses"], (SUP, GUARD)):
-            distance = c["margin"] + c["planning_effect"] if c["type"] == "non_inferiority" else c["planning_effect"] - c["margin"]
-            want = math.ceil(c["design_effect"] * ((norm.ppf(1 - plan["alphas"][0]) + norm.ppf(per)) * c["sigma"]
-                                                   / distance) ** 2)
-            self.assertEqual(row["n_required"], want)
+            distance = gates.planning_distance(c)
+
+            def power(n):
+                return gates.studentized_power(distance, c["sigma"] * (c["design_effect"] / n) ** 0.5,
+                                               plan["alphas"][0], guards.MIN_CLUSTERS)
+            self.assertGreaterEqual(power(row["n_required"]), per)
+            self.assertLess(power(row["n_required"] - 1), per)
         self.assertGreater(plan["clauses"][1]["n_required"],
                            guards.plan([SUP, {**GUARD, "design_effect": 1.0}], 450)["clauses"][1]["n_required"])
 
