@@ -333,7 +333,7 @@ class PlanDesignEffectTest(unittest.TestCase):
 
             def power(n):
                 return gates.studentized_power(distance, c["sigma"] * (c["design_effect"] / n) ** 0.5,
-                                               plan["alphas"][0], guards.MIN_CLUSTERS)
+                                               plan["alphas"][0], guards.MIN_EFFECTIVE_CLUSTERS)
             self.assertGreaterEqual(power(row["n_required"]), per)
             self.assertLess(power(row["n_required"] - 1), per)
         self.assertGreater(plan["clauses"][1]["n_required"],

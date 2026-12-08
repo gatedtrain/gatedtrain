@@ -112,11 +112,12 @@ class VariantTest(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertNotEqual(run(clause(), diffs, labels, seed=6)["ci_lower"], a["ci_lower"])
 
-    def test_achieved_power_and_mde_use_the_t_quantile_with_the_observed_clusters(self):
+    def test_achieved_power_and_mde_use_the_t_quantile_with_the_effective_clusters(self):
         diffs, labels = small()
         out = run(clause(), diffs, labels)
         se = out["sd_diff"] * math.sqrt(out["design_effect"] / out["n_items"])
-        want = gates.studentized_power(out["margin"], se, out["alpha"], out["n_clusters"])
+        sizes = [labels.count(c) for c in sorted(set(labels))]
+        want = gates.studentized_power(out["margin"], se, out["alpha"], gates.effective_clusters(sizes))
         self.assertAlmostEqual(out["achieved_power"], want, places=12)
         other = run(clause(variant="percentile"), diffs, labels)
         self.assertNotAlmostEqual(other["achieved_power"], want, places=6)             # the normal approximation
@@ -154,42 +155,163 @@ class VariantTest(unittest.TestCase):
         self.assertEqual(run(clause(variant="percentile"), diffs, labels)["bootstrap_variant"], "percentile")
 
 
-def sim_sizes(rng, g):
+def reference(diffs, labels, *, seed, n_boot, alpha, margin, hypothesis):
+    """An independent pure-Python statement of the bound and the p-value (only the resampling stream is shared: numpy's
+    multinomial draws for `seed`): theta - q_(1-alpha)(t*) se and theta - q_alpha(t*) se with order-statistic quantiles, and
+    P*(t* >= (theta - null) / se) floored at 1 / (B + 1)."""
+    ckeys = sorted(set(labels))
+    g = len(ckeys)
+    sums = [sum(d for d, lab in zip(diffs, labels) if lab == k) for k in ckeys]
+    counts = [sum(1 for lab in labels if lab == k) for k in ckeys]
+    theta = sum(sums) / sum(counts)
+    se = math.sqrt(g / (g - 1.0) * sum((su - theta * m) ** 2 for su, m in zip(sums, counts))) / sum(counts)
+    draws = np.random.default_rng(seed).multinomial(g, np.full(g, 1.0 / g), size=n_boot)
+    t = []
+    for row in draws:
+        tot = sum(int(c) * m for c, m in zip(row, counts))
+        th = sum(int(c) * su for c, su in zip(row, sums)) / tot
+        var = g / (g - 1.0) * sum(int(c) * (su - th * m) ** 2 for c, su, m in zip(row, sums, counts)) / tot ** 2
+        delta = th - theta
+        t.append(delta / math.sqrt(var) if var > 0 else (0.0 if delta == 0 else math.copysign(math.inf, delta)))
+    t.sort()
+
+    def quantile(q):                                  # the order statistic: the smallest value with cdf >= q
+        return t[max(0, math.ceil(q * n_boot) - 1)]
+    null = margin if hypothesis == "superiority" else -margin
+    count = sum(1 for x in t if x >= (theta - null) / se)
+    return (theta - quantile(1 - alpha) * se, theta - quantile(alpha) * se, max(count / n_boot, 1.0 / (n_boot + 1)),
+            count == 0)
+
+
+class ExactReferenceTest(unittest.TestCase):
+    """The gate's bound, upper bound and p-value equal an independent statement of the method to rounding error, so a change
+    of the resample count (G, not G - 1), of the small-sample factor G / (G - 1) in the observed or the resampled se, of the
+    p-value's counting or of the handling of a resample with se* 0 is caught (the simulation cannot see changes of this size)."""
+
+    def check(self, diffs, labels, typ, margin, alpha, seed=5, n_boot=800):
+        out = run(clause(alpha, typ, margin), diffs, labels, seed=seed, n_boot=n_boot)
+        lo, hi, p, floor = reference(diffs, labels, seed=seed, n_boot=n_boot, alpha=alpha, margin=margin, hypothesis=typ)
+        self.assertEqual(out["n_boot"], n_boot)
+        for got, want in ((out["ci_lower"], lo), (out["ci_upper"], hi), (out["p_value"], p)):
+            if math.isinf(want):
+                self.assertEqual(got, want)
+            else:
+                self.assertAlmostEqual(got, want, places=10)
+        self.assertEqual(out["p_value_at_floor"], floor)
+
+    def test_a_dozen_uneven_clusters(self):
+        diffs, labels = small()
+        for typ, margin in (("non_inferiority", 0.01), ("superiority", 0.0), ("superiority", 0.02)):
+            for alpha in (0.02375, 0.011586, 0.05, 0.2):
+                with self.subTest(typ=typ, margin=margin, alpha=alpha):
+                    self.check(diffs, labels, typ, margin, alpha)
+
+    def test_few_clusters_where_a_resample_can_repeat_one_cluster(self):
+        """Four clusters: a resample of one cluster four times has se* 0 and an infinite t*; the bound and the p-value must
+        treat it as the method says."""
+        rng = np.random.default_rng(11)
+        labels = [f"c{i % 4}" for i in range(40)]
+        diffs = rng.normal(0.05, 0.1, 40) + np.array([0.04 * (i % 4) for i in range(40)])
+        for alpha in (0.05, 0.1, 0.3):
+            for typ, margin in (("superiority", 0.0), ("non_inferiority", 0.05)):
+                with self.subTest(alpha=alpha, typ=typ):
+                    self.check(diffs, labels, typ, margin, alpha, n_boot=500)
+
+    def test_the_reference_notices_the_changes_it_guards_against(self):
+        """A self-check of the reference: another seed, or a resample of G - 1 clusters, gives another bound."""
+        diffs, labels = small()
+        lo, *_ = reference(diffs, labels, seed=5, n_boot=800, alpha=0.05, margin=0.0, hypothesis="superiority")
+        lo2, *_ = reference(diffs, labels, seed=6, n_boot=800, alpha=0.05, margin=0.0, hypothesis="superiority")
+        self.assertNotEqual(lo, lo2)
+
+
+def sim_sizes(rng, g, law="dir4"):
     extra = N - 3 * g
-    share = rng.dirichlet(np.full(g, 4.0))
+    share = rng.dirichlet(np.full(g, 4.0)) if law == "dir4" else None
+    if law == "big3":                                # three clusters hold 30% of the items
+        w = np.full(g, 0.7 / (g - 3))
+        w[:3] = 0.1
+        share = w * rng.lognormal(0.0, 0.2, g)
+        share /= share.sum()
     s = 3 + np.floor(share * extra).astype(int)
     s[: N - s.sum()] += 1
     return s
 
 
-class SimulatedSizeTest(unittest.TestCase):
-    """The oracle: the guard at its boundary (true difference = minus its margin) passes about alpha_j of the time at 30
-    clusters, at the three attempts' levels, with the statistical review's recipe (the BCa gate: 1.40, 1.62, 1.96 times)."""
+def _size_chunk(args):
+    """One chunk of simulated sets: the guard and the superiority clause at their boundaries through the gate with the
+    keeper's 10,000 replicates and a seed per set; returns the pass counts per level (module level: a worker process runs it)."""
+    g, law, seed, sets = args
+    sd_g, margin, sd_s = 0.0493, 0.01, 0.14
+    rng = np.random.default_rng(seed)
+    alphas = guards.attempt_alphas()
+    counts = {kind: [0] * len(alphas) for kind in ("guard", "sup")}
+    done = 0
+    while done < sets:
+        sizes = sim_sizes(rng, g, law)
+        s = sizes.astype(float)
+        if law != "dir4" and float(s.sum() ** 2 / np.sum(s ** 2)) < guards.MIN_EFFECTIVE_CLUSTERS:
+            continue                                  # a refused registration
+        if float(s.sum() ** 2 / np.sum(s ** 2)) < guards.MIN_EFFECTIVE_CLUSTERS:
+            continue
+        idx = np.repeat(np.arange(g), sizes)
+        labels = [f"s{i}" for i in idx]
+        rho = min((DE - 1.0) / (float(np.sum(s ** 2)) / N - 1.0), 0.95)
+        for kind, true_diff, sd, typ, mg in (("guard", -margin, sd_g, "non_inferiority", margin),
+                                             ("sup", 0.0, sd_s, "superiority", 0.0)):
+            u = rng.normal(0, math.sqrt(rho) * sd, g)
+            d = true_diff + u[idx] + rng.normal(0, math.sqrt(1 - rho) * sd, N)
+            for k, a in enumerate(alphas):
+                counts[kind][k] += run(clause(a, typ, mg), d, labels, seed=seed * 100003 + done, n_boot=10000)[
+                    "status"] == gates.PASS
+        done += 1
+    return counts
 
-    SETS = 3000
+
+class SimulatedSizeTest(unittest.TestCase):
+    """The oracle the design asks for (05 18.13.4, what was measured): the guard's and the superiority clause's size at their
+    boundaries, per attempt, at 30 and 38 clusters and at an uneven set the registration rule accepts, through the gate with the
+    keeper's 10,000 replicates and a bootstrap seed per set (the keeper derives it from the set hash). Measured on 12,000 sets
+    per cell: 0.98 to 1.20 times alpha_j. Here, within the budget of a
+    slow test (SETS per cell, in worker processes, deterministic whatever their number), a cell fails when its size is
+    CONFIDENTLY above the design's 1.3 (the ratio minus two standard errors), and the pooled size must be within 0.8 and 1.2:
+    the BCa gate pooled is about 1.5 and fails both."""
+
+    SETS = 1200
+    CHUNKS = 12
+    CELLS = (("dir4 at 30 clusters", 30, "dir4"), ("dir4 at 38 clusters", 38, "dir4"),
+             ("three clusters hold 30% (accepted by G_eff), 60 clusters", 60, "big3"))
 
     @slow
-    def test_the_size_of_the_guard_at_its_boundary_is_about_alpha_j(self):
-        g, sd, margin = 30, 0.0493, 0.01
-        rho = (DE - 1.0) / (N / g - 1.0)
-        rng = np.random.default_rng(7030)
+    def test_the_size_of_each_clause_is_not_confidently_above_1_3_and_pooled_is_about_alpha_j(self):
+        import concurrent.futures
+        import multiprocessing
+        import os
+        from unittest import mock
         alphas = guards.attempt_alphas()
-        passes = {a: 0 for a in alphas}
-        zero = {a: 0 for a in alphas}
-        for _ in range(self.SETS):
-            idx = np.repeat(np.arange(g), sim_sizes(rng, g))
-            labels = [f"s{i}" for i in idx]
-            u = rng.normal(0, math.sqrt(rho) * sd, g)
-            noise = rng.normal(0, math.sqrt(1 - rho) * sd, N)
-            boundary = -margin + u[idx] + noise
-            at_zero = 0.0 + u[idx] + rng.normal(0, math.sqrt(1 - rho) * sd, N)
-            for a in alphas:
-                passes[a] += run(clause(a), boundary, labels, seed=12345, n_boot=1000)["status"] == gates.PASS
-                zero[a] += run(clause(a), at_zero, labels, seed=12345, n_boot=1000)["status"] == gates.PASS
-        ratio = sum(passes.values()) / (self.SETS * sum(alphas))
-        self.assertTrue(0.75 < ratio < 1.25, ratio)                 # BCa: about 1.6 on the same cells
-        for a, got in zip(alphas, SIM_G30_GUARD):
-            self.assertAlmostEqual(zero[a] / self.SETS, got, delta=0.04)
+        pooled_hits = pooled_exp = 0.0
+        workers = max(1, min(self.CHUNKS, os.cpu_count() or 1))
+        one_thread = {k: "1" for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")}
+        # spawned workers import numpy with one BLAS thread each (forked ones would inherit this process's thread pool and
+        # oversubscribe the cores: 80 CPU minutes instead of 5)
+        with mock.patch.dict(os.environ, one_thread), concurrent.futures.ProcessPoolExecutor(
+                max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+            for name, g, law in self.CELLS:
+                per = self.SETS // self.CHUNKS
+                jobs = [(g, law, 4100 + 17 * g + c, per) for c in range(self.CHUNKS)]
+                parts = list(pool.map(_size_chunk, jobs))
+                sets = per * self.CHUNKS
+                for kind in ("guard", "sup"):
+                    for k, a in enumerate(alphas):
+                        hits = sum(p[kind][k] for p in parts)
+                        ratio = hits / (sets * a)
+                        se = math.sqrt(max(hits, 1.0)) / (sets * a)
+                        with self.subTest(cell=name, clause=kind, alpha_j=round(a, 6)):
+                            self.assertLessEqual(ratio - 2 * se, 1.3, (ratio, se))
+                        pooled_hits += hits
+                        pooled_exp += sets * a
+        pooled = pooled_hits / pooled_exp
+        self.assertTrue(0.8 < pooled < 1.2, pooled)
 
 
 if __name__ == "__main__":

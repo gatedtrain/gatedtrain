@@ -45,13 +45,15 @@ class PlanTest(unittest.TestCase):
     def plan(self, clauses=(SUP, GUARD), n=450):
         return guards.plan(list(clauses), n)
 
-    def test_the_plan_reproduces_the_simulated_power_of_the_studentized_interval(self):
-        """SIM-GUARD-IMPLEMENTED-GATE-RESULTS.md, 30 clusters: the guard at a true difference of 0 passes 0.892, 0.818,
-        0.730 at the three attempts' levels (the normal approximation of the plan table says 0.94, 0.89, 0.84)."""
+    def test_the_plan_is_close_to_and_below_the_simulated_power_of_the_studentized_interval(self):
+        """The plan is for the registration's floor of 25 effective clusters; the simulated set (Dirichlet(4)
+        sizes at 30 clusters, G_eff 26.3) passes 0.912, 0.843, 0.760 for a guard at a true difference of 0 (the normal
+        approximation of the plan table says 0.94, 0.89, 0.84)."""
         p = self.plan()
         guard = p["clauses"][1]
-        for got, want in zip(guard["power"], (0.892, 0.818, 0.730)):
-            self.assertAlmostEqual(got, want, delta=0.02)
+        for got, want in zip(guard["power"], (0.9117, 0.8427, 0.7598)):
+            self.assertLessEqual(got, want + 0.01)
+            self.assertGreater(got, want - 0.04)
         self.assertAlmostEqual(guard["power_at_zero"], guard["power"][0], places=12)
         for k, normal in enumerate((0.80, 0.69, 0.58)):
             self.assertLess(p["joint_power"][k], normal)                   # the t quantile plans less power
@@ -61,7 +63,7 @@ class PlanTest(unittest.TestCase):
         guard = self.plan()["clauses"][1]
         self.assertLess(guard["power_at_half_margin_loss"], guard["power_at_zero"])
         self.assertGreater(guard["power_at_half_margin_loss"], 0.2)
-        df = (guards.MIN_CLUSTERS - 1) * 0.5
+        df = (guards.MIN_EFFECTIVE_CLUSTERS - 1) * 0.85
         se = 0.0493 * math.sqrt(1.506 / 450)
         want = (t.ppf(1 - ai.PLANNING_ALPHA, df) + t.ppf(0.8 ** 0.5, df)) * se       # the t quantiles, per-clause power
         self.assertAlmostEqual(guard["certifiable_margin"], want, places=12)
@@ -112,8 +114,8 @@ class PlanningSentenceTest(unittest.TestCase):
 
     def test_it_says_which_interval_and_how_many_clusters_the_figures_are_for(self):
         text = texts.planning_sentence(guards.plan([SUP, GUARD], 450))
-        self.assertIn("studentized cluster interval at 30 clusters", text)
-        self.assertIn("100 clusters", texts.planning_sentence(guards.plan([SUP, GUARD], 450, clusters=100)))
+        self.assertIn("studentized cluster interval at 25 effective clusters", text)
+        self.assertIn("100 effective clusters", texts.planning_sentence(guards.plan([SUP, GUARD], 450, clusters=100)))
 
     def test_a_set_too_small_says_so(self):
         text = texts.planning_sentence(guards.plan([SUP, GUARD], 50))
@@ -313,26 +315,19 @@ class DesignEffectTest(unittest.TestCase):
 
 
 class StudentizedPlanTest(unittest.TestCase):
-    """`guards.plan` plans with the same interval: the bound's critical value is a t quantile on a share of the
-    clusters' degrees of freedom, fitted to the simulation (STUDENTIZED_DF_SHARE)."""
+    """`guards.plan` plans with the same interval: the bound's critical value is a t quantile on a share of the effective clusters'
+    degrees of freedom (`gates.STUDENTIZED_DF_SHARE`, fitted and validated on separate draws: tests/test_an_studentized.py)."""
 
-    SIM_G30_GUARD = (0.892, 0.818, 0.730)      # simulated through the gate, 30 clusters, guard at 0
-    SIM_G30_SUP = (0.624, 0.498, 0.388)        # superiority at its planned gain (design effect applied)
     GUARD = {"name": "g", "role": "guard", "type": "non_inferiority", "margin": 0.01, "planning_effect": 0.0,
              "sigma": 0.0493, "design_effect": 1.506}
     SUP = {"name": "superiority", "role": "superiority", "type": "superiority", "margin": 0.0, "planning_effect": 0.02,
            "sigma": 0.14, "design_effect": 1.506}
 
-    def test_the_plan_matches_the_simulated_power_of_the_studentized_interval(self):
-        p = guards.plan([self.SUP, self.GUARD], 450)
-        self.assertEqual(p["clusters"], guards.MIN_CLUSTERS)
-        for got, want in zip(p["clauses"][1]["power"], self.SIM_G30_GUARD):
-            self.assertAlmostEqual(got, want, delta=0.02)
-        for got, want in zip(p["clauses"][0]["power"], self.SIM_G30_SUP):
-            self.assertAlmostEqual(got, want, delta=0.03)
+    def test_the_plan_is_for_the_registrations_floor_of_effective_clusters(self):
+        self.assertEqual(guards.plan([self.SUP, self.GUARD], 450)["clusters"], guards.MIN_EFFECTIVE_CLUSTERS)
 
     def test_more_clusters_plan_more_power(self):
-        few = guards.plan([self.SUP, self.GUARD], 450, clusters=30)["joint_power"][2]
+        few = guards.plan([self.SUP, self.GUARD], 450, clusters=25)["joint_power"][2]
         many = guards.plan([self.SUP, self.GUARD], 450, clusters=100)["joint_power"][2]
         self.assertGreater(many, few)
 

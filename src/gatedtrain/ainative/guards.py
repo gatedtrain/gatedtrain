@@ -25,6 +25,9 @@ from . import alpha_investing as ai
 RULE = "AN-41"
 MAX_GUARDS = 2                 # design 05 §18.13.4: one superiority clause and at most two guards
 MIN_CLUSTERS = 30              # resampling fewer clusters gives intervals that are too short in the tail
+MIN_EFFECTIVE_CLUSTERS = 25    # G_eff = (sum m)^2 / sum m^2 of the sealed set
+                               # is at least this, on top of `MIN_CLUSTERS`; with uneven cluster sizes the studentized interval is
+                               # liberal (1.3 to 3.1 times alpha_j at G_eff 8 to 15), at about alpha_j from 25 (simulated)
 RESOLUTION_SHARE = 0.1         # a scorer's resolution must not exceed one tenth of the smallest margin it serves
 PLAN = "all_clauses_must_pass"
 CLAUSE_INTERVAL = "studentized"   # design revision 33: the interval of every clause of a guard registration
@@ -154,14 +157,14 @@ def attempt_alphas(attempts: int = PLANNED_ATTEMPTS) -> list[float]:
     return out
 
 
-def _power(distance: float, sigma: float, design_effect: float, n: int, alpha: float, clusters: int) -> float:
+def _power(distance: float, sigma: float, design_effect: float, n: int, alpha: float, clusters: float) -> float:
     """Power of a clause whose planning distance from its null is `distance` for the studentized bound the guard
     registrations use (`gates.studentized_power`: a t quantile, not the normal approximation, which is 0.04 to 0.1 too
     high at 30 clusters)."""
     return gates.studentized_power(distance, sigma * math.sqrt(design_effect / n), alpha, clusters)
 
 
-def _items_for(distance: float, sigma: float, design_effect: float, alpha: float, power: float, clusters: int) -> int:
+def _items_for(distance: float, sigma: float, design_effect: float, alpha: float, power: float, clusters: float) -> int:
     """The smallest item count whose studentized power reaches `power` (power increases with n; bisection)."""
     lo, hi = 1, 1
     while _power(distance, sigma, design_effect, hi, alpha, clusters) < power:
@@ -177,11 +180,12 @@ def _items_for(distance: float, sigma: float, design_effect: float, alpha: float
     return lo
 
 
-def plan(clauses: list[dict], n: int, clusters: int = MIN_CLUSTERS) -> dict:
+def plan(clauses: list[dict], n: int, clusters: float = MIN_EFFECTIVE_CLUSTERS) -> dict:
     """The planning figures of a registration's clause set on `n` sealed items (design 05 §18.13.4; revision 33).
     Each clause is `{name, role, type, margin, planning_effect, sigma, design_effect}`. The gate's bound is the
-    studentized cluster interval, so every figure uses its t quantile on `clusters` clusters (default: the registration's
-    minimum, a lower bound on the power the sealed set has). Each clause is sized at the per-clause power
+    studentized cluster interval, so every figure uses its t quantile on `clusters` effective clusters (default: the
+    registration's minimum `MIN_EFFECTIVE_CLUSTERS`, which every accepted sealed set meets or exceeds, so the planned power
+    is a lower bound of the gate's). Each clause is sized at the per-clause power
     `REGISTERED_POWER ** (1 / m)`, m the number of clauses (`n_required`); `power` is its power at its planning effect at
     the first attempts' levels (`attempt_alphas`); `certifiable_margin` is the smallest margin or gain the set certifies at
     the per-clause power at the planning alpha; a guard also has its power at a true difference of 0 and of minus half its
@@ -230,6 +234,12 @@ _CLAUSE_KEYS = frozenset({"type", "metric", "direction", "margin", "alpha", "pow
                           "samples_per_item", "eval_seeds", "interval", "blocking", "name", "evaluator", "cluster_key",
                           "bootstrap_variant"})
 _CLAUSE_REQUIRED = _CLAUSE_KEYS - {"cluster_key", "bootstrap_variant"}   # the pack's cluster key, and the interval it brings
+
+
+def effective_clusters(sizes) -> float:
+    """The effective number of clusters of items grouped into clusters of the given sizes: (sum m)^2 / sum m^2 (see
+    `gates.effective_clusters`)."""
+    return gates.effective_clusters(sizes)
 
 
 def bootstrap_seed(item_set_hash: str) -> int:

@@ -2388,17 +2388,27 @@ class KeeperState:
                    "register the cluster key the pack declares on every clause" if key is not None else
                    "remove `cluster_key`")
         if key is not None:
-            seen = set()
+            sizes: dict[str, int] = {}
             for item in self._items(doc["sealed_id"]):
                 inp = item["input"]
                 if not (isinstance(inp, dict) and key in inp):
                     refuse("clauses[0].cluster_key", "a sealed item has no value for the pack's cluster_key",
                            "take in data that carry the cluster field")
-                seen.add(canonical_json(inp[key]))
-            if len(seen) < guards.MIN_CLUSTERS:
-                refuse("clauses[0].cluster_key", f"the sealed set has {len(seen)} clusters; a registration with guards "
+                label = canonical_json(inp[key])
+                sizes[label] = sizes.get(label, 0) + 1
+            if len(sizes) < guards.MIN_CLUSTERS:
+                refuse("clauses[0].cluster_key", f"the sealed set has {len(sizes)} clusters; a registration with guards "
                        f"needs at least {guards.MIN_CLUSTERS} (resampling fewer clusters gives intervals that are too "
                        "short in the tail)", "take in data with more speakers, sources or other clusters")
+            if guards.effective_clusters(sizes.values()) < guards.MIN_EFFECTIVE_CLUSTERS:
+
+                # refusal is one bit about the whole sealed set and names only the rule's constants: no number taken from
+                # the set (not G_eff, not a cluster's size or share, not the count), so it adds nothing the count refusal
+                # above does not already reveal beyond "the sizes are too uneven"; the same set always gives the same answer.
+                refuse("clauses[0].cluster_key", f"the sealed set's items are concentrated in too few clusters: a "
+                       f"registration with guards needs an effective number of clusters, (sum of sizes) squared over the sum of "
+                       f"squared sizes, of at least {guards.MIN_EFFECTIVE_CLUSTERS}",
+                       "take in data whose clusters are more even in size, or more clusters")
         return {**{k: v for k, v in reg.items() if k not in ("clauses", "evaluators", "multiplicity", "sigma_pilot")},
                 "clause": reg["clauses"][0], "evaluators": [evs[0]], "multiplicity": {"plan": "single_gate",
                                                                                       "family": None},
