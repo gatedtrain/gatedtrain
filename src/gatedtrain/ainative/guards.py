@@ -80,6 +80,17 @@ def read_resolution(field: str, value: Any) -> float:
     return float(value)
 
 
+def scorer_step_problem(spec: Any) -> str | None:
+    """Design revision 33: a scorer used by a clause of the `clauses` form declares its `resolution` or `continuous: true`
+    (a pack's declaration, hashed with the scorer); one that declares neither is refused. The library's scorers are item-level
+    shares and count as continuous. None when the scorer is fine, else the refusal's text."""
+    if spec.source == "library" or spec.resolution is not None or spec.continuous:
+        return None
+    return (f"the scorer {spec.name} declares neither a `resolution` nor `continuous: true`, so the keeper cannot tell whether "
+            "its values sit on a grid coarse against the margin (paired differences would tie and the bound could not clear "
+            "it)")
+
+
 def read_declaration(pack_name: str, pack: Any) -> Mapping | None:
     """The pack's `guards_required` (names, at most `MAX_GUARDS`) and `cluster_key`; None when it declares neither."""
     required = getattr(pack, "guards_required", None)
@@ -105,8 +116,8 @@ def read_declaration(pack_name: str, pack: Any) -> Mapping | None:
 
 
 def shape_problems(reg: Any) -> list[Problem]:
-    """The keeper's limits on a registration in the `clauses` form (empty for a single-clause registration): the
-    first clause is the one superiority clause and the others are one or two `non_inferiority` guards (no second
+    """The keeper's limits on a registration in the `clauses` form (empty for the singular form): the
+    first clause is the one superiority clause and the others are none, one or two `non_inferiority` guards (no second
     superiority clause, no equivalence clause, no third guard), and the plan is `all_clauses_must_pass`."""
     if not (isinstance(reg, dict) and "clauses" in reg and "clause" not in reg):
         return []
@@ -116,8 +127,8 @@ def shape_problems(reg: Any) -> list[Problem]:
         out.append(Problem(RULE, f"registration.{field}", message, "register one superiority clause and one or two "
                            "non_inferiority guard clauses, combined by all_clauses_must_pass"))
     clauses = reg["clauses"]
-    if not (isinstance(clauses, list) and 2 <= len(clauses) <= 1 + MAX_GUARDS and all(isinstance(c, dict) for c in clauses)):
-        bad("clauses", f"a project registers one superiority clause and one to {MAX_GUARDS} guards")
+    if not (isinstance(clauses, list) and 1 <= len(clauses) <= 1 + MAX_GUARDS and all(isinstance(c, dict) for c in clauses)):
+        bad("clauses", f"a project registers one superiority clause and up to {MAX_GUARDS} guards")
         return out
     if clauses[0].get("type") != "superiority":
         bad("clauses[0].type", "the first clause is the superiority clause")
