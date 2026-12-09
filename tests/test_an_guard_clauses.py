@@ -43,7 +43,7 @@ def score_g1(prediction, label) -> float:
 
 def decl(fn, sid, guard=None, **kw) -> dict:
     d = {"id": sid, "fn": fn, "code_sha256": file_sha256(Path(__file__)), "planning_sd": 0.5,
-         "direction": "higher_is_better", "range": (0.0, 1.0), "what": "x", "unit": "share"}
+         "direction": "higher_is_better", "range": (0.0, 1.0), "what": "x", "unit": "share", "continuous": True}
     if guard is not None:
         d["guard"] = guard
     d.update(kw)

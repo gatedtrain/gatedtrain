@@ -40,7 +40,7 @@ DIRECTION = "higher_is_better"
 PLANNING_SD_BOUND = math.sqrt(0.5)
 LIBRARY_SOURCE = "library"
 PACK_KEYS = frozenset({"id", "fn", "code_sha256", "planning_sd", "direction", "range", "what", "unit"})
-PACK_OPTIONAL_KEYS = frozenset({"label_ok", "label_free", "label_free_statement", "guard", "resolution"})
+PACK_OPTIONAL_KEYS = frozenset({"label_ok", "label_free", "label_free_statement", "guard", "resolution", "continuous"})
 MAX_LABEL_FREE_STATEMENT = 500          # AN-40: the statement is one printable line of at most this many characters
 
 
@@ -65,6 +65,7 @@ class ScorerSpec:
     label_free_statement: str | None = None        # AN-40: what the scorer measures, in the pack's words
     guard: Any = None                              # AN-41: `{name, protects, max_margin}` when the pack offers it as a guard
     resolution: float | None = None                # AN-41: the step of a scorer on integer predictions
+    continuous: bool = False                       # AN-41: the pack says the scorer's values are not on a coarse grid
 
 
 def _lib(name: str, fn: Callable[..., float], module: Any, label_ok: Callable[[Any], bool], what: str, unit: str,
@@ -145,6 +146,8 @@ def manifest_document(spec: ScorerSpec, params: dict) -> dict:
         doc["guard"] = dict(spec.guard)
     if spec.resolution is not None:
         doc["resolution"] = spec.resolution
+    if spec.continuous:                           # absent for a scorer that does not declare it: its hash is unchanged
+        doc["continuous"] = True
     return doc
 
 
@@ -242,9 +245,12 @@ def _pack_spec(name: str, pack: str, decl: Mapping) -> ScorerSpec:
     except ValueError as exc:
         raise _refuse(field, str(exc), "declare guard {name, protects, max_margin} and a positive resolution, or "
                       "leave them out")
+    continuous = decl.get("continuous", False)
+    if not isinstance(continuous, bool):
+        raise _refuse(f"{field}.continuous", "continuous is not true or false", "declare continuous: true or leave it out")
     return ScorerSpec(name, sid, fn, decl["direction"], float(sd), (float(rng[0]), float(rng[1])), decl["what"],
                       decl["unit"], {}, label_ok, (Path(src).resolve(),), pack, free, statement if free else None,
-                      guard, resolution)
+                      guard, resolution, continuous)
 
 
 def resolve(name: str) -> ScorerSpec:
