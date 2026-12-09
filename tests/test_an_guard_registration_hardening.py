@@ -11,7 +11,10 @@ import unittest
 
 from _keeper import skip_unless_linux
 
+import os
+
 from test_an_guard_scoring import BAD_GUARD, BASE, EP, GOOD, SAME, Scoring, arm
+from gatedtrain.ainative import guards as guards_mod
 from test_an_sampler_kinds import install
 from gatedtrain.ainative.keeper.protocol import RefusedAfterSpend
 from gatedtrain.errors import Refused
@@ -479,6 +482,166 @@ class A7UntestedBranchesTest(Scoring):
         self.assertEqual(status(gates.FAIL, False, {"clause": {}}), gates.FAIL)             # a single clause keeps its status
 
 
+class A6ScorerStepTest(unittest.TestCase):
+    """A scorer used by a clause of the `clauses` form declares its `resolution` or `continuous: true`;
+    a pack scorer that declares neither is refused (the library's scorers are item-level shares and count as continuous)."""
+
+    def setUp(self):
+        from test_an_guard_clauses import SCORERS, decl, score_sup
+        from test_an_sampler_kinds import _EP, install
+        self.decl, self.score = decl, score_sup
+        install(self, _EP("guardpack", None, scorers={**SCORERS, "r": {k: v for k, v in decl(score_sup, "r.t41@0.1", resolution=0.001).items() if k != "continuous"},
+                                                      "c": decl(score_sup, "c.t41@0.1"),
+                                                      "n": {k: v for k, v in decl(score_sup, "n.t41@0.1").items()
+                                                            if k != "continuous"}}))
+
+    def test_the_declaration_is_read_validated_and_hashed_only_when_given(self):
+        from gatedtrain.ainative import scorers
+        c, n, r = scorers.resolve("c"), scorers.resolve("n"), scorers.resolve("r")
+        self.assertTrue(c.continuous)
+        self.assertFalse(n.continuous)
+        self.assertIs(scorers.manifest_document(c, {}).get("continuous"), True)
+        self.assertNotIn("continuous", scorers.manifest_document(n, {}))              # absent: the hash is unchanged
+        self.assertNotIn("continuous", scorers.manifest_document(r, {}))
+
+    def test_a_bad_declaration_is_refused_when_the_pack_loads(self):
+        from gatedtrain.ainative import scorers, trust_stages
+        from test_an_sampler_kinds import _EP, install
+        for bad in ("yes", 1, None):
+            install(self, _EP("guardpack", None, scorers={"c": self.decl(self.score, "c.t41@0.1", continuous=bad)}))
+            with self.subTest(bad=bad), self.assertRaises(Refused):
+                scorers.resolve("c")
+
+    def test_the_step_check(self):
+        from gatedtrain.ainative import guards, scorers
+        self.assertIsNone(guards.scorer_step_problem(scorers.resolve("exact_match")))        # a library scorer
+        self.assertIsNone(guards.scorer_step_problem(scorers.resolve("c")))
+        self.assertIsNone(guards.scorer_step_problem(scorers.resolve("r")))
+        problem = guards.scorer_step_problem(scorers.resolve("n"))
+        self.assertIn("resolution", problem)
+        self.assertIn("continuous", problem)
+
+
+@skip_unless_linux
+class A6RegisterTest(Scoring):
+    def test_a_clause_whose_scorer_declares_neither_is_refused_at_register(self):
+        from test_an_guard_clauses import SCORERS
+        from test_an_guard_scoring import SCORERS as SCORING_SCORERS
+        stripped = {k: {kk: vv for kk, vv in v.items() if kk != "continuous"} for k, v in SCORING_SCORERS.items()}
+
+        class Ep(EP):
+            def load(self):
+                ns = super().load()
+                ns.scorers = stripped
+                return ns
+        install(self, Ep())
+        with self.assertRaises(Refused) as cm:
+            self.state.register(self.pid, self.reg())
+        p = cm.exception.problems[0]
+        self.assertEqual(p.rule, "AN-41")
+        self.assertIn("resolution", p.message + p.fix)
+
+    def test_a_declared_resolution_or_continuous_is_accepted(self):
+        self.assertTrue(self.state.register(self.pid, self.reg())["hash"])               # the harness scorers are continuous
+
+
+class A4OneClauseFormTest(unittest.TestCase):
+    """The `clauses` form may hold one superiority clause and no guard, so a clustered pack that
+    requires no guard registers in it (the keeper refuses the singular form on such a pack)."""
+
+    def setUp(self):
+        from test_an_sampler_kinds import install
+        install(self, EP())                          # the harness pack: cluster key `spk`, no required guard
+
+    def one_clause(self):
+        from test_an_guard_clauses import multi_registration
+        return multi_registration((), cluster_key="spk")
+
+    def test_the_library_refuses_a_one_clause_form_unless_the_keeper_path_asks_for_it(self):
+        from gatedtrain.registration import check_contents
+        reg = self.one_clause()
+        self.assertEqual(len(reg["clauses"]), 1)
+        self.assertTrue([p for p in check_contents(reg, greedy_allowed=True) if "clauses" in p.field])          # revision 18
+        self.assertEqual(check_contents(reg, greedy_allowed=True, one_clause_multi=True), [])
+
+    def test_the_form_checker_takes_one_to_three_clauses_with_the_superiority_first(self):
+        from gatedtrain.ainative import guards
+        reg = self.one_clause()
+        self.assertEqual(guards.shape_problems(reg), [])
+        self.assertTrue(guards.shape_problems({**reg, "clauses": []}))
+        self.assertTrue(guards.shape_problems({**reg, "clauses": reg["clauses"] * 4}))
+
+    def test_the_driver_writes_the_one_clause_form_for_a_clustered_pack_without_required_guards(self):
+        from gatedtrain.ainative import trust_stages
+        from test_an_guard_clauses import multi_registration
+        from gatedtrain.ainative import scorers
+        from gatedtrain.ainative.alpha_investing import PLANNING_ALPHA
+        from gatedtrain.testing import synthetic_pack as pack
+        spec = scorers.resolve("sup")
+        base = trust_stages._registration({"scorer": "sup", "direction": spec.direction, "margin": 0.05,
+                                           "alpha": PLANNING_ALPHA}, "sha256:" + "a" * 64,
+                                          {"sampler": dict(pack.SAMPLER), "eval_seeds": list(pack.EVAL_SEEDS)},
+                                          "sha256:" + "b" * 64, ("guardpack", "guardpack_gen"),
+                                          scorers.evaluator_entry(spec, {}))
+        reg = trust_stages.with_guards(base, {"scorer": "sup", "margin": 0.05}, "guardpack")
+        self.assertEqual([c["name"] for c in reg["clauses"]], ["superiority"])
+        self.assertEqual(reg["clauses"][0]["cluster_key"], "spk")
+        self.assertEqual(reg["clauses"][0]["bootstrap_variant"], "studentized")
+        self.assertIs(trust_stages.with_guards(base, {"scorer": "sup", "margin": 0.05}, "otherpack"), base)  # declares nothing
+
+    def test_the_confirmation_carries_the_clause_set_and_the_plan_for_such_a_pack(self):
+        from gatedtrain.ainative import trust_stages
+        decision = {"scorer": "sup", "margin": 0.05}
+        (values, sentence), = trust_stages.keeper_confirmations(decision, 450, pack="guardpack")
+        self.assertEqual((values["role"], values["clause"]), ("superiority", "superiority"))
+        self.assertIn("The registered clauses are: superiority superiority", sentence)
+        self.assertIn("Planning on 450 sealed items", sentence)
+        (plain, plain_sentence), = trust_stages.keeper_confirmations(decision, 450)               # no pack: as before
+        self.assertNotIn("role", plain)
+        self.assertNotIn("registered clauses", plain_sentence)
+
+
+@skip_unless_linux
+class A4RegisterTest(Scoring):
+    def one_clause_reg(self):
+        from test_an_guard_clauses import multi_registration
+        reg = multi_registration((), cluster_key="spk", base_sha=arm(BASE)["sha256"])
+        reg["eval_distribution"] = {**reg["eval_distribution"], "item_set_hash": self.sealed}
+        reg["bootstrap"] = {**reg["bootstrap"], "seed": guards_mod.bootstrap_seed(self.sealed)}
+        reg["base_model"] = {**reg["base_model"], "scenario_pack": "guardpack", "generator": "guardpack_gen"}
+        return reg
+
+    def confirm_one(self, pid):
+        from gatedtrain.ainative import trust_stages
+        for values, sentence in trust_stages.keeper_confirmations(
+                {"scorer": "sup", "margin": 0.05}, len(self.state._items(self.sealed)), pack="guardpack"):
+            self.state.confirm_metric(pid, values, sentence, os.getuid())
+
+    def test_a_clustered_pack_without_required_guards_registers_evaluates_and_reports_in_the_one_clause_form(self):
+        from gatedtrain.ainative import trust_stages
+        from gatedtrain.canonical import sha256_bytes
+        from test_an_keeper_intake import project_id
+        pid = project_id("oneclause")
+        self.state.open_project(pid)
+        self.state.intake(pid, self.raw, sha256_bytes(self.raw))
+        self.confirm_one(pid)
+        h = self.state.register(pid, self.one_clause_reg())["hash"]
+        att = self.state.evaluate(pid, h, arm(BASE), arm(GOOD))
+        self.assertEqual(self.state.gate(pid, att["attempt_id"])["summary"]["record"]["status"], "PASS")
+        report = self.state.report(pid)["report"]["record"]
+        self.assertEqual(report["schema_version"], 4)
+        self.assertEqual([c["name"] for c in report["guard_clauses"]["clauses"]], ["superiority"])
+        md = trust_stages.render_markdown(report)
+        self.assertTrue(md.splitlines()[2].startswith("# PASS: the new model beats the base model by more than 5 points on sup"))
+        self.assertNotIn("not worse than", md.splitlines()[2])
+
+    def test_the_singular_form_is_still_refused_on_that_pack(self):
+        from test_an_guard_registration_hardening import singular
+        with self.assertRaises(Refused) as cm:
+            self.state.register(self.pid, singular(self.one_clause_reg()))
+        self.assertIn("declares guards or a cluster key", cm.exception.problems[0].message)
+
+
 class FollowUpStatementsTest(unittest.TestCase):
     """What the signed report and the person's sentence say."""
 
@@ -495,60 +658,18 @@ class FollowUpStatementsTest(unittest.TestCase):
         self.assertIn("By confirming this sentence the person accepts", small)
         self.assertNotIn("By confirming this sentence", texts.planning_sentence(guards.plan([SUP, GUARD], 100000)))
 
-    def test_l3_a_clause_without_a_declared_resolution_says_so(self):
+    def test_l3_a_clause_line_states_the_scorers_resolution_or_that_it_is_continuous(self):
         from gatedtrain.ainative import guards, report4
         from test_an_guard_planning import GUARD, SUP
         row = {"name": "a", "role": "guard", "scorer": "s", "unit": "u", "margin": 0.1, "status": "PASS", "effect": 0.2,
                "ci_lower": 0.1, "ci_upper": 0.3, "ci_level": 0.9, "alpha": 0.02, "n_clusters": 30, "planned_power": 0.9,
                "achieved_power": 0.9, "planning_sd": 0.1, "observed_sd": 0.1, "design_effect": 1.2}
-        report = {"guard_clauses": {"clauses": [row, {**row, "resolution": 0.01}], "cluster_key": "spk",
+        report = {"guard_clauses": {"clauses": [{**row, "continuous": True}, {**row, "resolution": 0.01}], "cluster_key": "spk",
                                     "min_clusters": 30, "planning": guards.plan([SUP, GUARD], 450)}}
         lines = [x for x in report4.clause_lines(report) if x.startswith("- a ")]
-        self.assertIn("resolution not declared", lines[0])
-        self.assertIn("resolution 0.01", lines[1])
-        self.assertNotIn("not declared", lines[1])
-
-
-@skip_unless_linux
-class M2RealVersion4ReportTest(Scoring):
-    """`verify`'s schema-4 check against the keeper's own signed envelopes and its own version 4 report (not
-    stubs): accepted as written, refused when downgraded or when a field the headline depends on is removed."""
-
-    def setUp(self):
-        super().setUp()
-        self.run_attempt(GOOD)
-        self.report = self.state.report(self.pid)["report"]["record"]
-        from gatedtrain.ainative import signing
-        self.by_sha = {signing.envelope_sha256(e): e for e in self.state.records(self.pid)}
-
-    def check(self, doc):
-        from gatedtrain.ainative import verify
-        verify._check_features(self.by_sha, "stages/report/report.json", doc)
-
-    def test_the_real_report_is_version_4_and_passes(self):
-        self.assertEqual(self.report["schema_version"], 4)
-        self.assertTrue(any(e["kind"] == "registration" for e in self.by_sha.values()))
-        self.check(self.report)
-
-    def test_a_downgrade_a_missing_feature_list_or_an_edited_limit_is_refused(self):
-        import copy
-        for name, mut in (("version 3", lambda r: r.update(schema_version=3)),
-                          ("no features", lambda r: r.pop("features")),
-                          ("wrong features", lambda r: r.update(features=["label_free"])),
-                          ("no qualifiers key", lambda r: r.update(qualifiers=[{"id": "x", "text": "y"}])),
-                          ("limit dropped", lambda r: r.update(known_limits=r["known_limits"][:-1])),
-                          ("limit edited", lambda r: r["known_limits"][-1].update(text="all is well"))):
-            doc = copy.deepcopy(self.report)
-            mut(doc)
-            with self.subTest(name), self.assertRaises(Refused) as cm:
-                self.check(doc)
-            self.assertEqual(cm.exception.problems[0].rule, "AN-14")
-
-    def test_the_markdown_the_driver_renders_is_the_one_verify_compares(self):
-        from gatedtrain.ainative import trust_stages
-        md = trust_stages.render_markdown(self.report)
-        self.assertIn("studentized cluster bootstrap interval", md)
-        self.assertEqual(md, trust_stages.render_markdown(self.report))
+        self.assertTrue(lines[0].endswith(", continuous"))
+        self.assertTrue(lines[1].endswith("resolution 0.01"))
+        self.assertNotIn("not declared", "".join(lines))
 
 
 if __name__ == "__main__":

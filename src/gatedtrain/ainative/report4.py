@@ -73,7 +73,7 @@ def limits(report: dict) -> list[dict]:
 
 
 def clause_record(name: str, role: str, scorer: str, unit: str, margin: float, result: dict, plan_row: dict | None,
-                  resolution: float | None) -> dict:
+                  resolution: float | None, continuous: bool = False) -> dict:
     """One clause of `guard_clauses`: the gate's result for it and the planning figures, as numbers (the markdown
     renders them; no text is made here)."""
     row = {"name": name, "role": role, "scorer": scorer, "unit": unit, "margin": margin, "status": result["status"],
@@ -84,6 +84,8 @@ def clause_record(name: str, role: str, scorer: str, unit: str, margin: float, r
            "observed_sd": result.get("sd_diff"), "design_effect": result.get("design_effect")}
     if resolution is not None:
         row["resolution"] = resolution
+    elif continuous:
+        row["continuous"] = True
     return row
 
 
@@ -108,6 +110,9 @@ def guard_headline(report: dict) -> str:
     if status == "PASS":
         rows = report[GUARDS]["clauses"]
         sup = rows[0]
+        if len(rows) == 1:                       # a clustered pack that requires no guard: one superiority clause
+            return (f"# PASS: the new model beats the base model by more than {sup['margin'] * 100:g} points on "
+                    f"{sup['scorer']}.")
         guards_text = " and by more than ".join(f"{r['margin'] * 100:g} points on {r['scorer']}" for r in rows[1:])
         return texts.GUARD_HEADLINE_PASS.format(sup=f"{sup['margin'] * 100:g} points", sup_metric=sup["scorer"],
                                                 guards=guards_text)
@@ -127,7 +132,8 @@ def clause_lines(report: dict) -> list[str]:
                      f"({c['n_clusters']} clusters), margin {c['margin']}, planned power {_r(c['planned_power'])}, "
                      f"achieved power {_r(c['achieved_power'])}, planning SD {_r(c['planning_sd'])}, observed SD "
                      f"{_r(c['observed_sd'])}, design effect {_r(c['design_effect'])}"
-                     + (f", resolution {c['resolution']:g}" if "resolution" in c else ", resolution not declared"))
+                     + (f", resolution {c['resolution']:g}" if "resolution" in c else
+                        ", continuous" if c.get("continuous") else ""))
     lines.append(f"- cluster key: {g['cluster_key']}; at least {g['min_clusters']} clusters are required")
     if g.get("accepted_inconclusive"):
         lines.append("- the person accepted a set too small for the registered power; the test was expected to be "

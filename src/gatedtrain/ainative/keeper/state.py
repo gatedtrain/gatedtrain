@@ -2161,7 +2161,7 @@ class KeeperState:
             raise _problem("AN-7", "registration", "the registration is not canonical JSON",
                            "use plain JSON values") from None
         try:
-            problems = check_contents(reg, greedy_allowed=True)    # AN-26: `evaluate` runs the determinism check
+            problems = check_contents(reg, greedy_allowed=True, one_clause_multi=True)    # AN-26: `evaluate` runs the determinism check
         except Exception as exc:                        # a malformed value the checker did not expect
             raise _problem("AN-7", "registration", f"the registration cannot be checked ({type(exc).__name__})",
                            "send a registration built by preregister") from None
@@ -2343,6 +2343,10 @@ class KeeperState:
             spec = found[0]
             if c.get("metric") != spec.name or c.get("direction") != spec.direction:
                 refuse(f, "the clause's metric and direction are not its scorer's", "register the scorer's own")
+            step = guards.scorer_step_problem(spec)
+            if step is not None:
+                refuse(f"{f}.evaluator", step, "have the scenario pack declare the scorer's `resolution` (the step of its "
+                       "values), or `continuous: true`")
             if spec.resolution is not None and _num(c.get("margin")) and c["margin"] > 0 \
                     and spec.resolution > guards.RESOLUTION_SHARE * c["margin"]:
                 refuse(f"{f}.margin", f"the scorer {spec.name} resolves {spec.resolution:g} and the margin is "
@@ -2984,7 +2988,9 @@ class KeeperState:
         doc = self._read_json(rel, SCHEMA_ARM_RECORDS)
         if doc is None:
             return None
-        clauses = doc.get("clauses")
+        if "clauses" not in doc:           # no guard clause: a registration with one superiority clause (revision 33)
+            return None
+        clauses = doc["clauses"]
         if not (isinstance(clauses, dict) and all(isinstance(v, list) for v in clauses.values())):
             raise _damaged(rel)
         return clauses
@@ -4640,7 +4646,8 @@ class KeeperState:
             for i, (c, ev, res) in enumerate(zip(full["clauses"], full["evaluators"], gate["clauses"])):
                 spec = scorers.spec_for_evaluator(ev)[0]
                 rows.append(report4.clause_record(c["name"], "superiority" if i == 0 else "guard", spec.name, spec.unit,
-                                                  c["margin"], res, plan["clauses"][i], spec.resolution))
+                                                  c["margin"], res, plan["clauses"][i], spec.resolution,
+                                                  spec.continuous or spec.source == "library"))
             guard_clauses = {"clauses": rows, "planning": plan, "cluster_key": guards.first_clause(full).get("cluster_key"),
                              "min_clusters": guards.MIN_CLUSTERS,
                              "accepted_inconclusive": reg_record.get("accept_inconclusive") is True}

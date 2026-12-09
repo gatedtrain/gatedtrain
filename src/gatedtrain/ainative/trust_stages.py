@@ -422,7 +422,8 @@ def keeper_confirmations(decision: dict, n_sealed: int, sampling: str | None = N
     guards without a pack are refused (the figures depend on it)."""
     values, sentence = keeper_confirmation(decision, n_sealed, sampling)
     specs = guard_specs(decision)
-    if not specs:
+    decl = scenario_guard_declarations().get(pack) if pack is not None else None
+    if not specs and not (decl and decl["cluster_key"] is not None):
         return [(values, sentence)]
     rows = [("superiority", "superiority", scorers.resolve(values["scorer"]).what, values["margin"])]
     out = [({**values, "role": "superiority", "clause": "superiority"}, "")]
@@ -482,8 +483,9 @@ def with_guards(base: dict, decision: dict, pack: str) -> dict:
     if missing:
         raise _refuse(guards.RULE, "decision.guards", f"the scenario pack requires the guard {missing[0]!r} and the "
                       "decision names none of that name", "name every guard the pack requires")
-    if not specs:
+    if not specs and not (decl and decl["cluster_key"] is not None):
         return base
+    # design revision 33: a clustered pack that requires no guard registers one superiority clause in the `clauses` form
     return guard_registration(base, specs, cluster_key=decl["cluster_key"] if decl else None)
 
 
@@ -810,14 +812,14 @@ class Preregister:
         base = _registration(v, item_hash, dep, base_sha, (pack, gen),
                              scorers.evaluator_entry(spec, params),
                              KEEPER_SIGNED_BY if _keeper(ctx) else "prototype-unsigned", **extra)
-        problems = check_contents(base, greedy_allowed=True)
+        problems = check_contents(base, greedy_allowed=True, one_clause_multi=True)
         if problems:
             raise Refused(problems)
         guard_list = guard_specs(decision)
         if not _keeper(ctx):
             refuse_guards_in_process(guard_list)
         base = with_guards(base, decision, pack)                      # AN-41: the clauses form, when there are guards
-        problems = check_contents(base, greedy_allowed=True)
+        problems = check_contents(base, greedy_allowed=True, one_clause_multi=True)
         if problems:
             raise Refused(problems)
         final, amends, post_hoc = base, None, False
@@ -828,7 +830,7 @@ class Preregister:
             if prior_full.get("post_hoc") is True or (changed and _training_ran(ctx.project)):
                 post_hoc, amends = True, prior_out["hash"]
                 final = {**base, "post_hoc": True, "amends": amends, "created_at": _utc_now()}
-                problems = check_contents(final, greedy_allowed=True)
+                problems = check_contents(final, greedy_allowed=True, one_clause_multi=True)
                 if problems:
                     raise Refused(problems)
         accept = accept_inconclusive_of(decision, guard_list)
@@ -844,7 +846,7 @@ class Preregister:
     def check(self, ctx: StageContext, outputs: dict[str, ArtifactRef]) -> list[Problem]:
         out = ctx.project.read_artifact(outputs["registration"])
         full = ctx.trust.registration(out["hash"])
-        problems = list(check_contents(full, greedy_allowed=True))
+        problems = list(check_contents(full, greedy_allowed=True, one_clause_multi=True))
 
         def bad(field: str, message: str) -> None:
             problems.append(Problem("AN-7", field, message, "rerun preregister"))

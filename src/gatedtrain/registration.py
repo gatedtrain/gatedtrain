@@ -540,13 +540,17 @@ def _check_generator_assets(reg: dict, bad: Callable[..., None]) -> None:
                 "name the base_weights asset that identifies the base model, or remove `baseline_asset`", ASSET_RULE)
 
 
-def check_contents(reg: dict, *, evaluator_id: str | None = None, greedy_allowed: bool = False) -> list[Problem]:
+def check_contents(reg: dict, *, evaluator_id: str | None = None, greedy_allowed: bool = False,
+                   one_clause_multi: bool = False) -> list[Problem]:
     """05 section 3.7 contents and the 05 section 3.1 clause.
 
     `greedy_allowed` (default False) lets a registration use greedy decoding: `sampler.decoding: greedy` with
     temperature 0, no top_p below 1, one evaluation seed and one sample per item (`REG-GREEDY`). Only a path that
     runs the determinism check of AN-26 passes True (the AI-native `evaluate_sealed`); everywhere else greedy
     decoding stays refused.
+
+    `one_clause_multi` (default False) accepts a `clauses` form of one clause (design revision 33: a clustered pack that
+    requires no guard registers one superiority clause in it); only the AI-native keeper path passes True.
 
     `evaluator_id` is the spec gate's `evaluator`: the deciding evaluator is the registration entry with that
     id (R11A-23), and its declaration in `items.EVALUATORS` checks direction, estimator and
@@ -587,7 +591,7 @@ def check_contents(reg: dict, *, evaluator_id: str | None = None, greedy_allowed
         clause = None
     evaluators = reg.get("evaluators")
     if multi:
-        p.extend(_check_multi(reg))
+        p.extend(_check_multi(reg, one_clause_multi))
         evaluator_id = None                    # each clause names its own deciding evaluator (R18-1)
     gate_given = evaluator_id is not None
     if not gate_given:
@@ -899,7 +903,7 @@ def _is_scorer_id(evaluator_id: str) -> bool:
     return ainative_scorers.spec_for_evaluator({"id": evaluator_id}) is not None
 
 
-def _check_multi(reg: dict) -> list[Problem]:
+def _check_multi(reg: dict, one_clause: bool = False) -> list[Problem]:
     """Design revision 18 (05 sections 3.1, 3.5, 3.7; R18-1, R18-2, R18-5): the `clauses` form. Each clause is checked
     as the singular clause is, against its own evaluator; `sigma_pilot` and `baseline_pilot_mean` are keyed by clause
     name; a 05 section 6.1 disclosure is required when any clause's evaluator row declares it."""
@@ -911,8 +915,10 @@ def _check_multi(reg: dict) -> list[Problem]:
         p.append(Problem(rule, f"registration.{field}", message, fix))
 
     clauses = reg.get("clauses")
-    if not (isinstance(clauses, list) and len(clauses) >= 2 and all(isinstance(c, dict) for c in clauses)):
-        bad("clauses", "clauses must be a list of at least two clause mappings (05 section 3.7, R18-1)",
+    if not (isinstance(clauses, list) and len(clauses) >= (1 if one_clause else 2)
+            and all(isinstance(c, dict) for c in clauses)):
+        bad("clauses", f"clauses must be a list of at least {'one' if one_clause else 'two'} clause mappings "
+            "(05 section 3.7, R18-1)",
             "list each blocking clause, or write one clause as `clause`")
         return p
     evaluators = reg.get("evaluators")

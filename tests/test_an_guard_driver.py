@@ -322,12 +322,23 @@ class KeeperConfirmCommandTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(len(self.recorded), 2)
 
-    def test_a_decision_without_guards_is_the_same_single_confirmation(self):
+    def test_a_decision_without_guards_on_a_pack_that_declares_nothing_is_the_same_single_confirmation(self):
+        self.decision.write_text(json.dumps({"scorer": "sup", "margin": 0.05}))
+        with mock.patch("gatedtrain.ainative.trust_stages.scenario_guard_declarations", lambda: {}):
+            code, _, err = self.run_command("yes\n")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.recorded), 1)
+        self.assertNotIn("role", self.recorded[0][0])
+
+    def test_a_decision_without_guards_on_a_clustered_pack_is_the_one_clause_form(self):
+        """Design revision 33: the clause-set and planning sentences are shown for the one superiority clause too."""
         self.decision.write_text(json.dumps({"scorer": "sup", "margin": 0.05}))
         code, _, err = self.run_command("yes\n")
         self.assertEqual(code, 0, err)
         self.assertEqual(len(self.recorded), 1)
-        self.assertNotIn("role", self.recorded[0][0])
+        values, sentence = self.recorded[0]
+        self.assertEqual((values["role"], values["clause"]), ("superiority", "superiority"))
+        self.assertIn("The registered clauses are", sentence)
 
 
 if __name__ == "__main__":
