@@ -39,9 +39,11 @@ process call (`DockerCLIRuntime._cli`) and the `nvidia-smi` probe (`NvidiaSmiPro
 and the backend and the keeper get a GPU probe that reads a free GPU, so no code path, however it builds its runtime or
 probe, starts `docker` or `nvidia-smi`.
 
-Test-only pack switch (AN-38, tests/test_an_baseline_asset_e2e.py): `GATEDTRAIN_TEST_PACK=asset` serves the baseline-asset
-pack (`asset_pack.py` in this directory: the base model is a `base_weights` asset, the keeper's fake container reads it from
-`/assets/base`) instead of the synthetic one, in the keeper and in the CLI process alike.
+Test-only pack switch (AN-41, tests/test_an_guard_e2e.py; AN-38, tests/test_an_baseline_asset_e2e.py):
+`GATEDTRAIN_TEST_PACK=guard` serves the guard fixture pack (`guard_pack.py` in this directory: a guard scorer, a cluster key,
+smoke items; a pipeline without training stages), `GATEDTRAIN_TEST_PACK=asset` the baseline-asset pack (`asset_pack.py`: the
+base model is a `base_weights` asset, the keeper's fake container reads it from `/assets/base`), instead of the synthetic one,
+in the keeper and in the CLI process alike.
 
 The stand-in ext adapter (`gatedtrain.testing.standin`) is registered in every process of this wrapper: the batch
 pipeline's train job (`synthetic_pack.TrainJob`) and `ext-launch --adapter ainative-standin` use it.
@@ -234,11 +236,11 @@ def _fail_candidate_record_writes() -> None:
     state.KeeperState._write_arm = write_arm
 
 
-def _test_pack_injected() -> bool:
-    """`GATEDTRAIN_TEST_PACK=asset`: the baseline-asset fixture pack (tests/fixtures/ainative/asset_pack.py) serves instead of
-    the synthetic one (AN-38 end-to-end tests)."""
+def _guard_pack_injected() -> bool:
+    """`GATEDTRAIN_TEST_PACK=guard`: the guard fixture pack (tests/fixtures/ainative/guard_pack.py) serves instead of the
+    synthetic one (AN-41 end-to-end tests: a guard scorer, a cluster key, smoke items)."""
     which = os.environ.get(TEST_PACK_ENV)
-    if which != "asset":
+    if which not in ("guard", "asset"):
         return False
     import importlib
 
@@ -259,7 +261,7 @@ def main(argv: list[str]) -> int:
     if os.environ.get(TEST_KEEPER_RUNTIME_ENV):
         _fake_keeper_runtime(os.environ[TEST_KEEPER_RUNTIME_ENV])
     standin.install()
-    if _test_pack_injected():
+    if _guard_pack_injected():
         return cli.main(argv)
     eps = [_StageEP(c) for c in (pack.ProfileData, pack.ChooseTaskAndBase, pack.BuildTrainSet, pack.WriteRecipe,
                                  pack.Smoke, pack.Train, pack.ChooseTaskAndBaseFiles, pack.TrainJob)]
