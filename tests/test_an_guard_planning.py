@@ -204,7 +204,8 @@ class KeeperPlanningTest(Scoring):
         class Ep(EP):
             def load(self):
                 ns = super().load()
-                ns.scorers = {**SCORERS, "g1": {**SCORERS["g1"], "resolution": resolution}}
+                ns.scorers = {**SCORERS, "g1": {**{k: v for k, v in SCORERS["g1"].items() if k != "continuous"},
+                                                            "resolution": resolution}}
                 return ns
         install(self, Ep())
 

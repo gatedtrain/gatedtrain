@@ -48,6 +48,8 @@ def decl(fn, sid, guard=None, **kw) -> dict:
     if guard is not None:
         d["guard"] = guard
     d.update(kw)
+    if d.get("resolution") is not None and "continuous" not in kw:
+        del d["continuous"]                      # a scorer declares its resolution or continuous, not both
     return d
 
 

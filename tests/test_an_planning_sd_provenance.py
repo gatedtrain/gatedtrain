@@ -97,6 +97,24 @@ class RegisterTest(Scoring):
         self.assertTrue(self.state.register(self.pid, self.reg())["hash"])
 
 
+class ResolutionAndContinuousTest(unittest.TestCase):
+    """Design 05 §18.13.4: a pack entry that declares both `resolution` and `continuous: true` is refused when the
+    pack loads."""
+
+    def test_both_are_refused_at_pack_load(self):
+        d = {**bare("b.t42@0.1"), "resolution": 0.01, "continuous": True}
+        install(self, _EP("guardpack", None, scorers={"b": d}))
+        with self.assertRaises(Refused) as cm:
+            scorers.resolve("b")
+        self.assertIn("resolution", cm.exception.problems[0].message)
+        self.assertIn("continuous", cm.exception.problems[0].message)
+
+    def test_either_alone_loads(self):
+        install(self, _EP("guardpack", None, scorers={"r": {**bare("r.t42@0.1"), "resolution": 0.01, "continuous": False},
+                                                       "c": {**bare("c.t42@0.1"), "continuous": True}}))
+        scorers.resolve("r"), scorers.resolve("c")
+
+
 class ReportTest(unittest.TestCase):
     ROW = {"name": "a", "role": "guard", "scorer": "s", "unit": "u", "margin": 0.1, "status": "PASS", "effect": 0.2,
            "ci_lower": 0.1, "ci_upper": 0.3, "ci_level": 0.9, "alpha": 0.02, "n_clusters": 30, "planned_power": 0.9,
