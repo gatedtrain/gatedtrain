@@ -945,6 +945,8 @@ def evaluate_items(clause: dict, baseline: dict, candidate: dict, *, items, seed
     ckeys = _cluster_order(labels) if labels is not None else None
     if ckeys is not None:
         out["n_clusters"] = len(ckeys)
+        if variant == "studentized":              # design 05 §18.13.4: the report states it (the number the power uses)
+            out["n_effective_clusters"] = effective_clusters(_cluster_counts(labels, ckeys))
     if ratio:
         def sums(arm_recs, field):
             return np.array([float(sum(arm_recs[(it, r)][field] for r in reps[it])) for it in pair_items])

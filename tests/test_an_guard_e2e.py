@@ -102,7 +102,7 @@ class GuardProjectEndToEndTest(unittest.TestCase):
         self.assertEqual([(c["name"], c["role"], c["status"]) for c in clauses],
                          [("superiority", "superiority", "PASS"), ("intelligibility", "guard", "PASS")])
         self.assertEqual(clauses[1]["planning_sd_provenance"], guard_pack.SCORERS["g1"]["planning_sd_provenance"])
-        self.assertNotIn("planning_sd_provenance", clauses[0]["name"])
+        self.assertTrue(all(c["n_effective_clusters"] <= c["n_clusters"] for c in clauses), clauses)
         md = (root / REPORT_MD).read_text()
         self.assertIn("source: the fixture's own simulation, n 900, 2026-12-01", md)
         doc = self.cli("verify", str(root), "--keeper", str(self.kp.socket), expect=EXIT_NOT_PASS)

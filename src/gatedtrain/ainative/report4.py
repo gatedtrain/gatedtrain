@@ -72,6 +72,11 @@ def limits(report: dict) -> list[dict]:
     return out
 
 
+def _effective(c: dict) -> str:
+    """`, effective number <G_eff>` for a clause that carries it (a report written before the field has none)."""
+    return f", effective number {_r(c['n_effective_clusters'])}" if c.get("n_effective_clusters") is not None else ""
+
+
 def _sd_source(c: dict) -> str:
     """The provenance of a clause's planning SD: a pack scorer's declaration, or the framework's derived bound."""
     p = c.get("planning_sd_provenance")
@@ -90,6 +95,8 @@ def clause_record(name: str, role: str, scorer: str, unit: str, margin: float, r
            "n_clusters": result.get("n_clusters"), "planned_power": plan_row["power"][0] if plan_row else None,
            "achieved_power": result.get("achieved_power"), "planning_sd": plan_row["planning_sd"] if plan_row else None,
            "observed_sd": result.get("sd_diff"), "design_effect": result.get("design_effect")}
+    if result.get("n_effective_clusters") is not None:      # a studentized clause: stated beside the number of clusters
+        row["n_effective_clusters"] = result["n_effective_clusters"]
     if resolution is not None:
         row["resolution"] = resolution
     elif continuous:
@@ -139,7 +146,7 @@ def clause_lines(report: dict) -> list[str]:
             f"{c['achieved_power']})")
         lines.append(f"- {c['name']} ({c['role']}, {c['scorer']}, {c['unit']}): {status}; effect {_r(c['effect'])}, "
                      f"interval {_r(c['ci_lower'])} to {_r(c['ci_upper'])} at the one-sided level {c['alpha']:g} "
-                     f"({c['n_clusters']} clusters), margin {c['margin']}, planned power {_r(c['planned_power'])}, "
+                     f"({c['n_clusters']} clusters{_effective(c)}), margin {c['margin']}, planned power {_r(c['planned_power'])}, "
                      f"achieved power {_r(c['achieved_power'])}, planning SD {_r(c['planning_sd'])}{_sd_source(c)}, observed SD "
                      f"{_r(c['observed_sd'])}, design effect {_r(c['design_effect'])}"
                      + (f", resolution {c['resolution']:g}" if "resolution" in c else
