@@ -609,21 +609,29 @@ def sampling_clause_of_project(project: Project) -> str | None:
 
 
 def base_pack_of_project(project: Project) -> str | None:
-    """The scenario pack that serves the project's base model (the `generator` of the last `base_model` record in the
-    attempt log), or None while no stage has written one. What `keeper confirm` plans with (AN-41)."""
-    last = None
-    for row in project.read_attempts():
-        out = (row.get("outputs") or {}).get("base_model") if row.get("event") == "done" else None
-        if isinstance(out, dict):
-            last = out
-    if last is None:
+    """The scenario pack that serves the project's base model (the `generator` of the record that the pipeline binds to the
+    `base_model` input of `preregister`), or None while that stage has not written one. What `keeper confirm` plans with
+    (AN-41)."""
+    from .machine import _load_spec, _recorded_outputs, _states       # lazy: the machine imports this module
+    from .stage import stage_registry
+    try:
+        spec = _load_spec(project)
+    except Refused:                                   # no readable pipeline: no base model is known
+        return None
+    prereg = next((s for s in spec.stages if s.stage == "preregister"), None)
+    bound = (prereg.inputs or {}).get("base_model") if prereg is not None else None
+    if not (isinstance(bound, str) and "." in bound):
+        return None
+    producer, _, output = bound.partition(".")
+    state = _states(project, spec, stage_registry()).get(producer)
+    if state is None or state["status"] != "done":
         return None
     try:
-        ref = project.read_artifact(ArtifactRef(last["stage"], last["name"], last["schema"], last["sha256"],
-                                                last["path"]))
+        ref = _recorded_outputs(project, state).get(output)
+        base = project.read_artifact(ref) if ref is not None else None
     except (KeyError, TypeError, Refused):
         return None
-    return scenario_pack_of(ref.get("generator")) if isinstance(ref, dict) else None
+    return scenario_pack_of(base.get("generator")) if isinstance(base, dict) else None
 
 
 def _sampling_clause(dep: dict) -> str | None:
