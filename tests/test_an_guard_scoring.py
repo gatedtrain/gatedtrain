@@ -75,13 +75,17 @@ SCORERS = {"sup": decl(score_sup, "sup.t41s@0.1", code_sha256=_HERE),
            "g1": decl(score_guard, "g1.t41s@0.1", GUARD1, code_sha256=_HERE, planning_sd=0.05)}
 
 
+SMOKE = [{"prediction": "x", "label": "x"}, {"prediction": "y", "label": "x"}, {"prediction": "z", "label": "x"}]   # the pack's own pairs
+
+
 class EP:
     name = "guardpack"
     value = "pack:SCENARIO"
 
     def load(self):
         return SimpleNamespace(name="guardpack", generators={GENERATOR: generate}, pipeline=None, scorers=SCORERS,
-                               batch_generators={}, cluster_key="spk")
+                               batch_generators={}, cluster_key="spk",
+                               smoke_items=SMOKE)
 
 
 def record(variant: str, **kw) -> dict:

@@ -140,7 +140,7 @@ from ..project import _utc_now, _write_atomic
 from ..limits import MAX_DATA_TEXT
 from ..trust_stages import (KEEPER_SIGNED_BY, MAX_DATA_BYTES, MAX_MARGIN, SCHEMA_POWER, SCHEMA_REPORT,
                             SCHEMA_SEALED_SUMMARY, _registration, clause_plan, custom_kind, registered_base, registered_generator,
-                            sampler_schema_sha256, scenario_batch_generators, scenario_generators, scenario_pack_of,
+                            sampler_schema_sha256, scenario_batch_generators, scenario_generators, scenario_pack_of, scenario_smoke_items,
                             scenario_guard_declarations, scenario_label_policies, scenario_sampler_schemas, scenario_training_declarations)
 from . import envcheck, modes, texts
 from . import protocol
@@ -2381,6 +2381,10 @@ class KeeperState:
                        f"{spec.guard['max_margin']:g} for {spec.guard['name']} (the person may only lower it)",
                        "register a margin at or below the ceiling")
             names.append(spec.guard["name"])
+        smoke = self._smoke_problem(reg)                       # before any alpha: a scorer defect must cost none
+        if smoke is not None:
+            refuse("clauses", smoke, "have the scenario pack declare `smoke_items` (pairs of its own) that every scorer of "
+                   "a clause scores without a defect")
         served = registered_generator(reg)
         decl = scenario_guard_declarations().get(served[0]) if served else None
         required = decl["guards_required"] if decl else ()
@@ -3242,6 +3246,11 @@ class KeeperState:
             if found is None or ev.get("manifest_hash") != resolved_evaluator_hash(ev):
                 raise _problem("AN-8", "registration.evaluators[0]", "the registered evaluator is not the scorer the "
                                "keeper runs", "register again with the scorer the keeper serves")
+            if is_multi(full):                  # AN-41: the scorers are total on the pack's smoke items, before the grant
+                smoke = self._smoke_problem(full)
+                if smoke is not None:
+                    raise _problem("AN-41", "registration.clauses", smoke, "fix the scenario pack's scorers or its "
+                                   "`smoke_items`, then register again")
             if gen is not None:
                 self._check_batch(base_rec, cand_rec, baseline_asset=base_asset is not None)
             self._check_assets_for_evaluate(full, gen)         # AN-38: before the copies and the grant
@@ -3423,6 +3432,25 @@ class KeeperState:
             self._discard_copies(copies / "candidate")
         self._write_arm(f"{set_rel}/records/{att['j']:06d}.json", att["candidate_model_sha256"], records,
                         *([extra] if extra else []))          # a project without guards writes as it always did
+
+    @staticmethod
+    def _smoke_problem(full: dict) -> str | None:
+        """Design 05 §18.13.4: the registered pack's scorers of every clause are total on the pack's smoke items; the text
+        of the first problem, or None. A pack that declares none has no clause form (a defect then could cost alpha)."""
+        served = registered_generator(full)
+        items = scenario_smoke_items().get(served[0]) if served else None
+        if not items:
+            return ("the scenario pack declares no `smoke_items`, so the keeper cannot check that the clauses' scorers "
+                    "score without a defect before an attempt costs alpha")
+        for ev in full["evaluators"]:
+            found = scorers.spec_for_evaluator(ev)
+            if found is None:
+                return None                 # an unresolvable evaluator is refused with its own text elsewhere
+            spec = found[0]
+            problem = guards.smoke_problem(spec.name, scorers.bind(*found), spec.label_ok, spec.score_range, items)
+            if problem is not None:
+                return problem
+        return None
 
     @staticmethod
     def _clause_scorers(full: dict) -> list[tuple[str, Any, tuple[float, float]]]:
