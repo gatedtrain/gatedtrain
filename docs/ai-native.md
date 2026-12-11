@@ -493,7 +493,9 @@ checked by the keeper)".
 
 **Generator assets (AN-38, design revision 31).** A batch generator may declare `assets`: read-only directories it
 needs besides the model, such as the weights of an evaluator model, base weights or a simulator. The keeper owner locks
-each one in a file (`keeper serve --asset-lock FILE --asset-dir DIR`; one subdirectory of `DIR` per asset name): a name,
+each one in a file (`keeper serve --asset-lock FILE --asset-dir DIR`, which `gatedtrain setup keeper` prints into
+`ExecStart=` from the same flags or the layout keys `inference.asset_lock` and `inference.asset_dir`, both or neither, with
+`--inference-image`; one subdirectory of `DIR` per asset name): a name,
 a kind (`evaluator_model`, `base_weights` or `environment_code`), the hash of its manifest (the eval tree's form), the
 licence, the provenance, what the owner states about its independence from the sealed items, who locked it and when.
 The lock holds no path, is read only from the file the option names (no environment variable, no default, never the
