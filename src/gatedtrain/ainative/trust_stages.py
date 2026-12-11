@@ -865,7 +865,7 @@ class Preregister:
                 ev.get("manifest_hash") != resolved_evaluator_hash(ev):
             bad("registration.evaluators[0].manifest_hash",
                 "the registered evaluator hash is not the one the library resolves for the scorer")
-        if registered_base(full) != ctx.inputs["base_model"].sha256:
+        if not baseline_is_registered(full, ctx.inputs["base_model"].sha256):      # an asset base is its manifest hash (AN-38)
             bad("registration.base_model", "the registered base model is not the base model input")
         if bool(full.get("post_hoc", False)) != out.get("post_hoc"):
             bad("registration.post_hoc", "the output record and the registration disagree on post_hoc")

@@ -39,6 +39,10 @@ process call (`DockerCLIRuntime._cli`) and the `nvidia-smi` probe (`NvidiaSmiPro
 and the backend and the keeper get a GPU probe that reads a free GPU, so no code path, however it builds its runtime or
 probe, starts `docker` or `nvidia-smi`.
 
+Test-only pack switch (AN-38, tests/test_an_baseline_asset_e2e.py): `GATEDTRAIN_TEST_PACK=asset` serves the baseline-asset
+pack (`asset_pack.py` in this directory: the base model is a `base_weights` asset, the keeper's fake container reads it from
+`/assets/base`) instead of the synthetic one, in the keeper and in the CLI process alike.
+
 The stand-in ext adapter (`gatedtrain.testing.standin`) is registered in every process of this wrapper: the batch
 pipeline's train job (`synthetic_pack.TrainJob`) and `ext-launch --adapter ainative-standin` use it.
 """
@@ -76,6 +80,7 @@ TEST_GENERATOR_ENV = "GATEDTRAIN_TEST_GENERATOR"
 TEST_BACKEND_RUNTIME_ENV = "GATEDTRAIN_TEST_BACKEND_RUNTIME"
 TEST_HOST_VIEW_ENV = "GATEDTRAIN_TEST_HOST_VIEW"
 TEST_KEEPER_RUNTIME_ENV = "GATEDTRAIN_TEST_KEEPER_RUNTIME"
+TEST_PACK_ENV = "GATEDTRAIN_TEST_PACK"
 
 
 class RealToolUsed(AssertionError):
@@ -161,6 +166,11 @@ def _fake_keeper_runtime(mode: str) -> None:
     _forbid_real_tools()
     inference.NvidiaSmiProbe = _FreeGpu               # the keeper's default probe reads a free GPU
     image, state_dir = m.group(1), m.group(2)
+    handler = subprocess_handler
+    if os.environ.get(TEST_PACK_ENV) == "asset":       # the baseline arm reads the base table from the asset mount
+        import asset_pack
+
+        handler = asset_pack.asset_handler
     real = server.serve
 
     def serve(*args, **kwargs):
@@ -169,7 +179,7 @@ def _fake_keeper_runtime(mode: str) -> None:
             host = inference.docker_host
             sock = os.path.realpath(host[len("unix://"):]) if host.startswith("unix://") else None
             ref = inference.image_ref or inference.image_id
-            kwargs["runtime"] = FakeRuntime({image: subprocess_handler}, image_ids={ref: image, image: image},
+            kwargs["runtime"] = FakeRuntime({image: handler}, image_ids={ref: image, image: image},
                                             state_dir=Path(state_dir) if state_dir else None, socket=sock)
         return real(*args, **kwargs)
 
@@ -224,6 +234,21 @@ def _fail_candidate_record_writes() -> None:
     state.KeeperState._write_arm = write_arm
 
 
+def _test_pack_injected() -> bool:
+    """`GATEDTRAIN_TEST_PACK=asset`: the baseline-asset fixture pack (tests/fixtures/ainative/asset_pack.py) serves instead of
+    the synthetic one (AN-38 end-to-end tests)."""
+    which = os.environ.get(TEST_PACK_ENV)
+    if which != "asset":
+        return False
+    import importlib
+
+    mod = importlib.import_module(f"{which}_pack")      # this script's directory is on sys.path
+    stage_mod._plugin_entry_points = lambda: [mod.StageEP(c) for c in mod.STAGES]
+    trust_stages._scenario_entry_points = lambda: [mod.ScenarioEP()]
+    trust_stages._reset_scenario_snapshot()
+    return True
+
+
 def main(argv: list[str]) -> int:
     if os.environ.get(TEST_GENERATOR_ENV) == "write_error":
         _fail_candidate_record_writes()
@@ -234,6 +259,8 @@ def main(argv: list[str]) -> int:
     if os.environ.get(TEST_KEEPER_RUNTIME_ENV):
         _fake_keeper_runtime(os.environ[TEST_KEEPER_RUNTIME_ENV])
     standin.install()
+    if _test_pack_injected():
+        return cli.main(argv)
     eps = [_StageEP(c) for c in (pack.ProfileData, pack.ChooseTaskAndBase, pack.BuildTrainSet, pack.WriteRecipe,
                                  pack.Smoke, pack.Train, pack.ChooseTaskAndBaseFiles, pack.TrainJob)]
     stage_mod._plugin_entry_points = lambda: list(eps)
