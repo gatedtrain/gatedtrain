@@ -34,7 +34,7 @@ from pathlib import Path, PurePosixPath
 
 from ...errors import Problem, Refused, printable
 from . import protocol
-from .setup import (_UNIT_UNSAFE, check_pack_names, KEEP_FINGERPRINT, UNIT_NAME, _absolute, _gpu_options, _inference_options,
+from .setup import (_UNIT_UNSAFE, check_assets, check_pack_names, KEEP_FINGERPRINT, UNIT_NAME, _absolute, _gpu_options, _inference_options,
                     format_seconds, plain_absolute)
 
 RULE = "AN-31"                   # the same-user commands
@@ -209,6 +209,7 @@ def setup_commands_same_user(*, owner_uid: int, state: str | None = None, socket
                              inference_image: str | None = None, eval_trees: list[str] | None = None,
                              docker_host: str | None = None, gpu_wait_s: float | None = None,
                              gpu_busy_mib: int | None = None, eval_python: str | None = None,
+                             asset_lock: str | None = None, asset_dir: str | None = None,
                              allow_label_free: list[str] | None = None, env: Mapping[str, str] | None = None,
                              home: str | None = None, executable: str | None = None,
                              lstat: Callable[[str], os.stat_result] = os.lstat) -> dict:
@@ -234,6 +235,7 @@ def setup_commands_same_user(*, owner_uid: int, state: str | None = None, socket
     try:
         image, trees, host = _inference_options(inference_image, eval_trees, docker_host)
         _gpu_options(gpu_wait_s, gpu_busy_mib, eval_python, inference_image)
+        lock, adir = check_assets(asset_lock, asset_dir, image, rule=RULE)
         labels = check_pack_names(allow_label_free or [], rule=RULE)
     except Refused as exc:                                  # the same checks, reported under this mode's rule
         raise Refused([Problem(RULE, p.field, p.message, p.fix) for p in exc.problems]) from None
@@ -252,6 +254,8 @@ def setup_commands_same_user(*, owner_uid: int, state: str | None = None, socket
     for flag, value in (("--gpu-wait-s", gpu_wait_s), ("--gpu-busy-mib", gpu_busy_mib), ("--eval-python", eval_python)):
         if value is not None:
             serve += [flag, format_seconds(value) if flag == "--gpu-wait-s" else str(value)]
+    if lock is not None:                                  # AN-38: the owner's lock and directory
+        serve += ["--asset-lock", lock, "--asset-dir", adir]
     for pack in labels:                                   # AN-40: the owner's setting
         serve += ["--allow-label-free", pack]
     sock_dir = socket_p.parent
