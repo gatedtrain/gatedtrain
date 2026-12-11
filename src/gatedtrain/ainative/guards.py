@@ -9,6 +9,7 @@ limits (trust constants, one place each, pinned in `tests/test_single_source.py`
 
 from __future__ import annotations
 
+import datetime
 import math
 import re
 from collections.abc import Mapping
@@ -53,6 +54,8 @@ FIELD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")      # a field of the pack
 NOT_PASSED = "NOT_PASSED"      # what the driver is told for FAIL and INCONCLUSIVE (design 05 §18.13.4)
 CRASHED = "CRASHED"            # ... for MISSING
 _GUARD_KEYS = frozenset({"name", "protects", "max_margin"})
+_PROVENANCE_KEYS = frozenset({"source", "n", "date"})
+MAX_PROVENANCE_SOURCE = 200    # one printable line, as a guard's `protects`
 MAX_DESIGN_EFFECT = 100.0      # a pack's declared design effect for its clustered items: 1 (no clustering) up to this
 
 
@@ -78,6 +81,36 @@ def read_resolution(field: str, value: Any) -> float:
     if not (_is_num(value) and value > 0):
         raise ValueError(f"{field} is not a finite number above 0")
     return float(value)
+
+
+def read_sd_provenance(field: str, doc: Any) -> Mapping:
+    """A pack scorer's `planning_sd_provenance: {source, n, date}` (design 05 §18.13.4, Planning): where the planning SD
+    comes from (one printable line), how many items it was measured on, and when (an ISO date). A ValueError names what is
+    wrong (the caller adds the pack and scorer)."""
+    if not (isinstance(doc, dict) and set(doc) == _PROVENANCE_KEYS):
+        raise ValueError(f"{field} is not {{source, n, date}}")
+    if not is_text_line(doc["source"], maximum=MAX_PROVENANCE_SOURCE):
+        raise ValueError(f"{field}.source is not one printable line of at most {MAX_PROVENANCE_SOURCE} characters")
+    if not (isinstance(doc["n"], int) and not isinstance(doc["n"], bool) and doc["n"] > 0):
+        raise ValueError(f"{field}.n is not a whole number above 0")
+    date = doc["date"]
+    try:
+        ok = isinstance(date, str) and len(date) == 10 and datetime.date.fromisoformat(date).isoformat() == date
+    except ValueError:
+        ok = False
+    if not ok:
+        raise ValueError(f"{field}.date is not an ISO date (YYYY-MM-DD)")
+    return MappingProxyType(dict(doc))
+
+
+def scorer_provenance_problem(spec: Any) -> str | None:
+    """Design 05 §18.13.4: a pack scorer used by a clause of the `clauses` form declares the provenance of its planning SD
+    (hashed with the scorer). The library's scorers use the framework's derived bound (§18.4) and need none. None when the
+    scorer is fine, else the refusal's text."""
+    if spec.source == "library" or spec.planning_sd_provenance is not None:
+        return None
+    return (f"the scorer {spec.name} declares no `planning_sd_provenance`, so the planning SD of its clause "
+            f"({spec.planning_sd:g}) has no stated source")
 
 
 def scorer_step_problem(spec: Any) -> str | None:

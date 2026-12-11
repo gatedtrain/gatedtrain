@@ -2347,6 +2347,10 @@ class KeeperState:
             if step is not None:
                 refuse(f"{f}.evaluator", step, "have the scenario pack declare the scorer's `resolution` (the step of its "
                        "values), or `continuous: true`")
+            prov = guards.scorer_provenance_problem(spec)
+            if prov is not None:
+                refuse(f"{f}.evaluator", prov, "have the scenario pack declare `planning_sd_provenance` {source, n, date} on "
+                       "the scorer's entry")
             if spec.resolution is not None and _num(c.get("margin")) and c["margin"] > 0 \
                     and spec.resolution > guards.RESOLUTION_SHARE * c["margin"]:
                 refuse(f"{f}.margin", f"the scorer {spec.name} resolves {spec.resolution:g} and the margin is "
@@ -4647,7 +4651,7 @@ class KeeperState:
                 spec = scorers.spec_for_evaluator(ev)[0]
                 rows.append(report4.clause_record(c["name"], "superiority" if i == 0 else "guard", spec.name, spec.unit,
                                                   c["margin"], res, plan["clauses"][i], spec.resolution,
-                                                  spec.continuous or spec.source == "library"))
+                                                  spec.continuous or spec.source == "library", spec.planning_sd_provenance))
             guard_clauses = {"clauses": rows, "planning": plan, "cluster_key": guards.first_clause(full).get("cluster_key"),
                              "min_clusters": guards.MIN_CLUSTERS,
                              "accepted_inconclusive": reg_record.get("accept_inconclusive") is True}
