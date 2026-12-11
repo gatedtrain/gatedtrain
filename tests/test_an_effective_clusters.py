@@ -100,11 +100,11 @@ class RegisterRefusalTest(SealedHelpers):
         self.assertTrue(guards.MIN_EFFECTIVE_CLUSTERS <= geff < 40, geff)
         self.assertTrue(self.state.register(pid, reg)["hash"])
 
-    def test_too_few_clusters_is_still_the_count_refusal(self):
+    def test_too_few_clusters_is_refused_with_the_one_text(self):
         pid, reg, counts = self.sealed_project("few", [60] * (guards.MIN_CLUSTERS - 1))
         p = self.refusal(pid, reg)
-        self.assertIn("clusters", p.message)
-        self.assertNotIn("effective", p.message)
+        self.assertEqual(p.message, guards.CLUSTER_STRUCTURE_MESSAGE)
+        self.assertNotIn(str(len(counts)), re.findall(r"\d+", p.message + p.fix))     # no count taken from the set
 
     def test_the_refusal_is_count_free_and_the_same_for_every_such_set(self):
         """It reveals one bit about the whole set and no number taken from it: the two sets differ in every count
@@ -115,9 +115,10 @@ class RegisterRefusalTest(SealedHelpers):
         self.assertNotEqual((len(a_counts), max(a_counts)), (len(b_counts), max(b_counts)))
         self.assertEqual((a.rule, a.field, a.message, a.fix), (b.rule, b.field, b.message, b.fix))
         numbers = set(re.findall(r"\d+(?:\.\d+)?", a.message + " " + a.fix))
-        self.assertLessEqual(numbers, {str(guards.MIN_EFFECTIVE_CLUSTERS), str(guards.MIN_CLUSTERS)})
+        constants = {str(guards.MIN_EFFECTIVE_CLUSTERS), str(guards.MIN_CLUSTERS), f"{guards.MAX_CLUSTER_SHARE * 100:g}"}
+        self.assertLessEqual(numbers, constants)
         for sealed_number in (len(a_counts), max(a_counts), round(guards.effective_clusters(a_counts))):
-            if sealed_number not in (guards.MIN_EFFECTIVE_CLUSTERS, guards.MIN_CLUSTERS):
+            if str(sealed_number) not in constants:
                 self.assertNotIn(str(sealed_number), numbers)
 
     def test_the_answer_does_not_depend_on_the_registration_sent(self):
@@ -128,6 +129,47 @@ class RegisterRefusalTest(SealedHelpers):
         reg2["eval_distribution"] = reg["eval_distribution"]
         reg2["bootstrap"] = reg["bootstrap"]
         self.assertEqual(self.refusal(pid, reg2).message, first.message)
+
+
+@skip_unless_linux
+class OneTextTest(SealedHelpers):
+    """Design revision 35 (05 §18.13.4, "What the refusals reveal"): the three refusals of the cluster rule (fewer than
+    `min_clusters` clusters, fewer than `MIN_EFFECTIVE_CLUSTERS` effective clusters, a largest cluster above
+    `MAX_CLUSTER_SHARE`) are one refusal with one text for every set that fails any of them: it states the three constants and
+    nothing taken from the sealed set, neither a count, G, G_eff, a share nor which rule failed."""
+
+    SETS = {"count": [60] * (guards.MIN_CLUSTERS - 1),
+            "effective": [800, 800, 800] + [40] * 37,
+            "share": [100] + [10] * 60 + [20] * 4}
+
+    def test_each_cause_gives_the_same_problem_byte_for_byte(self):
+        problems = {}
+        for cause, sizes in self.SETS.items():
+            pid, reg, counts = self.sealed_project(cause, sizes)
+            problems[cause] = self.refusal(pid, reg)
+        first = problems["count"]
+        for cause, p in problems.items():
+            self.assertEqual((p.rule, p.field, p.message, p.fix), (first.rule, first.field, first.message, first.fix), cause)
+        self.assertEqual(first.message, guards.CLUSTER_STRUCTURE_MESSAGE)
+        self.assertEqual(first.fix, guards.CLUSTER_STRUCTURE_FIX)
+
+    def test_the_text_states_the_three_constants_and_no_other_number(self):
+        text = guards.CLUSTER_STRUCTURE_MESSAGE + " " + guards.CLUSTER_STRUCTURE_FIX
+        numbers = set(re.findall(r"\d+(?:\.\d+)?", text))
+        self.assertEqual(numbers, {str(guards.MIN_CLUSTERS), str(guards.MIN_EFFECTIVE_CLUSTERS),
+                                   f"{guards.MAX_CLUSTER_SHARE * 100:g}"})
+        for word in ("clusters", "effective", "share"):
+            self.assertIn(word, text)
+
+    def test_the_sets_really_fail_the_cause_they_stand_for(self):
+        """Guard against a set that fails another rule than its name says (the three would then not be tested)."""
+        counts = {k: sorted(v) for k, v in self.SETS.items()}
+        self.assertLess(len(counts["count"]), guards.MIN_CLUSTERS)
+        self.assertGreaterEqual(len(counts["effective"]), guards.MIN_CLUSTERS)
+        self.assertLess(guards.effective_clusters(counts["effective"]), guards.MIN_EFFECTIVE_CLUSTERS)
+        self.assertGreaterEqual(len(counts["share"]), guards.MIN_CLUSTERS)
+        self.assertGreaterEqual(guards.effective_clusters(counts["share"]), guards.MIN_EFFECTIVE_CLUSTERS)
+        self.assertGreater(guards.max_cluster_share(counts["share"]), guards.MAX_CLUSTER_SHARE)
 
 
 class ClusterShareTest(unittest.TestCase):
@@ -187,10 +229,10 @@ class ShareRefusalTest(SealedHelpers):
         for sealed_number in (len(a_counts), max(a_counts), round(self.sealed_share(a_counts) * 100)):
             self.assertNotIn(str(sealed_number), numbers - allowed)
 
-    def test_a_set_that_fails_the_effective_cluster_rule_gets_that_refusal_not_this_one(self):
+    def test_a_set_that_fails_more_than_one_rule_gets_the_same_one_text(self):
         pid, reg, counts = self.sealed_project("both", [800, 800, 800] + [40] * 37)
         self.assertGreater(self.sealed_share(counts), guards.MAX_CLUSTER_SHARE)
-        self.assertIn("effective", self.refusal(pid, reg).message)
+        self.assertEqual(self.refusal(pid, reg).message, guards.CLUSTER_STRUCTURE_MESSAGE)
 
 
 if __name__ == "__main__":

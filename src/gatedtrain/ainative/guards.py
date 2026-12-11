@@ -32,6 +32,15 @@ MAX_CLUSTER_SHARE = 0.12       # no cluster of the sealed set holds more than th
                                # items, on top of the two rules above. Chosen from the through-the-gate simulation of
                                # simulated through the gate: up to 14% the size is 0.9 to 1.3 times alpha_j
                                # (pooled 0.95 to 1.17), from 14% it reaches 1.25 to 1.7; 12% is the loosest tested cap under that
+# Design revision 35 (05 §18.13.4, "What the refusals reveal"): the three cluster refusals are one refusal with one text for every
+# set that fails any of them. It states the three constants and nothing taken from the sealed set (no count, G, G_eff, share, and not
+# which rule failed), so the refusal is one bit about the whole set.
+CLUSTER_STRUCTURE_MESSAGE = (
+    "the cluster structure of the sealed set does not meet the rule of a registration with guards: it needs at least "
+    f"{MIN_CLUSTERS} clusters, an effective number of clusters (the sum of the cluster sizes squared over the sum of their "
+    f"squares) of at least {MIN_EFFECTIVE_CLUSTERS}, and no cluster with a share of the items above "
+    f"{MAX_CLUSTER_SHARE * 100:g}%")
+CLUSTER_STRUCTURE_FIX = "take in data with more clusters, and clusters that are more even in size"
 RESOLUTION_SHARE = 0.1         # a scorer's resolution must not exceed one tenth of the smallest margin it serves
 PLAN = "all_clauses_must_pass"
 CLAUSE_INTERVAL = "studentized"   # design revision 33: the interval of every clause of a guard registration
