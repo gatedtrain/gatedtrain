@@ -4,6 +4,18 @@ Release notes, newest first. Each release lists what is new and what changes for
 "Rules" line at the end of a release names the rules behind the changes; the [test reference](tests/README.md) maps
 each rule to its tests.
 
+## Unreleased
+
+Documentation only; no behaviour changes. Found by a CPU dry run of the published releases as a stranger would install
+them. Tests: `tests/test_docs_install.py`.
+
+- README "Install": `pip install gatedtrain` from PyPI in a virtual environment, Python 3.12 or 3.13 only (and the
+  `No matching distribution found` a newer Python gets), the stock Ubuntu case without `python3.12-venv`, the uv route
+  without an administrator (`uv pip`, because `uv venv` has no pip), and that the agent and the packs are not on PyPI.
+- Quickstart without sudo: "Start here" names `gatedtrain-pack-text-task` for your own labelled task (it named the
+  GSM8K pack); a new section "The order of the steps": download the base model before creating a project, a project
+  created earlier is dead (AN-5) and needs a new one, how to save the `setup guide` pipeline file, and that uv is needed.
+
 ## Changes in 0.8.1
 
 An additive release: one new print-only command, a CI job and documentation. Nothing that exists changes behaviour;

@@ -44,13 +44,57 @@ flowchart LR
 
 Each idea is explained in [Concepts](https://github.com/gatedtrain/gatedtrain/blob/main/docs/concepts.md).
 
-## Try it
+## Install
 
-The demo trains a very small model on two-digit addition, on a CPU. From a checkout with Python 3.12 or 3.13:
+gatedtrain is on PyPI. It needs **Python 3.12 or 3.13**: a newer Python (3.14 or later) finds no release, and pip
+prints `No matching distribution found for gatedtrain`. Check yours with `python3 --version`, and install into a
+virtual environment, not into the system Python.
 
 ```sh
-python -m venv .venv
+python3.12 -m venv .venv                      # or python3.13
 . .venv/bin/activate
+python -m pip install gatedtrain
+gatedtrain --version                          # prints the installed version
+gatedtrain setup check                        # reads the machine, changes nothing: what AI-native projects still need
+```
+
+**Stock Ubuntu or Debian: `python3.12 -m venv` fails.** The command prints `The virtual environment was not created
+successfully because ensurepip is not available` and names a package to install. That package is the one thing in this
+README that needs an administrator:
+
+```sh
+sudo apt install python3.12-venv              # ask an administrator if you have no sudo
+rm -rf .venv                                  # the failed attempt left a broken .venv behind
+python3.12 -m venv .venv
+```
+
+Do not work around it with `pip install` outside a virtual environment: on these systems pip refuses with
+`externally-managed-environment`, by design.
+
+**No administrator, or no Python 3.12 or 3.13: use [uv](https://docs.astral.sh/uv/).** Install uv from its own
+instructions (it needs no root); it downloads a suitable Python by itself. `uv venv` makes an environment with no
+`pip` in it, so install with `uv pip`: a bare `pip` there is the system's pip and is refused.
+
+```sh
+uv venv --python 3.12 .venv
+. .venv/bin/activate
+uv pip install gatedtrain
+```
+
+The demo below also needs PyTorch: install `gatedtrain[tier-a]` instead of `gatedtrain`.
+
+AI-native projects use two more packages, `gatedtrain-agent` and a scenario pack such as `gatedtrain-pack-text-task`.
+They are **not on PyPI**: each is installed from its git tag, and its README gives the exact line. Install them into
+the same environment. The agent has no `--version`; read its version with `python -m pip show gatedtrain-agent`. The
+whole path, in order, from the model download to the report, is in the
+[quickstart without sudo](https://github.com/gatedtrain/gatedtrain/blob/main/docs/sudo-free-quickstart.md#the-order-of-the-steps).
+
+## Try it
+
+The demo trains a very small model on two-digit addition, on a CPU. It needs a checkout of this repository, because
+the demo files are not in the PyPI package. From a checkout, in the environment of the previous section:
+
+```sh
 python -m pip install -e '.[tier-a]'          # the tier-a extra installs PyTorch
 gatedtrain validate demo/spec.yaml            # checks the spec and its registration; prints "ok"
 ```
