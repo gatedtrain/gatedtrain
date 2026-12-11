@@ -128,6 +128,18 @@ class BaselineAssetProjectTest(unittest.TestCase):
         base = json.loads((root / "stages/choose_task_and_base/base.json").read_text())
         self.assertNotIn("files", base)                                                 # the base reference lists no files
 
+    def test_a_baseline_asset_project_evaluates_passes_and_verifies(self):
+        root = self.tmp / "proj"
+        self.to_report(root)
+        status = self.cli("project", "status", str(root))
+        self.assertEqual({v["status"] for v in status["data"]["stages"].values()}, {"done"})
+        report = json.loads((root / "stages/report/report.json").read_text())
+        self.assertEqual(report["status"], "PASS")
+        self.assertIn("generator_assets", report["features"])
+        doc = self.cli("verify", str(root), "--keeper", str(self.kp.socket), expect=EXIT_NOT_PASS)
+        self.assertEqual(doc["problems"], [], doc)
+        self.assertEqual(doc["data"]["fingerprint"], self.fingerprint())
+
 
 if __name__ == "__main__":
     unittest.main()
