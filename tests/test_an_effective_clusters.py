@@ -161,6 +161,15 @@ class OneTextTest(SealedHelpers):
         for word in ("clusters", "effective", "share"):
             self.assertIn(word, text)
 
+    def test_the_effective_number_alone_refuses_a_set_that_passes_the_count_and_the_cap(self):
+        """With the cap in place the `effective` set above also breaks the cap, so deleting the G_eff rule passed
+        every test. This sealed set (three clusters at about 11% each and many small ones) is refused by the G_eff rule only."""
+        pid, reg, counts = self.sealed_project("geffonly", [100] * 4 + [14] * 44)
+        self.assertGreaterEqual(len(counts), guards.MIN_CLUSTERS)                       # the count rule passes it
+        self.assertLessEqual(guards.max_cluster_share(counts), guards.MAX_CLUSTER_SHARE)  # and so does the cap
+        self.assertLess(guards.effective_clusters(counts), guards.MIN_EFFECTIVE_CLUSTERS)
+        self.assertEqual(self.refusal(pid, reg).message, guards.CLUSTER_STRUCTURE_MESSAGE)
+
     def test_the_sets_really_fail_the_cause_they_stand_for(self):
         """Guard against a set that fails another rule than its name says (the three would then not be tested)."""
         counts = {k: sorted(v) for k, v in self.SETS.items()}
