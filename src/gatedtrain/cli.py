@@ -1031,6 +1031,7 @@ def cmd_setup_keeper(args) -> int:
                              eval_trees=lay.values["eval_trees"], docker_host=args.docker_host,
                              gpu_wait_s=lay.values["wait_s"], gpu_busy_mib=lay.values["busy_mib"],
                              eval_python=lay.values["keeper_eval_python"],
+                             asset_lock=lay.values["asset_lock"], asset_dir=lay.values["asset_dir"],
                              allow_label_free=lay.values["allow_label_free"])
     except Refused as exc:
         return _krefuse(args, exc.problems)
@@ -1059,6 +1060,7 @@ def _cmd_setup_keeper_same_user(args, owner: int, lay, warnings: list[str]) -> i
                                                   eval_trees=lay.values["eval_trees"], docker_host=args.docker_host,
                                                   gpu_wait_s=lay.values["wait_s"], gpu_busy_mib=lay.values["busy_mib"],
                                                   eval_python=lay.values["keeper_eval_python"],
+                                                  asset_lock=lay.values["asset_lock"], asset_dir=lay.values["asset_dir"],
                                                   allow_label_free=lay.values["allow_label_free"])
     except Refused as exc:
         return _krefuse(args, exc.problems)
@@ -2097,6 +2099,12 @@ def _add_keeper(sub) -> None:
     c.add_argument("--docker-host", metavar="URL",
                    help="the keeper's rootless daemon printed into ExecStart= (needs --inference-image)")
     _add_keeper_gpu_options(c, "printed into ExecStart= (needs --inference-image)")
+    c.add_argument("--asset-lock", metavar="FILE",
+                   help="the owner's lock of generator assets (AN-38) printed into ExecStart=: a regular file owned by "
+                        "the keeper's uid or root that no one else can write; needs --asset-dir and --inference-image")
+    c.add_argument("--asset-dir", metavar="DIR",
+                   help="the directory with one subdirectory per locked asset name (AN-38) printed into ExecStart=; "
+                        "needs --asset-lock and --inference-image")
     c.add_argument("--allow-label-free", action="append", metavar="PACK",
                    help="register label-free sets (items without a ground truth, AN-40) for this installed scenario "
                         "pack: printed into ExecStart= (repeatable); the keeper owner's setting")

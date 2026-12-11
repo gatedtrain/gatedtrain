@@ -131,6 +131,14 @@ def _same_user_executable(value: str, scope: str) -> None:
     setup_user._executable_path(value)
 
 
+def _asset_lock(value: str, scope: str) -> None:
+    setup.check_asset_path(value, "asset_lock")
+
+
+def _asset_dir(value: str, scope: str) -> None:
+    setup.check_asset_path(value, "asset_dir")
+
+
 def _pack_name(value: str, scope: str) -> None:
     setup.check_pack_names([value], "allow_label_free")
 
@@ -216,6 +224,12 @@ LAYOUT_KEYS: tuple[Key, ...] = (
     Key("inference", "eval_trees", "list", _tree, {SEPARATE: "--eval-tree", SAME: "--eval-tree"},
         "eval trees printed into ExecStart=, owned by the keeper's uid or root (the flag needs --inference-image)",
         placeholder='["DIR"]'),
+    Key("inference", "asset_lock", "str", _asset_lock, {SEPARATE: "--asset-lock", SAME: "--asset-lock"},
+        "the owner's lock of generator assets (AN-38) printed into ExecStart=, a regular file owned by the keeper's uid or "
+        "root that no one else can write (needs asset_dir and an image)", placeholder='"FILE"'),
+    Key("inference", "asset_dir", "str", _asset_dir, {SEPARATE: "--asset-dir", SAME: "--asset-dir"},
+        "the directory with one subdirectory per locked asset (AN-38) printed into ExecStart= (needs asset_lock and an "
+        "image)", placeholder='"DIR"'),
     Key("inference", "keeper_eval_python", "str", _keeper_eval_python, {SEPARATE: "--eval-python", SAME: "--eval-python"},
         "the eval venv's python that replaces the one a pack declares (keeper serve option; needs image)",
         placeholder='"PATH"'),
