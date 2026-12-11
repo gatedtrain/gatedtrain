@@ -1004,8 +1004,8 @@ class BaselineAssetDriverTest(unittest.TestCase):
         class Trust:
             mode = "keeper"
 
-            def evaluate(self, reg_hash, base, cand):
-                asked["base"], asked["cand"] = base, cand
+            def evaluate(self, reg_hash, base, cand, *, baseline_identity=None):
+                asked["base"], asked["cand"], asked["identity"] = base, cand, baseline_identity
                 return {"attempt_id": "a.1"}
 
             def receipt(self, kind, **kw):
@@ -1022,6 +1022,7 @@ class BaselineAssetDriverTest(unittest.TestCase):
         self.assertEqual(written["baseline_records"]["model_ref_sha256"], self.ASSET)
         self.assertEqual(written["candidate_records"]["model_ref_sha256"], "sha256:" + "c" * 64)
         self.assertEqual(asked["base"][1], self.REF)               # the keeper is sent the reference as it is
+        self.assertEqual(asked["identity"], self.ASSET)            # and the driver checks the claim against the asset
 
 
 class FingerprintCoverageTest(unittest.TestCase):
