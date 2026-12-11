@@ -9,7 +9,9 @@ limits (trust constants, one place each, pinned in `tests/test_single_source.py`
 
 from __future__ import annotations
 
+import copy
 import datetime
+import json
 import math
 import re
 from collections.abc import Mapping
@@ -55,6 +57,7 @@ NOT_PASSED = "NOT_PASSED"      # what the driver is told for FAIL and INCONCLUSI
 CRASHED = "CRASHED"            # ... for MISSING
 _GUARD_KEYS = frozenset({"name", "protects", "max_margin"})
 _PROVENANCE_KEYS = frozenset({"source", "n", "date"})
+MAX_SMOKE_ITEMS = 100          # a pack's own smoke items: a handful of pairs that exercise every scorer, never a data set
 MAX_PROVENANCE_SOURCE = 200    # one printable line, as a guard's `protects`
 MAX_DESIGN_EFFECT = 100.0      # a pack's declared design effect for its clustered items: 1 (no clustering) up to this
 
@@ -111,6 +114,51 @@ def scorer_provenance_problem(spec: Any) -> str | None:
         return None
     return (f"the scorer {spec.name} declares no `planning_sd_provenance`, so the planning SD of its clause "
             f"({spec.planning_sd:g}) has no stated source")
+
+
+def read_smoke_items(pack_name: str, raw: Any) -> tuple:
+    """The pack's `smoke_items` (design 05 §18.13.4): one to `MAX_SMOKE_ITEMS` `{prediction, label}` pairs of the pack's
+    own, as plain JSON (never sealed items). Returned as an immutable tuple of copies; a Refused (without echoing a value)
+    when malformed."""
+    def bad(why: str) -> Refused:
+        return Refused([Problem(RULE, f"entry point {printable(pack_name)}: smoke_items", why,
+                                "declare `smoke_items = [{'prediction': ..., 'label': ...}, ...]` of the pack's own, "
+                                f"one to {MAX_SMOKE_ITEMS} (design 05 §18.13.4)")])
+    if not (isinstance(raw, (list, tuple)) and 1 <= len(raw) <= MAX_SMOKE_ITEMS):
+        raise bad(f"must be a list of one to {MAX_SMOKE_ITEMS} pairs")
+    out = []
+    for item in raw:
+        if not (isinstance(item, dict) and set(item) == {"prediction", "label"}):
+            raise bad("every item is {prediction, label}")
+        try:
+            out.append(json.loads(json.dumps(item, allow_nan=False)))    # plain JSON only: a set, NaN or an object is refused
+        except (TypeError, ValueError):
+            raise bad("every prediction and label is plain JSON") from None
+    return tuple(out)
+
+
+def smoke_problem(name: str, fn: Any, label_ok: Any, score_range: tuple[float, float], items: Any) -> str | None:
+    """Design 05 §18.13.4: a scorer is total on the smoke items when it takes each label, does not raise and returns a
+    finite number inside its range. None when it is, else a text naming the scorer and the item's position (never a
+    value: an exception's message may hold one)."""
+    lo, hi = score_range
+    for i, item in enumerate(items):
+        where = f"the scorer {name} on smoke item {i}"
+        try:
+            takes = bool(label_ok(copy.deepcopy(item["label"])))
+        except Exception:
+            takes = False
+        if not takes:
+            return f"{where} does not take the item's label"
+        try:
+            value = fn(copy.deepcopy(item["prediction"]), copy.deepcopy(item["label"]))
+        except Exception:
+            return f"{where} raises"
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return f"{where} returns something that is not a finite number"
+        if not lo <= value <= hi:
+            return f"{where} returns a value outside the scorer's range [{lo:g}, {hi:g}]"
+    return None
 
 
 def scorer_step_problem(spec: Any) -> str | None:

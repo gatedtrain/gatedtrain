@@ -912,11 +912,11 @@ def _reset_scenario_snapshot() -> None:
 
 def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
                                   MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
-                                  MappingProxyType]:
+                                  MappingProxyType, MappingProxyType]:
     """(generator name -> function, generator name -> pack name, scorer name -> (pack name, declaration), batch
     generator name -> `BatchGenerator`, sampler kind -> (pack name, frozen schema), sampler kind -> schema sha256, pack
     name -> training data declaration, for packs that declare `training_data: "reference"`, pack name -> "none" for
-    packs that declare `label_policy: "none"`)
+    packs that declare `label_policy: "none"`, pack name -> its guard declaration, pack name -> its `smoke_items`)
     of every installed scenario pack, loaded once per process and frozen; the
     pack names cover per-item and batch generators alike. A pack that fails to load, has no `generators` mapping of
     callables or reuses a generator name is refused (`AN-8`) without echoing its message; a pack whose
@@ -936,6 +936,7 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
     training_decls: dict[str, Any] = {}
     label_policies: dict[str, str] = {}
     guard_decls: dict[str, Any] = {}
+    smoke: dict[str, tuple] = {}
     for ep in _scenario_entry_points():
         try:
             pack = ep.load()
@@ -985,6 +986,9 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
         gdecl = guards.read_declaration(ep.name, pack)                                  # AN-41
         if gdecl is not None:
             guard_decls[ep.name] = gdecl
+        raw_smoke = getattr(pack, "smoke_items", None)                                  # AN-41
+        if raw_smoke is not None:
+            smoke[ep.name] = guards.read_smoke_items(ep.name, raw_smoke)
         policy = getattr(pack, "label_policy", sealed_eval.LABEL_REQUIRED)          # AN-40
         if policy not in sealed_eval.LABEL_POLICIES:
             raise _refuse("AN-40", f"entry point {ep.name}: label_policy", "the pack's label_policy is not 'required' "
@@ -1007,7 +1011,7 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
     _SCENARIO_SNAPSHOT = (MappingProxyType(fns), MappingProxyType(packs), MappingProxyType(pack_scorers),
                           MappingProxyType(batches), MappingProxyType(kinds), MappingProxyType(kind_hashes),
                           MappingProxyType(training_decls), MappingProxyType(label_policies),
-                          MappingProxyType(guard_decls))
+                          MappingProxyType(guard_decls), MappingProxyType(smoke))
     return _SCENARIO_SNAPSHOT
 
 
@@ -1048,6 +1052,11 @@ def gate_statuses(full: dict) -> tuple[str, ...]:
 def scenario_guard_declarations() -> Mapping[str, Mapping]:
     """Pack name -> `{guards_required, cluster_key}` of the installed packs that declare either (AN-41)."""
     return _scenario_snapshot()[8]
+
+
+def scenario_smoke_items() -> Mapping[str, tuple]:
+    """Pack name -> the pack's `smoke_items` (AN-41), for the packs that declare them."""
+    return _scenario_snapshot()[9]
 
 
 def guard_registration(base: dict, specs: list[dict], *, cluster_key: str | None = None) -> dict:

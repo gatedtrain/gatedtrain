@@ -59,6 +59,7 @@ SCORERS = {"sup": decl(score_sup, "sup.t41@0.1"),
            "g1": decl(score_g1, "g1.t41@0.1", GUARD1, planning_sd=0.05),
            "g2": decl(score_g1, "g2.t41@0.1", GUARD2, planning_sd=0.05),
            "plain": decl(score_g1, "plain.t41@0.1")}                 # declares no guard
+SMOKE = [{"prediction": "x", "label": "x"}, {"prediction": "y", "label": "x"}]       # the pack's own pairs (AN-41)
 N_CLUSTERS = 40
 
 
@@ -123,7 +124,7 @@ def multi_registration(guards=("g1",), *, margins=None, base_sha: str = "sha256:
 
 class DeclarationTest(unittest.TestCase):
     def pack(self, **attrs):
-        install(self, _EP("guardpack", None, scorers=SCORERS, **attrs))
+        install(self, _EP("guardpack", None, scorers=SCORERS, smoke_items=SMOKE, **attrs))
 
     def test_a_guard_and_a_resolution_are_declared_on_the_scorer_entry(self):
         self.pack()
@@ -174,7 +175,7 @@ class FormTest(unittest.TestCase):
     """`check_contents` of the `clauses` form with scorer evaluators (the `_check_multi` delta)."""
 
     def setUp(self):
-        install(self, _EP("guardpack", None, scorers=SCORERS))
+        install(self, _EP("guardpack", None, scorers=SCORERS, smoke_items=SMOKE))
 
     def problems(self, reg):
         return registration_mod.check_contents(reg, greedy_allowed=True)
@@ -260,7 +261,7 @@ class KeeperRegisterTest(unittest.TestCase):
         self.sealed = r["sealed_id"]
 
     def install(self):
-        install(self, _EP("guardpack", None, pack.BATCH, scorers=SCORERS, **self.attrs))
+        install(self, _EP("guardpack", None, pack.BATCH, scorers=SCORERS, smoke_items=SMOKE, **self.attrs))
 
     def confirm(self, scorer="sup"):
         args = confirm_args(scorer)
