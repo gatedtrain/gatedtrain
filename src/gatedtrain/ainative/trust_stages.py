@@ -258,7 +258,7 @@ class IntakeSeal:
                 and summary.get("schema_version") == power.get("schema_version") == KEEPER_SCHEMA_VERSION
                 and summary.get("manifest_sha256") == res.get("sealed_id")):
             raise _refuse("AN-6", "intake", "the keeper's intake result is malformed", "check the keeper")
-        _, removed = sealed_eval.dedup(sealed_eval.parse_rows(raw))
+        _, removed = sealed_eval.dedup(sealed_eval.parse_rows(raw, policy))      # the policy the keeper sealed under
         train = {**_meta(SCHEMA_TRAIN_PART, KEEPER_SCHEMA_VERSION), "n": len(rows), "n_duplicates_removed": removed,
                  "data_sha256": digest, "rows": rows}
         stage = ctx.stage or self.name
