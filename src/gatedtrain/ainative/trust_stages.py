@@ -1320,7 +1320,7 @@ class EvaluateSealed:
                               f"the {arm} model names the generator {model.get('generator')!r}, not the registered "
                               f"{generator!r}", "both models must be served by the registered generator")
             models[arm] = (model, ref.sha256)
-        claim = ctx.trust.evaluate(reg["hash"], models["baseline"], models["candidate"])
+        claim = ctx.trust.evaluate(reg["hash"], models["baseline"], models["candidate"], baseline_identity=baseline_sha)
         env = ctx.trust.receipt("claim", attempt_id=claim["attempt_id"])
         out: dict[str, ArtifactRef] = {}
         for arm in ("baseline", "candidate"):
