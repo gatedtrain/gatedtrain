@@ -391,13 +391,15 @@ class KeeperTrust:
                       "the keeper; `evaluate` asks the keeper, which spends alpha first", DRIVER_NEVER_HOLDS)
 
     def intake(self, raw: bytes, data_sha256: str, *, accept_inconclusive: bool = False,
-               training: dict | None = None) -> dict:
+               training: dict | None = None, label_policy: str | None = None) -> dict:
         """The keeper's split of the data file: `{sealed_id, train_rows, sealed_summary, power, reused}`. Data whose
         split would most likely be INCONCLUSIVE are refused (AN-6) unless `accept_inconclusive`."""
         args = {"data_b64": base64.b64encode(raw).decode("ascii"), "data_sha256": data_sha256,
                 "accept_inconclusive": bool(accept_inconclusive)}
         if training is not None:         # AN-42: the training data are by reference; the op carries the hashed key list
             args["training"] = training
+        if label_policy is not None:     # AN-40: the stage states the policy; the keeper records it
+            args["label_policy"] = label_policy
         return self._call("intake", args)
 
     def sealed_summary(self, ref: SealedRef | None = None) -> dict:
