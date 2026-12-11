@@ -16,9 +16,11 @@ separate-user mode (one sudo; see [Hardening](#hardening-separate-user-mode)). T
 
 ## Start here
 
-**Pack: text pack first.** Start with the text pack, `gatedtrain-pack-text-gsm8k`. Today it is one task (GSM8K,
-grade-school math). Its README, not this page, says which gatedtrain versions it needs and what image and GPU it uses,
-so read it before you install. The vision pack (`gatedtrain-pack-vlm-clevr`) is advanced: it runs on NeMo RL, so read
+**Pack: text pack first.** For your own labelled text task (rows of `input` and `label`), start with the text pack
+`gatedtrain-pack-text-task`; `gatedtrain-pack-text-gsm8k` is the GSM8K one (grade-school math) and is the pack to use
+only for that task. The packs and `gatedtrain-agent` are not on PyPI; each README gives the exact install line (a git
+tag). A pack's README, not this page, says which gatedtrain versions it needs and what image and GPU it uses, so read it
+before you install. The vision pack (`gatedtrain-pack-vlm-clevr`) is advanced: it runs on NeMo RL, so read
 [NeMo RL on a rootless host](rootless-nemo-rl.md) first.
 
 **Mode: same-user is the quick start; when an agent operates the project, we recommend separate-user.** Same-user needs
@@ -40,6 +42,46 @@ Quote the mode line of a report in any summary.
 **What CI covers.** The `pypi-smoke` check installs gatedtrain from PyPI and walks the synthetic pack on the step 1 path
 (no keeper) only; keeper modes, Docker and a GPU are not exercised by it. Its limits are in
 [Development](development.md#tests).
+
+## The order of the steps
+
+The order matters, because one step cannot be undone. In short, for a pack with a base model (the text packs):
+
+1. Install gatedtrain, the agent and the pack into one virtual environment (see the README of each; gatedtrain's
+   README has the virtual-environment steps, including stock Ubuntu and the uv route).
+2. `gatedtrain setup check`; fix what it names (the administrator rows need an administrator, once).
+3. **Download the base model** the pack's README names, at the commit its lock names. `gatedtrain-pack-text-task`
+   needs Qwen3-0.6B (about 1.5 GB); its README has the command. No gatedtrain package installs a downloader, and a pack
+   never downloads anything.
+4. Prepare the rest of the host: the rootless daemon, the pinned image, the runtime venv, the eval tree (below).
+5. Only now: `gatedtrain setup guide --pack <name> --base-dir <id>=<dir> --image <ref>`, save the pipeline file, create
+   the project, start the keeper, run the stages.
+
+**A project created before the model download is dead.** `project create` copies the pipeline file into the project
+and records its hash. A pipeline whose `base_model_dirs` is still `null` makes the stage `choose_task_and_base` refuse
+(TASK-2, with a clear message), and the repair is not possible in place: editing `pipeline.yaml` inside the project is
+refused as AN-5XX
+The only way out is a **new project** (a new empty directory) made from the finished pipeline file. In the CPU dry run
+of gatedtrain 0.8.1 a new project on the same data file was accepted; the help text of `project create --pipeline`
+says that another pipeline needs a new project with new sealed data, so if your keeper refuses the data, prepare a
+fresh draw. So: download the base model before you create the project.
+
+`setup guide` has no `--out`: its output ends with the pipeline file after a line that starts `pipeline.yaml (save this
+text`. Cut that part into a file with:
+
+```sh
+gatedtrain setup guide --pack text-task --base-dir qwen3-0.6b=<model dir> --image <image ref> > guide.txt
+sed '1,/^pipeline.yaml (save this text/d' guide.txt > pipeline.yaml
+```
+
+Read `pipeline.yaml` before you use it: every value the guide could not find is `null` and a stage refuses to run
+until it is set. The guide's own "not filled in" list says which. The runtime directory is not in the file: it goes in
+the host file, `~/.config/gatedtrain/host.toml` (or the file named by `GATEDTRAIN_HOST_CONFIG`), in the table
+`[packs.<name>]` as `runtime_dir`; see [Configuration](configuration.md#the-host-file). Fill the null values first, and
+only then run `gatedtrain project create`.
+
+**uv is needed** for two of these steps (the pack's runtime venv and `setup eval-tree`). If `uv` is not installed,
+`python -m pip install uv` puts it into your virtual environment (or use uv's own installer).
 
 ## Prerequisites
 
