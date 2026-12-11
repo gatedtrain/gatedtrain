@@ -400,6 +400,29 @@ def _remove_unbound_project(root: Path, existed: bool) -> None:
         root.rmdir()
 
 
+MAX_TRAINING_STATEMENT_BYTES = 64 * 1024 * 1024     # the statement holds the hashed key list (AN-42: bounded by MAX_OVERLAP_KEY_BYTES)
+
+
+def _read_training_statement(path: str) -> dict:
+    """AN-42: the training-data statement a pack's tool printed, from a file; Refused when it cannot be read or is not a JSON
+    object (`create_project` checks its fields and that the key list hashes to the manifest)."""
+    import json
+
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(MAX_TRAINING_STATEMENT_BYTES + 1)
+        if len(raw) > MAX_TRAINING_STATEMENT_BYTES:
+            raise ValueError("too large")
+        doc = json.loads(raw)
+    except (OSError, ValueError):
+        raise Refused([Problem("AN-42", "--training-data", "the statement file cannot be read as JSON",
+                               "pass the file the pack's tool printed")]) from None
+    if not isinstance(doc, dict):
+        raise Refused([Problem("AN-42", "--training-data", "the statement is not a JSON object",
+                               "pass the file the pack's tool printed")])
+    return doc
+
+
 def cmd_project_create(args) -> int:
     from .ainative.keeper import modes, texts
     from .ainative.keeper_trust import bind_project
@@ -417,11 +440,13 @@ def cmd_project_create(args) -> int:
         elif require != modes.REQUIRE_ANY:
             raise Refused([Problem(modes.RULE_POLICY, "--require-keeper-mode", "a keeper requirement needs a keeper",
                                    "pass --keeper SOCKET, or leave out --require-keeper-mode")])
+        training = _read_training_statement(args.training_data) if args.training_data else None
         root = Path(args.root).absolute()
         existed = root.exists()                                  # create_project accepts only an empty existing root
         project = create_project(root, goal=args.goal, data=Path(args.data).absolute(),
                                  pipeline=str(pipeline), budget={"gpu_hours": args.gpu_hours, "llm_usd": 0},
-                                 pipeline_bytes=pipeline.read_bytes())     # the project keeps its own copy
+                                 pipeline_bytes=pipeline.read_bytes(),     # the project keeps its own copy
+                                 training=training)
         try:
             binding = bind_project(project, socket, require) if socket is not None else None
         except BaseException:
@@ -751,6 +776,10 @@ def _add_project(sub) -> None:
                    help="the pipeline spec: the path of a pipeline YAML (the loader resolves a path, not a registry "
                         "name). The project keeps a copy and its sha256; a changed copy is refused, and another "
                         "pipeline needs a new project with new sealed data")
+    c.add_argument("--training-data", metavar="FILE",
+                   help="by reference (AN-42): the training-data statement a pack's tool printed (manifest, size, files, "
+                        "overlap key, the hashed key list); then --data is the sealed-item file. The project keeps the "
+                        "hashes only")
     c.add_argument("--gpu-hours", type=_gpu_hours, default=0.0, metavar="H",
                    help="the GPU-hour budget; step 1 only records it in project.yaml and does not enforce it")
     c.add_argument("--keeper", metavar="SOCKET",
