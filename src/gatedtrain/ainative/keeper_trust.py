@@ -460,11 +460,14 @@ class KeeperTrust:
 
     # ---- attempts -------------------------------------------------------------------------------------------------
 
-    def evaluate(self, registration_hash: str, baseline: tuple[dict, str], candidate: tuple[dict, str]) -> dict:
+    def evaluate(self, registration_hash: str, baseline: tuple[dict, str], candidate: tuple[dict, str], *,
+                 baseline_identity: str | None = None) -> dict:
         """Ask the keeper for a sealed attempt: it grants alpha, signs the claim and scores both arms. Returns the
-        claim record. A refusal after the grant (the scoring failed) appends the spend's envelopes before it is
-        raised, so the machine logs the attempt `failed`. Either way the receipts are then synced
-        with the keeper (`sync`), which also brings in an earlier attempt this driver gave up on."""
+        claim record. `baseline_identity` (AN-38) is the baseline's identity in the keeper's claim when it is not the
+        reference's own hash: a `baseline_asset` registration signs the asset's manifest hash. A refusal after the grant
+        (the scoring failed) appends the spend's envelopes before it is raised, so the machine logs the attempt
+        `failed`. Either way the receipts are then synced with the keeper (`sync`), which also brings in an earlier
+        attempt this driver gave up on."""
         args = {"registration_hash": registration_hash,
                 "baseline": {"record": baseline[0], "sha256": baseline[1]},
                 "candidate": {"record": candidate[0], "sha256": candidate[1]}}
@@ -483,7 +486,8 @@ class KeeperTrust:
             raise Refused(exc.problems) from None
         claim = self._keep(out.get("claim") if isinstance(out, dict) else None, "claim")
         grant = self._keep(out.get("ledger"), "ledger_entry")
-        want = {"registration_hash": registration_hash, "baseline_model_sha256": baseline[1],
+        want = {"registration_hash": registration_hash,
+                "baseline_model_sha256": baseline_identity if baseline_identity is not None else baseline[1],
                 "candidate_model_sha256": candidate[1], "attempt_id": out.get("attempt_id"), "alpha": out.get("alpha")}
         if any(claim.get(k) != v for k, v in want.items()) or grant.get("attempt_id") != claim.get("attempt_id") or \
                 grant.get("alpha") != claim.get("alpha") or grant.get("entry") != "grant":
