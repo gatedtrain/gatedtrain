@@ -72,8 +72,16 @@ def limits(report: dict) -> list[dict]:
     return out
 
 
+def _sd_source(c: dict) -> str:
+    """The provenance of a clause's planning SD: a pack scorer's declaration, or the framework's derived bound."""
+    p = c.get("planning_sd_provenance")
+    if p is None:
+        return " (the framework's bound)"
+    return f" (source: {p['source']}, n {p['n']}, {p['date']})"
+
+
 def clause_record(name: str, role: str, scorer: str, unit: str, margin: float, result: dict, plan_row: dict | None,
-                  resolution: float | None, continuous: bool = False) -> dict:
+                  resolution: float | None, continuous: bool = False, planning_sd_provenance: Any = None) -> dict:
     """One clause of `guard_clauses`: the gate's result for it and the planning figures, as numbers (the markdown
     renders them; no text is made here)."""
     row = {"name": name, "role": role, "scorer": scorer, "unit": unit, "margin": margin, "status": result["status"],
@@ -86,6 +94,8 @@ def clause_record(name: str, role: str, scorer: str, unit: str, margin: float, r
         row["resolution"] = resolution
     elif continuous:
         row["continuous"] = True
+    if planning_sd_provenance is not None:
+        row["planning_sd_provenance"] = dict(planning_sd_provenance)
     return row
 
 
@@ -130,7 +140,7 @@ def clause_lines(report: dict) -> list[str]:
         lines.append(f"- {c['name']} ({c['role']}, {c['scorer']}, {c['unit']}): {status}; effect {_r(c['effect'])}, "
                      f"interval {_r(c['ci_lower'])} to {_r(c['ci_upper'])} at the one-sided level {c['alpha']:g} "
                      f"({c['n_clusters']} clusters), margin {c['margin']}, planned power {_r(c['planned_power'])}, "
-                     f"achieved power {_r(c['achieved_power'])}, planning SD {_r(c['planning_sd'])}, observed SD "
+                     f"achieved power {_r(c['achieved_power'])}, planning SD {_r(c['planning_sd'])}{_sd_source(c)}, observed SD "
                      f"{_r(c['observed_sd'])}, design effect {_r(c['design_effect'])}"
                      + (f", resolution {c['resolution']:g}" if "resolution" in c else
                         ", continuous" if c.get("continuous") else ""))

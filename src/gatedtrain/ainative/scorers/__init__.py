@@ -40,7 +40,8 @@ DIRECTION = "higher_is_better"
 PLANNING_SD_BOUND = math.sqrt(0.5)
 LIBRARY_SOURCE = "library"
 PACK_KEYS = frozenset({"id", "fn", "code_sha256", "planning_sd", "direction", "range", "what", "unit"})
-PACK_OPTIONAL_KEYS = frozenset({"label_ok", "label_free", "label_free_statement", "guard", "resolution", "continuous"})
+PACK_OPTIONAL_KEYS = frozenset({"label_ok", "label_free", "label_free_statement", "guard", "resolution", "continuous",
+                                  "planning_sd_provenance"})
 MAX_LABEL_FREE_STATEMENT = 500          # AN-40: the statement is one printable line of at most this many characters
 
 
@@ -66,6 +67,7 @@ class ScorerSpec:
     guard: Any = None                              # AN-41: `{name, protects, max_margin}` when the pack offers it as a guard
     resolution: float | None = None                # AN-41: the step of a scorer on integer predictions
     continuous: bool = False                       # AN-41: the pack says the scorer's values are not on a coarse grid
+    planning_sd_provenance: Any = None             # AN-41: `{source, n, date}` of the planning SD (a pack scorer's declaration)
 
 
 def _lib(name: str, fn: Callable[..., float], module: Any, label_ok: Callable[[Any], bool], what: str, unit: str,
@@ -148,6 +150,8 @@ def manifest_document(spec: ScorerSpec, params: dict) -> dict:
         doc["resolution"] = spec.resolution
     if spec.continuous:                           # absent for a scorer that does not declare it: its hash is unchanged
         doc["continuous"] = True
+    if spec.planning_sd_provenance is not None:   # absent for a scorer that does not declare it: its hash is unchanged
+        doc["planning_sd_provenance"] = dict(spec.planning_sd_provenance)
     return doc
 
 
@@ -236,21 +240,23 @@ def _pack_spec(name: str, pack: str, decl: Mapping) -> ScorerSpec:
         raise _refuse(f"{field}.label_free_statement", "a statement goes with `label_free: true` only",
                       "remove the statement, or declare label_free: true")
     from .. import guards as guards_mod          # lazy: one rule for the guard entry (AN-41)
-    guard = resolution = None
+    guard = resolution = provenance = None
     try:
         if "guard" in decl:
             guard = guards_mod.read_guard(f"{field}.guard", decl["guard"])
         if "resolution" in decl:
             resolution = guards_mod.read_resolution(f"{field}.resolution", decl["resolution"])
+        if "planning_sd_provenance" in decl:
+            provenance = guards_mod.read_sd_provenance(f"{field}.planning_sd_provenance", decl["planning_sd_provenance"])
     except ValueError as exc:
-        raise _refuse(field, str(exc), "declare guard {name, protects, max_margin} and a positive resolution, or "
-                      "leave them out")
+        raise _refuse(field, str(exc), "declare guard {name, protects, max_margin}, a positive resolution and "
+                      "planning_sd_provenance {source, n, date}, or leave them out")
     continuous = decl.get("continuous", False)
     if not isinstance(continuous, bool):
         raise _refuse(f"{field}.continuous", "continuous is not true or false", "declare continuous: true or leave it out")
     return ScorerSpec(name, sid, fn, decl["direction"], float(sd), (float(rng[0]), float(rng[1])), decl["what"],
                       decl["unit"], {}, label_ok, (Path(src).resolve(),), pack, free, statement if free else None,
-                      guard, resolution, continuous)
+                      guard, resolution, continuous, provenance)
 
 
 def resolve(name: str) -> ScorerSpec:
