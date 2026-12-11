@@ -292,7 +292,11 @@ def spec_for_evaluator(entry: dict) -> tuple[ScorerSpec, dict] | None:
                 return None
     if not isinstance(eid, str):
         return None
-    for name, (pack, decl) in _pack_scorers().items():
+    try:
+        packs = _pack_scorers()
+    except Refused:                       # a pack with a malformed scorer declaration is refused at load (AN-17, AN-41)
+        return None
+    for name, (pack, decl) in packs.items():
         if decl.get("id") == eid:
             try:
                 spec = _pack_spec(name, pack, decl)

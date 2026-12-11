@@ -78,6 +78,20 @@ class SpecTest(unittest.TestCase):
 
 @skip_unless_linux
 class RegisterTest(Scoring):
+    def test_a_pack_refused_at_load_tells_the_owner_which_declaration_is_wrong(self):
+        """`register` said "not a scorer the keeper resolves with that hash" and hid the reason."""
+        bad = {k: ({**v, "resolution": 0.01, "continuous": True} if k == "g1" else v) for k, v in SCORERS.items()}
+
+        class Ep(EP):
+            def load(self):
+                ns = super().load()
+                ns.scorers = bad
+                return ns
+        install(self, Ep())
+        with self.assertRaises(Refused) as cm:
+            self.state.register(self.pid, self.reg())
+        self.assertIn("exclude each other", cm.exception.problems[0].message)
+
     def test_a_clause_whose_pack_scorer_declares_no_provenance_is_refused_at_register(self):
         stripped = {k: {kk: vv for kk, vv in v.items() if kk != "planning_sd_provenance"} for k, v in SCORERS.items()}
 
@@ -108,6 +122,25 @@ class ResolutionAndContinuousTest(unittest.TestCase):
             scorers.resolve("b")
         self.assertIn("resolution", cm.exception.problems[0].message)
         self.assertIn("continuous", cm.exception.problems[0].message)
+
+    def test_the_pack_snapshot_itself_refuses_it_with_the_reason(self):
+        """At load, not at first use (`resolve` and `spec_for_evaluator`, which hides the reason, come later)."""
+        from gatedtrain.ainative import trust_stages
+        d = {**bare("b.t42@0.1"), "resolution": 0.01, "continuous": True}
+        install(self, _EP("guardpack", None, scorers={"b": d}))
+        with self.assertRaises(Refused) as cm:
+            trust_stages.scenario_scorers()
+        self.assertIn("exclude each other", cm.exception.problems[0].message)
+
+    def test_every_other_declaration_defect_is_refused_at_load_too(self):
+        from gatedtrain.ainative import trust_stages
+        for name, bad in {"provenance": {"planning_sd_provenance": {"source": "x", "n": 0, "date": "2026-01-01"}},
+                          "resolution": {"resolution": -1}, "guard": {"guard": {"name": "x"}},
+                          "sd": {"planning_sd": 0}}.items():
+            with self.subTest(name):
+                install(self, _EP("guardpack", None, scorers={"b": {**bare("b.t42@0.1"), **bad}}))
+                with self.assertRaises(Refused):
+                    trust_stages.scenario_scorers()
 
     def test_either_alone_loads(self):
         install(self, _EP("guardpack", None, scorers={"r": {**bare("r.t42@0.1"), "resolution": 0.01, "continuous": False},

@@ -141,7 +141,8 @@ from ..limits import MAX_DATA_TEXT
 from ..trust_stages import (KEEPER_SIGNED_BY, MAX_DATA_BYTES, MAX_MARGIN, SCHEMA_POWER, SCHEMA_REPORT,
                             SCHEMA_SEALED_SUMMARY, _registration, clause_plan, custom_kind, registered_base, registered_generator,
                             sampler_schema_sha256, scenario_batch_generators, scenario_generators, scenario_pack_of, scenario_smoke_items,
-                            scenario_guard_declarations, scenario_label_policies, scenario_sampler_schemas, scenario_training_declarations)
+                            scenario_guard_declarations, scenario_label_policies, scenario_sampler_schemas, scenario_scorers,
+                            scenario_training_declarations)
 from . import envcheck, modes, texts
 from . import protocol
 from .protocol import RefusedAfterSpend
@@ -2338,6 +2339,7 @@ class KeeperState:
             found = scorers.spec_for_evaluator(ev) if isinstance(ev, dict) else None
             f = f"clauses[{i}]"
             if found is None or c.get("evaluator") != ev.get("id") or ev.get("manifest_hash") != resolved_evaluator_hash(ev):
+                scenario_scorers()           # a pack refused at load says why (the declaration that is wrong), not this text
                 refuse(f"{f}.evaluator", "the clause's evaluator is not a scorer the keeper resolves with that hash",
                        "register the evaluator entry of a library or pack scorer")
             spec = found[0]

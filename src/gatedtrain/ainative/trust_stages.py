@@ -991,6 +991,7 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
                 raise _refuse("AN-17", f"entry point {ep.name}", f"scorer {name!r} is provided by two scenario packs",
                               "give each pack scorer a unique name")
             pack_scorers[name] = (ep.name, MappingProxyType(dict(decl)))
+            scorers._pack_spec(name, ep.name, decl)       # AN-17, AN-41: a malformed declaration is refused when the pack loads
         gdecl = guards.read_declaration(ep.name, pack)                                  # AN-41
         if gdecl is not None:
             guard_decls[ep.name] = gdecl
