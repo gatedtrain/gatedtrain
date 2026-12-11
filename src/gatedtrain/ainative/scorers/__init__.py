@@ -254,6 +254,9 @@ def _pack_spec(name: str, pack: str, decl: Mapping) -> ScorerSpec:
     continuous = decl.get("continuous", False)
     if not isinstance(continuous, bool):
         raise _refuse(f"{field}.continuous", "continuous is not true or false", "declare continuous: true or leave it out")
+    if continuous and resolution is not None:
+        raise _refuse(field, "the scorer declares both `resolution` and `continuous: true`, which exclude each other",
+                      "declare the step of an integer scorer (`resolution`) or `continuous: true`, not both")
     return ScorerSpec(name, sid, fn, decl["direction"], float(sd), (float(rng[0]), float(rng[1])), decl["what"],
                       decl["unit"], {}, label_ok, (Path(src).resolve(),), pack, free, statement if free else None,
                       guard, resolution, continuous, provenance)
