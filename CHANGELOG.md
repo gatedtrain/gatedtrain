@@ -6,6 +6,30 @@ each rule to its tests.
 
 ## Unreleased
 
+- Guard clauses, keeper side (AN-41, design revision 31): a registration under the keeper may hold one superiority clause
+  and up to two guard clauses in the `clauses` form. The scorer's `guard` and `resolution` declarations, the pack's
+  `guards_required` and `cluster_key`, and the keeper's registration checks (own scorer, own name, `max_margin`,
+  required guards, cluster key and at least 30 clusters, no `pairing`, no greedy decoding, no campaign).
+  `registration._check_multi` accepts a library or pack scorer as a clause's evaluator. `evaluate` runs the generator once
+  per arm and scores the same predictions with each clause's scorer (one score per clause, item and seed; a prediction any
+  scorer cannot score crashes the attempt and costs alpha_j, with one text for every clause); the gate tests each clause
+  at the attempt's alpha_j, resampling the pack's clusters, and combines them by `and`, with one spend and one payout or
+  cost per attempt and `post_hoc` applied to each clause. The driver, the report's status and the driver's own status
+  check see PASS, NOT_PASSED or CRASHED for a registration with guards; the keeper's claim response, gate summary, ledger
+  entries and records carry no clause name, interval or failed status, so every non-pass gives the driver the same bytes
+  (modulo the candidate's hash and the clock). The confirmation record gains `role` and `clause`: a guard's confirmation
+  carries the sentence the keeper renders from the scorer and the margin, the superiority confirmation carries the
+  clause-set sentence the keeper renders, and the clause set is bound to the sealed set at its first attempt (a registration
+  of any project on that set with another clause set must be `post_hoc`). The confirmed sampler clause is matched as a
+  whole (a seed list that is a prefix of the confirmed one does not match). Registrations without guards are unchanged.
+  Known limits: the person who confirms is the keeper's owner and, in same-user mode, an agent can confirm what it
+  proposed (the limit of the same-user keeper, AN-18); the driver cannot tell which clause failed, which limits what one
+  attempt tells the agent but does not prevent it from learning about a guard through a second project with another
+  clause set on the same sealed set (that project is `post_hoc`, cannot PASS and still costs one more bid, so the bound
+  is the alpha ledger). The driver side (a `preregister` decision that names guards) follows. Tests:
+  `tests/test_an_guard_clauses.py`, `tests/test_an_guard_scoring.py`, `tests/test_an_guard_leakage.py`,
+  `tests/test_an_guard_confirmation.py`, `tests/test_an_sampler_kinds.py`.
+
 - Label-free intake under a keeper (AN-40): `KeeperTrust.intake` took no `label_policy`, so `intake_seal` with
   `label_policy: none` failed with a TypeError, and after the keeper sealed such a set the stage counted the removed
   duplicates by parsing the file without the policy and refused the null labels. Both now carry the policy. Tests:
