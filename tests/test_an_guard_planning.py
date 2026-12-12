@@ -45,24 +45,29 @@ class PlanTest(unittest.TestCase):
     def plan(self, clauses=(SUP, GUARD), n=450):
         return guards.plan(list(clauses), n)
 
-    def test_the_reviews_three_attempt_table_is_reproduced(self):
+    def test_the_plan_is_close_to_and_below_the_simulated_power_of_the_studentized_interval(self):
+        """The plan is for the registration's floor of 25 effective clusters; the simulated set (Dirichlet(4)
+        sizes at 30 clusters, G_eff 26.3) passes 0.912, 0.843, 0.760 for a guard at a true difference of 0 (the normal
+        approximation of the plan table says 0.94, 0.89, 0.84)."""
         p = self.plan()
-        sup, guard = p["clauses"]
-        for got, want in zip(sup["power"], (0.85, 0.78, 0.69)):
-            self.assertAlmostEqual(got, want, delta=0.01)
-        for got, want in zip(guard["power"], (0.94, 0.89, 0.84)):
-            self.assertAlmostEqual(got, want, delta=0.01)
-        for got, want in zip(p["joint_power"], (0.80, 0.69, 0.58)):
-            self.assertAlmostEqual(got, want, delta=0.01)
+        guard = p["clauses"][1]
+        for got, want in zip(guard["power"], (0.9117, 0.8427, 0.7598)):
+            self.assertLessEqual(got, want + 0.01)
+            self.assertGreater(got, want - 0.04)
+        self.assertAlmostEqual(guard["power_at_zero"], guard["power"][0], places=12)
+        for k, normal in enumerate((0.80, 0.69, 0.58)):
+            self.assertLess(p["joint_power"][k], normal)                   # the t quantile plans less power
 
     def test_a_guards_power_at_zero_and_at_minus_half_its_margin_and_its_certifiable_margin(self):
+        from scipy.stats import t
         guard = self.plan()["clauses"][1]
-        self.assertAlmostEqual(guard["power_at_zero"], 0.94, delta=0.01)
         self.assertLess(guard["power_at_half_margin_loss"], guard["power_at_zero"])
         self.assertGreater(guard["power_at_half_margin_loss"], 0.2)
-        # at the per-clause power 0.894 (0.0080 is at the whole conjunction's 0.8, which sizes no clause)
-        self.assertAlmostEqual(guard["certifiable_margin"], 0.0092, delta=0.0003)
-        self.assertLess(guard["certifiable_margin"], 0.01)                           # the margin is within reach
+        df = (guards.MIN_EFFECTIVE_CLUSTERS - 1) * 0.85
+        se = 0.0493 * math.sqrt(1.506 / 450)
+        want = (t.ppf(1 - ai.PLANNING_ALPHA, df) + t.ppf(0.8 ** 0.5, df)) * se       # the t quantiles, per-clause power
+        self.assertAlmostEqual(guard["certifiable_margin"], want, places=12)
+        self.assertGreater(guard["certifiable_margin"], 0.0092)                    # above the normal approximation's
         self.assertNotIn("power_at_zero", self.plan()["clauses"][0])                  # a superiority clause has none
 
     def test_the_joint_power_is_the_product_of_each_attempts_clause_powers(self):
@@ -106,6 +111,12 @@ class PlanningSentenceTest(unittest.TestCase):
                      "second and third attempts", "minus half", "450"):
             self.assertIn(part, text)
         self.assertNotIn("conservative", text)
+
+    def test_it_says_which_interval_and_how_many_clusters_the_figures_are_for(self):
+        text = texts.planning_sentence(guards.plan([SUP, GUARD], 450))
+        self.assertIn("studentized cluster interval at 25 effective clusters", text)
+        self.assertIn("lower bound of the power", text)
+        self.assertIn("100 effective clusters", texts.planning_sentence(guards.plan([SUP, GUARD], 450, clusters=100)))
 
     def test_a_set_too_small_says_so(self):
         text = texts.planning_sentence(guards.plan([SUP, GUARD], 50))
@@ -193,7 +204,8 @@ class KeeperPlanningTest(Scoring):
         class Ep(EP):
             def load(self):
                 ns = super().load()
-                ns.scorers = {**SCORERS, "g1": {**SCORERS["g1"], "resolution": resolution}}
+                ns.scorers = {**SCORERS, "g1": {**{k: v for k, v in SCORERS["g1"].items() if k != "continuous"},
+                                                            "resolution": resolution}}
                 return ns
         install(self, Ep())
 
@@ -220,6 +232,7 @@ class KeeperPlanningTest(Scoring):
     def reg_for(self, pid):
         reg = self.reg()
         reg["eval_distribution"] = {**reg["eval_distribution"], "item_set_hash": self.small_sealed}
+        reg["bootstrap"] = {**reg["bootstrap"], "seed": guards.bootstrap_seed(self.small_sealed)}
         return reg
 
     def fresh_project(self):
@@ -301,6 +314,31 @@ class DesignEffectTest(unittest.TestCase):
         worse = trust_stages.clause_plan(rows, 400, "guardpack")
         self.assertLess(worse["joint_power"][0], plain["joint_power"][0])
         self.assertEqual(worse["clauses"][0]["design_effect"], 2.0)
+
+
+class StudentizedPlanTest(unittest.TestCase):
+    """`guards.plan` plans with the same interval: the bound's critical value is a t quantile on a share of the effective clusters'
+    degrees of freedom (`gates.STUDENTIZED_DF_SHARE`, fitted and validated on separate draws: tests/test_an_studentized.py)."""
+
+    GUARD = {"name": "g", "role": "guard", "type": "non_inferiority", "margin": 0.01, "planning_effect": 0.0,
+             "sigma": 0.0493, "design_effect": 1.506}
+    SUP = {"name": "superiority", "role": "superiority", "type": "superiority", "margin": 0.0, "planning_effect": 0.02,
+           "sigma": 0.14, "design_effect": 1.506}
+
+    def test_the_plan_is_for_the_registrations_floor_of_effective_clusters(self):
+        self.assertEqual(guards.plan([self.SUP, self.GUARD], 450)["clusters"], guards.MIN_EFFECTIVE_CLUSTERS)
+
+    def test_more_clusters_plan_more_power(self):
+        few = guards.plan([self.SUP, self.GUARD], 450, clusters=25)["joint_power"][2]
+        many = guards.plan([self.SUP, self.GUARD], 450, clusters=100)["joint_power"][2]
+        self.assertGreater(many, few)
+
+    def test_the_plan_is_lower_than_the_normal_approximation_it_replaces(self):
+        from scipy.stats import norm
+        p = guards.plan([self.SUP, self.GUARD], 450)
+        se = 0.0493 * math.sqrt(1.506 / 450)
+        normal = float(norm.cdf(0.01 / se - norm.ppf(1 - guards.attempt_alphas()[2])))
+        self.assertLess(p["clauses"][1]["power"][2], normal - 0.03)
 
 
 if __name__ == "__main__":

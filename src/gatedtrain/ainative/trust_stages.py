@@ -422,7 +422,8 @@ def keeper_confirmations(decision: dict, n_sealed: int, sampling: str | None = N
     guards without a pack are refused (the figures depend on it)."""
     values, sentence = keeper_confirmation(decision, n_sealed, sampling)
     specs = guard_specs(decision)
-    if not specs:
+    decl = scenario_guard_declarations().get(pack) if pack is not None else None
+    if not specs and not (decl and decl["cluster_key"] is not None):
         return [(values, sentence)]
     rows = [("superiority", "superiority", scorers.resolve(values["scorer"]).what, values["margin"])]
     out = [({**values, "role": "superiority", "clause": "superiority"}, "")]
@@ -482,8 +483,9 @@ def with_guards(base: dict, decision: dict, pack: str) -> dict:
     if missing:
         raise _refuse(guards.RULE, "decision.guards", f"the scenario pack requires the guard {missing[0]!r} and the "
                       "decision names none of that name", "name every guard the pack requires")
-    if not specs:
+    if not specs and not (decl and decl["cluster_key"] is not None):
         return base
+    # design revision 33: a clustered pack that requires no guard registers one superiority clause in the `clauses` form
     return guard_registration(base, specs, cluster_key=decl["cluster_key"] if decl else None)
 
 
@@ -607,21 +609,29 @@ def sampling_clause_of_project(project: Project) -> str | None:
 
 
 def base_pack_of_project(project: Project) -> str | None:
-    """The scenario pack that serves the project's base model (the `generator` of the last `base_model` record in the
-    attempt log), or None while no stage has written one. What `keeper confirm` plans with (AN-41)."""
-    last = None
-    for row in project.read_attempts():
-        out = (row.get("outputs") or {}).get("base_model") if row.get("event") == "done" else None
-        if isinstance(out, dict):
-            last = out
-    if last is None:
+    """The scenario pack that serves the project's base model (the `generator` of the record that the pipeline binds to the
+    `base_model` input of `preregister`), or None while that stage has not written one. What `keeper confirm` plans with
+    (AN-41)."""
+    from .machine import _load_spec, _recorded_outputs, _states       # lazy: the machine imports this module
+    from .stage import stage_registry
+    try:
+        spec = _load_spec(project)
+    except Refused:                                   # no readable pipeline: no base model is known
+        return None
+    prereg = next((s for s in spec.stages if s.stage == "preregister"), None)
+    bound = (prereg.inputs or {}).get("base_model") if prereg is not None else None
+    if not (isinstance(bound, str) and "." in bound):
+        return None
+    producer, _, output = bound.partition(".")
+    state = _states(project, spec, stage_registry()).get(producer)
+    if state is None or state["status"] != "done":
         return None
     try:
-        ref = project.read_artifact(ArtifactRef(last["stage"], last["name"], last["schema"], last["sha256"],
-                                                last["path"]))
+        ref = _recorded_outputs(project, state).get(output)
+        base = project.read_artifact(ref) if ref is not None else None
     except (KeyError, TypeError, Refused):
         return None
-    return scenario_pack_of(ref.get("generator")) if isinstance(ref, dict) else None
+    return scenario_pack_of(base.get("generator")) if isinstance(base, dict) else None
 
 
 def _sampling_clause(dep: dict) -> str | None:
@@ -690,7 +700,7 @@ def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served:
         "evaluators": [dict(evaluator)],
         "multiplicity": {"plan": "single_gate", "family": None},
         "analysis_code_version": ANALYSIS_CODE_VERSION,
-        "bootstrap": {"replicates": 10000, "seed": int(item_set_hash.removeprefix("sha256:")[:8], 16)},
+        "bootstrap": {"replicates": guards.BOOTSTRAP_REPLICATES, "seed": guards.bootstrap_seed(item_set_hash)},
     }
     if generator_assets is not None:
         reg["generator_assets"] = dict(generator_assets)
@@ -810,14 +820,14 @@ class Preregister:
         base = _registration(v, item_hash, dep, base_sha, (pack, gen),
                              scorers.evaluator_entry(spec, params),
                              KEEPER_SIGNED_BY if _keeper(ctx) else "prototype-unsigned", **extra)
-        problems = check_contents(base, greedy_allowed=True)
+        problems = check_contents(base, greedy_allowed=True, one_clause_multi=True)
         if problems:
             raise Refused(problems)
         guard_list = guard_specs(decision)
         if not _keeper(ctx):
             refuse_guards_in_process(guard_list)
         base = with_guards(base, decision, pack)                      # AN-41: the clauses form, when there are guards
-        problems = check_contents(base, greedy_allowed=True)
+        problems = check_contents(base, greedy_allowed=True, one_clause_multi=True)
         if problems:
             raise Refused(problems)
         final, amends, post_hoc = base, None, False
@@ -828,7 +838,7 @@ class Preregister:
             if prior_full.get("post_hoc") is True or (changed and _training_ran(ctx.project)):
                 post_hoc, amends = True, prior_out["hash"]
                 final = {**base, "post_hoc": True, "amends": amends, "created_at": _utc_now()}
-                problems = check_contents(final, greedy_allowed=True)
+                problems = check_contents(final, greedy_allowed=True, one_clause_multi=True)
                 if problems:
                     raise Refused(problems)
         accept = accept_inconclusive_of(decision, guard_list)
@@ -844,7 +854,7 @@ class Preregister:
     def check(self, ctx: StageContext, outputs: dict[str, ArtifactRef]) -> list[Problem]:
         out = ctx.project.read_artifact(outputs["registration"])
         full = ctx.trust.registration(out["hash"])
-        problems = list(check_contents(full, greedy_allowed=True))
+        problems = list(check_contents(full, greedy_allowed=True, one_clause_multi=True))
 
         def bad(field: str, message: str) -> None:
             problems.append(Problem("AN-7", field, message, "rerun preregister"))
@@ -910,11 +920,11 @@ def _reset_scenario_snapshot() -> None:
 
 def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
                                   MappingProxyType, MappingProxyType, MappingProxyType, MappingProxyType,
-                                  MappingProxyType]:
+                                  MappingProxyType, MappingProxyType]:
     """(generator name -> function, generator name -> pack name, scorer name -> (pack name, declaration), batch
     generator name -> `BatchGenerator`, sampler kind -> (pack name, frozen schema), sampler kind -> schema sha256, pack
     name -> training data declaration, for packs that declare `training_data: "reference"`, pack name -> "none" for
-    packs that declare `label_policy: "none"`)
+    packs that declare `label_policy: "none"`, pack name -> its guard declaration, pack name -> its `smoke_items`)
     of every installed scenario pack, loaded once per process and frozen; the
     pack names cover per-item and batch generators alike. A pack that fails to load, has no `generators` mapping of
     callables or reuses a generator name is refused (`AN-8`) without echoing its message; a pack whose
@@ -934,6 +944,7 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
     training_decls: dict[str, Any] = {}
     label_policies: dict[str, str] = {}
     guard_decls: dict[str, Any] = {}
+    smoke: dict[str, tuple] = {}
     for ep in _scenario_entry_points():
         try:
             pack = ep.load()
@@ -980,9 +991,13 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
                 raise _refuse("AN-17", f"entry point {ep.name}", f"scorer {name!r} is provided by two scenario packs",
                               "give each pack scorer a unique name")
             pack_scorers[name] = (ep.name, MappingProxyType(dict(decl)))
+            scorers._pack_spec(name, ep.name, decl)       # AN-17, AN-41: a malformed declaration is refused when the pack loads
         gdecl = guards.read_declaration(ep.name, pack)                                  # AN-41
         if gdecl is not None:
             guard_decls[ep.name] = gdecl
+        raw_smoke = getattr(pack, "smoke_items", None)                                  # AN-41
+        if raw_smoke is not None:
+            smoke[ep.name] = guards.read_smoke_items(ep.name, raw_smoke)
         policy = getattr(pack, "label_policy", sealed_eval.LABEL_REQUIRED)          # AN-40
         if policy not in sealed_eval.LABEL_POLICIES:
             raise _refuse("AN-40", f"entry point {ep.name}: label_policy", "the pack's label_policy is not 'required' "
@@ -1005,7 +1020,7 @@ def _scenario_snapshot() -> tuple[MappingProxyType, MappingProxyType, MappingPro
     _SCENARIO_SNAPSHOT = (MappingProxyType(fns), MappingProxyType(packs), MappingProxyType(pack_scorers),
                           MappingProxyType(batches), MappingProxyType(kinds), MappingProxyType(kind_hashes),
                           MappingProxyType(training_decls), MappingProxyType(label_policies),
-                          MappingProxyType(guard_decls))
+                          MappingProxyType(guard_decls), MappingProxyType(smoke))
     return _SCENARIO_SNAPSHOT
 
 
@@ -1048,6 +1063,11 @@ def scenario_guard_declarations() -> Mapping[str, Mapping]:
     return _scenario_snapshot()[8]
 
 
+def scenario_smoke_items() -> Mapping[str, tuple]:
+    """Pack name -> the pack's `smoke_items` (AN-41), for the packs that declare them."""
+    return _scenario_snapshot()[9]
+
+
 def guard_registration(base: dict, specs: list[dict], *, cluster_key: str | None = None) -> dict:
     """A single-clause registration (one superiority clause) turned into the `clauses` form with guard clauses
     (AN-41): `specs` are `{name, scorer, margin}` of each guard. The superiority clause is named `superiority`; each
@@ -1065,8 +1085,8 @@ def guard_registration(base: dict, specs: list[dict], *, cluster_key: str | None
                         "eval_seeds": list(sup["eval_seeds"]), "interval": sup["interval"], "blocking": True,
                         "name": g["name"], "evaluator": entry["id"]})
         evaluators.append(entry)
-    if cluster_key is not None:
-        clauses = [{**c, "cluster_key": cluster_key} for c in clauses]
+    if cluster_key is not None:       # clustered items: the studentized cluster interval on every clause (revision 33)
+        clauses = [{**c, "cluster_key": cluster_key, "bootstrap_variant": guards.CLAUSE_INTERVAL} for c in clauses]
     reg = {k: v for k, v in base.items() if k != "clause"}
     reg.update(clauses=clauses, evaluators=evaluators, multiplicity={"plan": guards.PLAN, "family": None},
                sigma_pilot={c["name"]: dict(base["sigma_pilot"]) for c in clauses})

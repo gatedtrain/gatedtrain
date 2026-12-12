@@ -27,7 +27,7 @@ from test_an_guard_clauses import GUARD1, clause_rows, clustered_rows, confirm_c
 from test_an_keeper_intake import confirm_args, project_id
 from test_an_sampler_kinds import install
 from gatedtrain import gates
-from gatedtrain.ainative import scorers, sealed_eval, trust_stages
+from gatedtrain.ainative import guards, scorers, sealed_eval, trust_stages
 from gatedtrain.ainative.keeper import texts
 from gatedtrain.ainative.keeper.protocol import RefusedAfterSpend
 from gatedtrain.ainative.keeper.state import SCHEMA_ARM_RECORDS, KeeperState
@@ -75,13 +75,17 @@ SCORERS = {"sup": decl(score_sup, "sup.t41s@0.1", code_sha256=_HERE),
            "g1": decl(score_guard, "g1.t41s@0.1", GUARD1, code_sha256=_HERE, planning_sd=0.05)}
 
 
+SMOKE = [{"prediction": "x", "label": "x"}, {"prediction": "y", "label": "x"}, {"prediction": "z", "label": "x"}]   # the pack's own pairs
+
+
 class EP:
     name = "guardpack"
     value = "pack:SCENARIO"
 
     def load(self):
         return SimpleNamespace(name="guardpack", generators={GENERATOR: generate}, pipeline=None, scorers=SCORERS,
-                               batch_generators={}, cluster_key="spk")
+                               batch_generators={}, cluster_key="spk",
+                               smoke_items=SMOKE)
 
 
 def record(variant: str, **kw) -> dict:
@@ -124,6 +128,7 @@ class Scoring(unittest.TestCase):
     def reg(self, **kw) -> dict:
         reg = multi_registration(("g1",), margins=self.margins, cluster_key="spk", base_sha=arm(BASE)["sha256"], **kw)
         reg["eval_distribution"] = {**reg["eval_distribution"], "item_set_hash": self.sealed}
+        reg["bootstrap"] = {**reg["bootstrap"], "seed": guards.bootstrap_seed(self.sealed)}   # the seed of the real set
         reg["base_model"] = {**reg["base_model"], "scenario_pack": "guardpack", "generator": GENERATOR}
         return reg
 

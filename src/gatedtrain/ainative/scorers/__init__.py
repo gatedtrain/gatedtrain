@@ -40,7 +40,8 @@ DIRECTION = "higher_is_better"
 PLANNING_SD_BOUND = math.sqrt(0.5)
 LIBRARY_SOURCE = "library"
 PACK_KEYS = frozenset({"id", "fn", "code_sha256", "planning_sd", "direction", "range", "what", "unit"})
-PACK_OPTIONAL_KEYS = frozenset({"label_ok", "label_free", "label_free_statement", "guard", "resolution"})
+PACK_OPTIONAL_KEYS = frozenset({"label_ok", "label_free", "label_free_statement", "guard", "resolution", "continuous",
+                                  "planning_sd_provenance"})
 MAX_LABEL_FREE_STATEMENT = 500          # AN-40: the statement is one printable line of at most this many characters
 
 
@@ -65,6 +66,8 @@ class ScorerSpec:
     label_free_statement: str | None = None        # AN-40: what the scorer measures, in the pack's words
     guard: Any = None                              # AN-41: `{name, protects, max_margin}` when the pack offers it as a guard
     resolution: float | None = None                # AN-41: the step of a scorer on integer predictions
+    continuous: bool = False                       # AN-41: the pack says the scorer's values are not on a coarse grid
+    planning_sd_provenance: Any = None             # AN-41: `{source, n, date}` of the planning SD (a pack scorer's declaration)
 
 
 def _lib(name: str, fn: Callable[..., float], module: Any, label_ok: Callable[[Any], bool], what: str, unit: str,
@@ -145,6 +148,10 @@ def manifest_document(spec: ScorerSpec, params: dict) -> dict:
         doc["guard"] = dict(spec.guard)
     if spec.resolution is not None:
         doc["resolution"] = spec.resolution
+    if spec.continuous:                           # absent for a scorer that does not declare it: its hash is unchanged
+        doc["continuous"] = True
+    if spec.planning_sd_provenance is not None:   # absent for a scorer that does not declare it: its hash is unchanged
+        doc["planning_sd_provenance"] = dict(spec.planning_sd_provenance)
     return doc
 
 
@@ -233,18 +240,26 @@ def _pack_spec(name: str, pack: str, decl: Mapping) -> ScorerSpec:
         raise _refuse(f"{field}.label_free_statement", "a statement goes with `label_free: true` only",
                       "remove the statement, or declare label_free: true")
     from .. import guards as guards_mod          # lazy: one rule for the guard entry (AN-41)
-    guard = resolution = None
+    guard = resolution = provenance = None
     try:
         if "guard" in decl:
             guard = guards_mod.read_guard(f"{field}.guard", decl["guard"])
         if "resolution" in decl:
             resolution = guards_mod.read_resolution(f"{field}.resolution", decl["resolution"])
+        if "planning_sd_provenance" in decl:
+            provenance = guards_mod.read_sd_provenance(f"{field}.planning_sd_provenance", decl["planning_sd_provenance"])
     except ValueError as exc:
-        raise _refuse(field, str(exc), "declare guard {name, protects, max_margin} and a positive resolution, or "
-                      "leave them out")
+        raise _refuse(field, str(exc), "declare guard {name, protects, max_margin}, a positive resolution and "
+                      "planning_sd_provenance {source, n, date}, or leave them out")
+    continuous = decl.get("continuous", False)
+    if not isinstance(continuous, bool):
+        raise _refuse(f"{field}.continuous", "continuous is not true or false", "declare continuous: true or leave it out")
+    if continuous and resolution is not None:
+        raise _refuse(field, "the scorer declares both `resolution` and `continuous: true`, which exclude each other",
+                      "declare the step of an integer scorer (`resolution`) or `continuous: true`, not both")
     return ScorerSpec(name, sid, fn, decl["direction"], float(sd), (float(rng[0]), float(rng[1])), decl["what"],
                       decl["unit"], {}, label_ok, (Path(src).resolve(),), pack, free, statement if free else None,
-                      guard, resolution)
+                      guard, resolution, continuous, provenance)
 
 
 def resolve(name: str) -> ScorerSpec:
@@ -277,7 +292,11 @@ def spec_for_evaluator(entry: dict) -> tuple[ScorerSpec, dict] | None:
                 return None
     if not isinstance(eid, str):
         return None
-    for name, (pack, decl) in _pack_scorers().items():
+    try:
+        packs = _pack_scorers()
+    except Refused:                       # a pack with a malformed scorer declaration is refused at load (AN-17, AN-41)
+        return None
+    for name, (pack, decl) in packs.items():
         if decl.get("id") == eid:
             try:
                 spec = _pack_spec(name, pack, decl)

@@ -25,7 +25,7 @@ from _keeper import skip_unless_linux
 from test_an_keeper_intake import confirm_args, project_id
 from test_an_sampler_kinds import _EP, install
 from gatedtrain import registration as registration_mod
-from gatedtrain.ainative import guards, scorers, sealed_eval, trust_stages
+from gatedtrain.ainative import guards, guards as guards_mod, scorers, sealed_eval, trust_stages
 from gatedtrain.ainative.alpha_investing import PLANNING_ALPHA
 from gatedtrain.ainative.keeper.state import KeeperState
 from gatedtrain.canonical import canonical_json, file_sha256, sha256_bytes
@@ -43,10 +43,13 @@ def score_g1(prediction, label) -> float:
 
 def decl(fn, sid, guard=None, **kw) -> dict:
     d = {"id": sid, "fn": fn, "code_sha256": file_sha256(Path(__file__)), "planning_sd": 0.5,
-         "direction": "higher_is_better", "range": (0.0, 1.0), "what": "x", "unit": "share"}
+         "direction": "higher_is_better", "range": (0.0, 1.0), "what": "x", "unit": "share", "continuous": True,
+         "planning_sd_provenance": {"source": "the pack's pilot run on its dev split", "n": 400, "date": "2026-11-30"}}
     if guard is not None:
         d["guard"] = guard
     d.update(kw)
+    if d.get("resolution") is not None and "continuous" not in kw:
+        del d["continuous"]                      # a scorer declares its resolution or continuous, not both
     return d
 
 
@@ -56,6 +59,7 @@ SCORERS = {"sup": decl(score_sup, "sup.t41@0.1"),
            "g1": decl(score_g1, "g1.t41@0.1", GUARD1, planning_sd=0.05),
            "g2": decl(score_g1, "g2.t41@0.1", GUARD2, planning_sd=0.05),
            "plain": decl(score_g1, "plain.t41@0.1")}                 # declares no guard
+SMOKE = [{"prediction": "x", "label": "x"}, {"prediction": "y", "label": "x"}]       # the pack's own pairs (AN-41)
 N_CLUSTERS = 40
 
 
@@ -120,7 +124,7 @@ def multi_registration(guards=("g1",), *, margins=None, base_sha: str = "sha256:
 
 class DeclarationTest(unittest.TestCase):
     def pack(self, **attrs):
-        install(self, _EP("guardpack", None, scorers=SCORERS, **attrs))
+        install(self, _EP("guardpack", None, scorers=SCORERS, smoke_items=SMOKE, **attrs))
 
     def test_a_guard_and_a_resolution_are_declared_on_the_scorer_entry(self):
         self.pack()
@@ -171,7 +175,7 @@ class FormTest(unittest.TestCase):
     """`check_contents` of the `clauses` form with scorer evaluators (the `_check_multi` delta)."""
 
     def setUp(self):
-        install(self, _EP("guardpack", None, scorers=SCORERS))
+        install(self, _EP("guardpack", None, scorers=SCORERS, smoke_items=SMOKE))
 
     def problems(self, reg):
         return registration_mod.check_contents(reg, greedy_allowed=True)
@@ -257,7 +261,7 @@ class KeeperRegisterTest(unittest.TestCase):
         self.sealed = r["sealed_id"]
 
     def install(self):
-        install(self, _EP("guardpack", None, pack.BATCH, scorers=SCORERS, **self.attrs))
+        install(self, _EP("guardpack", None, pack.BATCH, scorers=SCORERS, smoke_items=SMOKE, **self.attrs))
 
     def confirm(self, scorer="sup"):
         args = confirm_args(scorer)
@@ -273,6 +277,7 @@ class KeeperRegisterTest(unittest.TestCase):
         except Refused:
             pass
         reg["eval_distribution"] = {**reg["eval_distribution"], "item_set_hash": self.sealed}
+        reg["bootstrap"] = {**reg["bootstrap"], "seed": guards_mod.bootstrap_seed(self.sealed)}
         reg["base_model"] = {**reg["base_model"], "scenario_pack": "guardpack", "generator": "guardpack_gen"}
         return reg
 
@@ -333,6 +338,7 @@ class KeeperRegisterTest(unittest.TestCase):
         r = self.state.intake(pid, few, sha256_bytes(few))
         reg = self.reg()
         reg["eval_distribution"] = {**reg["eval_distribution"], "item_set_hash": r["sealed_id"]}
+        reg["bootstrap"] = {**reg["bootstrap"], "seed": guards.bootstrap_seed(r["sealed_id"])}
         args = confirm_args("sup")
         sentence = args.pop("sentence")
         self.state.confirm_metric(pid, args, sentence, os.getuid())

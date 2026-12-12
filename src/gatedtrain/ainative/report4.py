@@ -68,12 +68,26 @@ def limits(report: dict) -> list[dict]:
     if report.get(GUARDS) is not None:
         out += [{"id": "guard_noninferiority", "text": texts.LIMIT_GUARD_NONINFERIORITY},
                 {"id": "guard_visibility", "text": texts.LIMIT_GUARD_VISIBILITY},
-                {"id": "guard_intervals", "text": texts.LIMIT_GUARD_INTERVALS}]
+                {"id": "guard_intervals", "text": texts.LIMIT_GUARD_INTERVALS},
+                {"id": "guard_cluster_bit", "text": texts.LIMIT_GUARD_CLUSTER_BIT}]
     return out
 
 
+def _effective(c: dict) -> str:
+    """`, effective number <G_eff>` for a clause that carries it (a report written before the field has none)."""
+    return f", effective number {_r(c['n_effective_clusters'])}" if c.get("n_effective_clusters") is not None else ""
+
+
+def _sd_source(c: dict) -> str:
+    """The provenance of a clause's planning SD: a pack scorer's declaration, or the framework's derived bound."""
+    p = c.get("planning_sd_provenance")
+    if p is None:
+        return " (the framework's bound)"
+    return f" (source: {p['source']}, n {p['n']}, {p['date']})"
+
+
 def clause_record(name: str, role: str, scorer: str, unit: str, margin: float, result: dict, plan_row: dict | None,
-                  resolution: float | None) -> dict:
+                  resolution: float | None, continuous: bool = False, planning_sd_provenance: Any = None) -> dict:
     """One clause of `guard_clauses`: the gate's result for it and the planning figures, as numbers (the markdown
     renders them; no text is made here)."""
     row = {"name": name, "role": role, "scorer": scorer, "unit": unit, "margin": margin, "status": result["status"],
@@ -82,8 +96,14 @@ def clause_record(name: str, role: str, scorer: str, unit: str, margin: float, r
            "n_clusters": result.get("n_clusters"), "planned_power": plan_row["power"][0] if plan_row else None,
            "achieved_power": result.get("achieved_power"), "planning_sd": plan_row["planning_sd"] if plan_row else None,
            "observed_sd": result.get("sd_diff"), "design_effect": result.get("design_effect")}
+    if result.get("n_effective_clusters") is not None:      # a studentized clause: stated beside the number of clusters
+        row["n_effective_clusters"] = result["n_effective_clusters"]
     if resolution is not None:
         row["resolution"] = resolution
+    elif continuous:
+        row["continuous"] = True
+    if planning_sd_provenance is not None:
+        row["planning_sd_provenance"] = dict(planning_sd_provenance)
     return row
 
 
@@ -108,6 +128,9 @@ def guard_headline(report: dict) -> str:
     if status == "PASS":
         rows = report[GUARDS]["clauses"]
         sup = rows[0]
+        if len(rows) == 1:                       # a clustered pack that requires no guard: one superiority clause
+            return (f"# PASS: the new model beats the base model by more than {sup['margin'] * 100:g} points on "
+                    f"{sup['scorer']}.")
         guards_text = " and by more than ".join(f"{r['margin'] * 100:g} points on {r['scorer']}" for r in rows[1:])
         return texts.GUARD_HEADLINE_PASS.format(sup=f"{sup['margin'] * 100:g} points", sup_metric=sup["scorer"],
                                                 guards=guards_text)
@@ -124,10 +147,11 @@ def clause_lines(report: dict) -> list[str]:
             f"{c['achieved_power']})")
         lines.append(f"- {c['name']} ({c['role']}, {c['scorer']}, {c['unit']}): {status}; effect {_r(c['effect'])}, "
                      f"interval {_r(c['ci_lower'])} to {_r(c['ci_upper'])} at the one-sided level {c['alpha']:g} "
-                     f"({c['n_clusters']} clusters), margin {c['margin']}, planned power {_r(c['planned_power'])}, "
-                     f"achieved power {_r(c['achieved_power'])}, planning SD {_r(c['planning_sd'])}, observed SD "
+                     f"({c['n_clusters']} clusters{_effective(c)}), margin {c['margin']}, planned power {_r(c['planned_power'])}, "
+                     f"achieved power {_r(c['achieved_power'])}, planning SD {_r(c['planning_sd'])}{_sd_source(c)}, observed SD "
                      f"{_r(c['observed_sd'])}, design effect {_r(c['design_effect'])}"
-                     + (f", resolution {c['resolution']:g}" if "resolution" in c else ""))
+                     + (f", resolution {c['resolution']:g}" if "resolution" in c else
+                        ", continuous" if c.get("continuous") else ""))
     lines.append(f"- cluster key: {g['cluster_key']}; at least {g['min_clusters']} clusters are required")
     if g.get("accepted_inconclusive"):
         lines.append("- the person accepted a set too small for the registered power; the test was expected to be "

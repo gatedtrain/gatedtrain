@@ -47,7 +47,7 @@ in `clauses` instead of the one `clause`. Each entry has the 05 section 3.1 fiel
 `evaluator` (the id of a listed evaluator, one evaluator per clause, which decides that clause); `multiplicity` is then
 `{plan: all_clauses_must_pass}` (intersection-union, each clause at its own alpha); `sigma_pilot` and an optional
 `baseline_pilot_mean` are keyed by clause name. Any clause may set `cluster_key` (an item field: clusters of items are
-resampled) and `bootstrap_variant` (`bca`, the default, or `percentile`). The singular `clause` form is unchanged:
+resampled) and `bootstrap_variant` (`bca`, the default, `percentile`, or `studentized`: clusters and the mean estimator only). The singular `clause` form is unchanged:
 a registration without these fields validates exactly as before.
 """
 
@@ -540,13 +540,17 @@ def _check_generator_assets(reg: dict, bad: Callable[..., None]) -> None:
                 "name the base_weights asset that identifies the base model, or remove `baseline_asset`", ASSET_RULE)
 
 
-def check_contents(reg: dict, *, evaluator_id: str | None = None, greedy_allowed: bool = False) -> list[Problem]:
+def check_contents(reg: dict, *, evaluator_id: str | None = None, greedy_allowed: bool = False,
+                   one_clause_multi: bool = False) -> list[Problem]:
     """05 section 3.7 contents and the 05 section 3.1 clause.
 
     `greedy_allowed` (default False) lets a registration use greedy decoding: `sampler.decoding: greedy` with
     temperature 0, no top_p below 1, one evaluation seed and one sample per item (`REG-GREEDY`). Only a path that
     runs the determinism check of AN-26 passes True (the AI-native `evaluate_sealed`); everywhere else greedy
     decoding stays refused.
+
+    `one_clause_multi` (default False) accepts a `clauses` form of one clause (design revision 33: a clustered pack that
+    requires no guard registers one superiority clause in it); only the AI-native keeper path passes True.
 
     `evaluator_id` is the spec gate's `evaluator`: the deciding evaluator is the registration entry with that
     id (R11A-23), and its declaration in `items.EVALUATORS` checks direction, estimator and
@@ -587,7 +591,7 @@ def check_contents(reg: dict, *, evaluator_id: str | None = None, greedy_allowed
         clause = None
     evaluators = reg.get("evaluators")
     if multi:
-        p.extend(_check_multi(reg))
+        p.extend(_check_multi(reg, one_clause_multi))
         evaluator_id = None                    # each clause names its own deciding evaluator (R18-1)
     gate_given = evaluator_id is not None
     if not gate_given:
@@ -899,7 +903,7 @@ def _is_scorer_id(evaluator_id: str) -> bool:
     return ainative_scorers.spec_for_evaluator({"id": evaluator_id}) is not None
 
 
-def _check_multi(reg: dict) -> list[Problem]:
+def _check_multi(reg: dict, one_clause: bool = False) -> list[Problem]:
     """Design revision 18 (05 sections 3.1, 3.5, 3.7; R18-1, R18-2, R18-5): the `clauses` form. Each clause is checked
     as the singular clause is, against its own evaluator; `sigma_pilot` and `baseline_pilot_mean` are keyed by clause
     name; a 05 section 6.1 disclosure is required when any clause's evaluator row declares it."""
@@ -911,8 +915,10 @@ def _check_multi(reg: dict) -> list[Problem]:
         p.append(Problem(rule, f"registration.{field}", message, fix))
 
     clauses = reg.get("clauses")
-    if not (isinstance(clauses, list) and len(clauses) >= 2 and all(isinstance(c, dict) for c in clauses)):
-        bad("clauses", "clauses must be a list of at least two clause mappings (05 section 3.7, R18-1)",
+    if not (isinstance(clauses, list) and len(clauses) >= (1 if one_clause else 2)
+            and all(isinstance(c, dict) for c in clauses)):
+        bad("clauses", f"clauses must be a list of at least {'one' if one_clause else 'two'} clause mappings "
+            "(05 section 3.7, R18-1)",
             "list each blocking clause, or write one clause as `clause`")
         return p
     evaluators = reg.get("evaluators")
@@ -1211,7 +1217,12 @@ def _check_clause(c: dict, bad, evaluator_id: str | None = None, *, constraint: 
         elif c["bootstrap_variant"] not in BOOTSTRAP_VARIANTS:
             bad(f"{prefix}.bootstrap_variant", f"bootstrap_variant {c['bootstrap_variant']!r} is not one of "
                 f"{', '.join(BOOTSTRAP_VARIANTS)} (05 section 3.4, R18-4)",
-                "set `bootstrap_variant: bca` (the default) or `percentile`")
+                "set `bootstrap_variant: bca` (the default), `percentile` or `studentized`")
+        elif c["bootstrap_variant"] == "studentized" and not (
+                "cluster_key" in c and c.get("estimator", "mean") == "mean" and c.get("type") != "equivalence"):
+            bad(f"{prefix}.bootstrap_variant", "the studentized interval resamples clusters of the mean paired "
+                "difference: it needs a `cluster_key`, the mean estimator and a superiority or non-inferiority clause "
+                "(design revision 33)", "name the cluster key, or use `bca` or `percentile`")
     kf = "samples_per_item" if "samples_per_item" in c else "samples_per_prompt"
     k, seeds = c.get(kf), c.get("eval_seeds")
     if kf in c and k is not None and not (_int(k) and k >= 1):

@@ -266,6 +266,31 @@ class ProtocolCarriesTheClauseTest(unittest.TestCase):
         self.assertEqual(cm.exception.problems[0].rule, "AN-41")
 
 
+class BasePackOfProjectTest(unittest.TestCase):
+    """`base_pack_of_project` follows the pipeline's own binding of the `preregister` input `base_model` (the synthetic
+    pipeline's base is the `base` output of `choose_task_and_base`; the first implementation looked for an output named
+    `base_model` and so found no pack in any real project, which a mock of the function hid)."""
+
+    def test_the_pack_is_found_from_the_stage_that_feeds_preregister(self):
+        from test_an_synthetic_pack import DECISIONS, PackBase
+        from gatedtrain.ainative.machine import run_stage
+        from gatedtrain.ainative.stage import stage_registry
+
+        class Case(PackBase):
+            def runTest(self):
+                pass
+        case = Case()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        proj = case.make()
+        self.assertIsNone(trust_stages.base_pack_of_project(proj))                 # nothing written yet
+        for ref in ("intake_seal", "profile_data"):
+            run_stage(proj, ref, dict(DECISIONS.get(ref, {})), registry=stage_registry())
+        self.assertIsNone(trust_stages.base_pack_of_project(proj))                 # still no base model
+        run_stage(proj, "choose_task_and_base", {}, registry=stage_registry())
+        self.assertEqual(trust_stages.base_pack_of_project(proj), pack.SCENARIO.name)
+
+
 class KeeperConfirmCommandTest(unittest.TestCase):
     """`gatedtrain keeper confirm` shows and takes one confirmation per clause, and records them only after every
     clause was confirmed (a refused guard leaves nothing half confirmed)."""
@@ -322,12 +347,23 @@ class KeeperConfirmCommandTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(len(self.recorded), 2)
 
-    def test_a_decision_without_guards_is_the_same_single_confirmation(self):
+    def test_a_decision_without_guards_on_a_pack_that_declares_nothing_is_the_same_single_confirmation(self):
+        self.decision.write_text(json.dumps({"scorer": "sup", "margin": 0.05}))
+        with mock.patch("gatedtrain.ainative.trust_stages.scenario_guard_declarations", lambda: {}):
+            code, _, err = self.run_command("yes\n")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.recorded), 1)
+        self.assertNotIn("role", self.recorded[0][0])
+
+    def test_a_decision_without_guards_on_a_clustered_pack_is_the_one_clause_form(self):
+        """Design revision 33: the clause-set and planning sentences are shown for the one superiority clause too."""
         self.decision.write_text(json.dumps({"scorer": "sup", "margin": 0.05}))
         code, _, err = self.run_command("yes\n")
         self.assertEqual(code, 0, err)
         self.assertEqual(len(self.recorded), 1)
-        self.assertNotIn("role", self.recorded[0][0])
+        values, sentence = self.recorded[0]
+        self.assertEqual((values["role"], values["clause"]), ("superiority", "superiority"))
+        self.assertIn("The registered clauses are", sentence)
 
 
 if __name__ == "__main__":

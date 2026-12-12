@@ -1,0 +1,22 @@
+# The guard fixture pack's pipeline (tests/fixtures/ainative/guard_pack.py): the trust stages around a base record and a
+# candidate record; nothing is trained.
+name: guard-fixture
+stages:
+  - {name: intake_seal, stage: intake_seal}
+  - {name: profile_data, stage: profile_data,
+     inputs: {train_part: intake_seal.train_part}}
+  - {name: choose_task_and_base, stage: guard_choose_task_and_base,
+     inputs: {profile: profile_data.profile}}
+  - {name: preregister, stage: preregister,
+     inputs: {sealed_summary: intake_seal.sealed_summary, deployment: choose_task_and_base.deployment,
+              base_model: choose_task_and_base.base}}
+  - {name: train, stage: guard_train,
+     inputs: {train_part: intake_seal.train_part}}
+  - {name: evaluate_sealed, stage: evaluate_sealed,
+     inputs: {registration: preregister.registration, baseline_model: choose_task_and_base.base,
+              candidate_model: train.model}}
+  - {name: gate, stage: gate,
+     inputs: {registration: preregister.registration, baseline_records: evaluate_sealed.baseline_records,
+              candidate_records: evaluate_sealed.candidate_records}}
+  - {name: report, stage: report,
+     inputs: {registration: preregister.registration, power: intake_seal.power, gate_result: gate.gate_result}}

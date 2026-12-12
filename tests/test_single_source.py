@@ -63,6 +63,8 @@ class TrustConstantsArePinned(unittest.TestCase):
         from gatedtrain.ainative import guards, trainingref
         self.assertEqual((guards.MAX_GUARDS, guards.MIN_CLUSTERS, guards.RESOLUTION_SHARE, guards.RULE),
                          (2, 30, 0.1, "AN-41"))
+        self.assertEqual(guards.MIN_EFFECTIVE_CLUSTERS, 25)
+        self.assertEqual(guards.MAX_CLUSTER_SHARE, 0.12)          # the owner's cap on the largest cluster's share
         self.assertEqual((limits.MAX_OVERLAP_KEYS, limits.MAX_OVERLAP_KEY_BYTES), (200_000, 16 * 1024 * 1024))
         self.assertEqual((trainingref.RULE, trainingref.INTAKE, trainingref.REFERENCE), ("AN-42", "intake", "reference"))
 
