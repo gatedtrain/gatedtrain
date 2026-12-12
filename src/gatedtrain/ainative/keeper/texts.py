@@ -165,6 +165,12 @@ LIMIT_ORACLES = ("the keeper answers some requests about sealed data with counts
                  "names how many sealed labels that scorer cannot take, which reveals counts of label types in the "
                  "sealed part")
 
+# Design 05 §18.9 and §18.13.4: the one bit a refused cluster structure answers. Stated only in a report that uses guard clauses
+# (where the oracle exists), as its own known limit, so a report that uses none stays byte-identical.
+LIMIT_GUARD_CLUSTER_BIT = ("a guard registration refused for its cluster structure (too few clusters, too few effective "
+                           "clusters or too large a largest cluster, one text) answers one bit per sealed set about the "
+                           "sizes of the cluster values of its items")
+
 
 def sealed_evaluations_text(n: int) -> str:
     return (f"the sealed set was scored in {n} sealed evaluation{'' if n == 1 else 's'} across the projects that use "
@@ -443,14 +449,17 @@ def planning_sentence(plan: dict) -> str:
                      f"{pct(c['power_at_half_margin_loss'])} at minus half its margin")
         each.append(part)
     later = ", ".join(pct(p) for p in plan["joint_power"][1:])
-    text = (f"Planning on {plan['n']} sealed items: " + "; ".join(each) + f". Joint planned power at the first attempt "
+    text = (f"Planning on {plan['n']} sealed items, for the studentized cluster interval at {plan['clusters']:g} effective "
+            "clusters (the registration's minimum, so a lower bound of the power the gate "
+            "has on any accepted set; simulated within 0.02): " + "; ".join(each) + f". Joint planned power at the first attempt "
             f"{pct(plan['joint_power'][0])}, the product of the clauses' powers: exact if the clauses are independent, "
             "and possibly too high if they are negatively associated (a guard exists because a trade-off is possible). "
             f"At the second and third attempts, tested at a lower level after a non-pass, the joint planned power is "
             f"{later}.")
     if not plan["conclusive_expected"]:
         text += (" The set is too small for the registered power: the test will most likely be inconclusive, and the "
-                 "registration is accepted only if the person accepts an inconclusive test.")
+                 "registration is accepted only if the person accepts an inconclusive test. By confirming this sentence "
+                 "the person accepts that the test will most likely be inconclusive and that an attempt costs alpha.")
     return text
 
 
@@ -489,11 +498,28 @@ LIMIT_GUARD_VISIBILITY = ("The driver was told PASS, NOT_PASSED or CRASHED for e
                           "wealth) is post hoc and cannot PASS, but its status still differs for one more bid, so the "
                           "bound on what can be learned is the alpha ledger, and in same-user keeper mode the signed "
                           "gate record is readable by the agent's own account.")
-LIMIT_GUARD_INTERVALS = ("Each clause's interval is a percentile or BCa bootstrap interval over the pack's clusters at the "
-                         "one-sided level alpha_j of the attempt, not a fixed 95%; with few clusters it is somewhat too "
-                         "short in its tail, so the level of the conjunction can exceed alpha_j (about 1.3 to 2 times alpha_j on the cluster "
-                         "structures of a statistical recipe, simulated) and is not controlled at alpha_j, so the mFDR statement holds only up "
-                         "to about that factor.")
+LIMIT_GUARD_INTERVALS = ("Each clause's interval over the pack's clusters is a studentized cluster bootstrap interval (the "
+                         "bootstrap-t with the cluster-robust standard error) at the one-sided level alpha_j of the "
+                         "attempt, not a fixed 95%. The registration needs at least 30 clusters, an effective number of "
+                         "clusters, (sum of the cluster sizes) squared over the sum of the squared sizes, of at least 25, "
+                         "and no cluster with more than 12% of the items. Two simulations through this gate (450 items, design "
+                         "effect 1.5, the planning recipe) measured the size of a guard or superiority clause "
+                         "at its boundary, in multiples of alpha_j at the three attempts' levels: one over 370,000 sets of "
+                         "many cluster-size laws with normal scores; an independent one over "
+                         "215,000 sets of fresh laws and of sets at the edge of the rules gave 1.13 times alpha_j on "
+                         "average, and 1.2 to 1.4 where the largest cluster held 10.5% to 12% of the items or the "
+                         "effective number was near 25. By cell the size ranged from 0.8 to 1.8 (Monte Carlo error up "
+                         "to 0.3), so the level of the conjunction is not held at alpha_j: the measured excess is about "
+                         "10% to 40% on average and larger in single cells, for scores like these. For heavy-tailed scores "
+                         "(t with 3 degrees of freedom) it was about 1.3 on average and up to about 2 times alpha_j in "
+                         "single cells at the later "
+                         "attempts, whatever the cluster sizes; skewed scores gave 0.9. The keeper does not check the "
+                         "tails of the scores, so with heavy-tailed scores the level is not controlled at alpha_j. A given "
+                         "sealed set can be worse than the average. With fewer than 30 clusters, other effective numbers "
+                         "below 25, a larger cluster or other scores it was not measured; a pack that declares no cluster "
+                         "key resamples items, which ignores any dependence between them. The cluster of an item is the "
+                         "value of the pack's cluster field in the data the user supplied, and the keeper cannot check "
+                         "that it is the true source of dependence.")
 
 GUARD_HEADLINE_PASS = ("# PASS: the new model beats the base model by more than {sup} on {sup_metric}, and is not worse "
                        "than the base model by more than {guards} (non-inferiority; this does not show that nothing "

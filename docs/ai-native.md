@@ -588,7 +588,11 @@ matched by role, name, scorer, parameters, direction and margin. The clause set 
 attempt: another clause set on a second project of that set must be `post_hoc`. In the `preregister` decision the guards
 are `"guards": [{"scorer": ..., "margin": ...}]`; a guard's name is the one its scorer's pack entry declares (a different
 `name` is refused), its margin is at most the entry's `max_margin`, and the pack's `guards_required` must all be named. Guards
-exist under the keeper only. `gatedtrain keeper confirm` shows one sentence per clause, takes `yes` for each, and records
+exist under the keeper only. A pack scorer used by a clause declares the provenance of its planning SD
+(`planning_sd_provenance: {source, n, date}`, hashed with the scorer; the report states it on the clause line), and the
+pack declares `smoke_items` (one to 100 `{prediction, label}` pairs of its own, never sealed items); the keeper scores them
+with every clause's scorer at `register` and before each grant, so a scorer defect costs no alpha, and refuses a pack that
+declares none. `gatedtrain keeper confirm` shows one sentence per clause, takes `yes` for each, and records
 the confirmations only after every one was answered `yes`. The superiority confirmation also carries the planning
 figures the keeper renders for the registered clauses and this sealed set: per clause the planned power at the first attempt
 and the smallest margin the set certifies at the per-clause power (the registered 0.8 to the power 1/m), a guard's power at
@@ -599,6 +603,21 @@ joint power of the second and third attempts, which are tested at a lower alpha.
 refuses a registration whose planning effect, power or sigma plan differ. A set too small for the registered power
 (`conclusive_expected` false) is registered only with `accept_inconclusive` in the decision; the signed registration
 then says so. `register` answers with the figures.
+
+**The guard interval (design revision 33).** The interval of every clause of a guard registration on a pack with a cluster key is
+the studentized cluster bootstrap interval (`bootstrap_variant: studentized`: the bound theta - q_(1-alpha)(t*) se, with the
+cluster-robust standard error and the bootstrap-t over resampled clusters), written by `preregister` and required by the keeper
+on every clause, the superiority clause included. The keeper also refuses a registration whose sealed set has fewer than 30
+clusters or an effective number of clusters, (sum of the cluster sizes) squared over the sum of the squared sizes, below 25:
+with a few clusters holding most of the items the interval is liberal (1.3 to 3.1 times alpha_j measured at an effective number
+of 8 to 15). The keeper also refuses a set in which one cluster holds more than 12% of the items (a cap chosen from a simulation of the gate: up to 14% the size is 0.9 to 1.3 times alpha_j, above it up to 1.7). The three refusals are one refusal with one text for every set that fails any of them: it states the three constants and nothing taken from the set (no count, effective number, share, nor which rule failed), so it is one bit about the whole set. Under these rules a simulation through the gate (370,000 sets over many cluster-size laws, normal scores) gave a clause size at its
+boundary of 1.13 times alpha_j on average on fresh laws, 1.2 to 1.4 near the edges of the rules and 0.8 to 1.8 by cell (two simulations; the level is not held at alpha_j); with heavy-tailed scores (t with 3 degrees of freedom) about 1.3 on average and up
+to about 2 in single cells at the later attempts whatever the cluster sizes (the cap does not change it; a rule for it would need a test of the
+scores' tails at the gate, which does not exist), skewed scores 0.9. The planning figures use the same interval: a t
+quantile on 0.85 of the effective clusters' K - 1 degrees of freedom, a constant fitted on three cluster-size laws and validated on
+six others (largest model-minus-gate error 0.019), at the registration's floor of 25 effective clusters, so the planned power is a
+lower bound of the gate's. A pack that declares no cluster key resamples items with the gate's default interval. The cluster labels
+are the supplied data's, which the keeper cannot check. The clause-set binding covers every field of every clause, the bootstrap and the sampler.
 
 ### Report schema 4
 

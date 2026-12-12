@@ -388,8 +388,11 @@ class SignedLimitStatementsTest(unittest.TestCase):
         self.assertNotIn("0.9 to 1.4", t)                        # the range before the cluster share cap
         self.assertNotIn("1.00 to 1.03", t)                      # the figures of the first, even-cluster simulation
         self.assertNotIn("so the level of the conjunction is about alpha_j", t)
+        for gone in ("mFDR", "1.0 to 1.1 on average", "about alpha_j", "0.9 to 1.3 by cell", "up to about 1.7"):
+            self.assertNotIn(gone, t)
         for part in ("studentized", "effective number of clusters", "at least 25", "more than 12% of the items",
-                     "0.9 to 1.3", "1.0 to 1.1 on average", "heavy-tailed", "about 1.3 on average", "up to about 1.7",
+                     "Two simulations", "from 0.8 to 1.8", "1.13 times alpha_j on average", "1.2 to 1.4", "is not held at alpha_j",
+                     "heavy-tailed", "up to about 2",
                      "does not check", "alpha_j", "simulation", "fewer than 30 clusters", "not measured",
                      "the data the user supplied"):
             self.assertIn(part, t)
@@ -670,6 +673,35 @@ class FollowUpStatementsTest(unittest.TestCase):
         self.assertTrue(lines[0].endswith(", continuous"))
         self.assertTrue(lines[1].endswith("resolution 0.01"))
         self.assertNotIn("not declared", "".join(lines))
+
+
+class ClusterBitLimitOnlyWhenGuardsAreUsedTest(unittest.TestCase):
+    """The sentence that names the one bit a refused cluster structure answers is
+    stated only in a report that uses guard clauses (where the oracle exists); a report that uses none, schema 3 included, is
+    byte-identical to the one before this revision, so `LIMIT_ORACLES` stays as it was."""
+
+    def test_the_oracles_text_is_the_one_of_before(self):
+        from gatedtrain.ainative.keeper import texts
+        self.assertNotIn("cluster", texts.LIMIT_ORACLES)
+        self.assertTrue(texts.LIMIT_ORACLES.endswith("which reveals counts of label types in the sealed part"))
+        ids = [x["id"] for x in texts.known_limits("g", 1)]
+        self.assertNotIn("guard_cluster_bit", ids)
+
+    def test_a_guard_report_states_the_bit_and_one_without_guards_does_not(self):
+        from gatedtrain.ainative import report4
+        from gatedtrain.ainative.keeper import texts
+        guarded = report4.limits({report4.GUARDS: {"clauses": []}})
+        bit = [x for x in guarded if x["id"] == "guard_cluster_bit"]
+        self.assertEqual(len(bit), 1)
+        for part in ("cluster structure", "one bit per sealed set", "sizes of the cluster values"):
+            self.assertIn(part, bit[0]["text"])
+        self.assertEqual(bit[0]["text"], texts.LIMIT_GUARD_CLUSTER_BIT)
+        self.assertNotRegex(bit[0]["text"], r"\d")                         # a statement, not a figure of the set
+        self.assertEqual([x for x in report4.limits({}) if x["id"] == "guard_cluster_bit"], [])
+
+    def test_verify_knows_the_id(self):
+        from gatedtrain.ainative import verify
+        self.assertIn("guard_cluster_bit", verify._REPORT4_IDS)
 
 
 if __name__ == "__main__":

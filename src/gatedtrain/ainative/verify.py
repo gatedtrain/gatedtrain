@@ -331,7 +331,7 @@ def _check_features(by_sha: dict, rel: str, doc: dict) -> None:
 
 
 _REPORT4_IDS = frozenset({"label_free", "public_items", "sampled_draws", "seed_free", "overlap", "training_data",
-                          "guard_noninferiority", "guard_visibility", "guard_intervals"})
+                          "guard_noninferiority", "guard_visibility", "guard_intervals", "guard_cluster_bit"})
 
 
 def verify_project(root: Path, *, keeper: Path | None, fingerprint: str | None) -> dict:
