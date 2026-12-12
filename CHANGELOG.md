@@ -4,6 +4,57 @@ Release notes, newest first. Each release lists what is new and what changes for
 "Rules" line at the end of a release names the rules behind the changes; the [test reference](tests/README.md) maps
 each rule to its tests.
 
+## Unreleased
+
+- Label-free intake under a keeper (AN-40): `KeeperTrust.intake` took no `label_policy`, so `intake_seal` with
+  `label_policy: none` failed with a TypeError, and after the keeper sealed such a set the stage counted the removed
+  duplicates by parsing the file without the policy and refused the null labels. Both now carry the policy. Tests:
+  `tests/test_an_keeper_trust_label_policy.py`, `tests/test_an_label_free_intake_e2e.py`.
+- Hardening of the four capabilities below: `keeper confirm` shows the person the agent-chosen sampler values (the
+  project's deployment clause) and `register` refuses a sampler kind unless a matching confirmation carries the clause the
+  keeper recomputes; an asset edited
+  while the keeper hashes it is refused at start (stat fingerprint before and after the hashing); a generator script is
+  stat-fingerprinted before the environment record hashes the keeper's files, compared before the grant and after it, and a
+  third comparison follows the container, keyed by the declared path and covering a link as well as its target; the file
+  hash no longer follows a link or blocks on a FIFO; schema integers are bounded to the canonical range; the
+  `generator_assets` op limits its names; a sampler kind whose worst-case confirmation clause could exceed 2000 characters
+  is refused when the pack loads; a label-free or by-reference registration whose generator is not the registered pack's is
+  refused at `register`. Known limit: the fingerprints are stat-based, so a change that keeps size and mtime, or an ancestor
+  of the asset directory swapped away and back, is not seen. Tests: `tests/test_an_sampler_kinds.py`,
+  `tests/test_an_assets.py`, `tests/test_an_label_free.py`, `tests/test_an_training_reference.py`.
+- Label-free items (AN-40, design revisions 31 and 32): a pack may declare `label_policy: "none"` and scorers that
+  declare `label_free` with a `label_free_statement`. The intake decision's `label_policy` is sent to the keeper, which
+  refuses any non-null label under `none`, shows no label counts and records the policy; `register` requires the pack's
+  policy to equal the set's, a `label_free` scorer, the person's confirmation with the fixed "No ground truth" sentence
+  and the scorer's statement, and a keeper started with the new `--allow-label-free PACK` (the keeper owner's setting, in
+  the signed environment record). Labelled projects are unchanged. Known limits: `setup keeper` does not print the option
+  yet, and the report's qualifier and limit come with report schema 4. Tests: `tests/test_an_label_free.py`.
+- Training data by reference (AN-42, design revision 31): a pack may declare `training_data: "reference"`; the project
+  holds the manifest of the user's hashed training keys (`create_project(..., training=...)`), `intake_seal` seals the
+  whole sealed-item file after the keeper's own overlap check (a nonzero overlap refuses, nothing accepts it) and
+  `items_public` follows the pack's declared hash. The registration carries `training_data`; the keeper checks it
+  against the intake record and the installed pack in both directions. New constants `MAX_OVERLAP_KEYS` (200,000) and
+  `MAX_OVERLAP_KEY_BYTES` (16 MiB). `gatedtrain project create --training-data FILE` creates a by-reference project from
+  the statement that a pack's tool prints; a file that is not a JSON object, or whose key list does not hash to its manifest,
+  creates nothing. Known limit: the report qualifier and limits come with report schema 4. Tests:
+  `tests/test_an_training_reference.py`, `tests/test_an_project_create_training_data.py`.
+- Sampler kinds (AN-39, design revision 31): a scenario pack may declare sampler kinds (`sampler_schemas`) with a closed
+  key set, types and bounds, a `determinism` (`seed_free` runs the control-seed check, `sampled` does not), `max_draws`
+  (at most `limits.MAX_SAMPLED_DRAWS`, 8) and a measured `seconds_per_item_seed`. The registration holds
+  `sampler: {kind, ...}` and `sampler_schema_sha256`; the keeper checks them against the installed pack and refuses a
+  registration whose time budget cannot fit the generator's time limit. `is_greedy` stays the test of the LLM sampler
+  only. A sampler without `kind`, or with `kind: llm`, and every registration that uses no kind are unchanged. Known
+  limit: the pack measures `seconds_per_item_seed` at the schema's largest values. Tests: `tests/test_an_sampler_kinds.py`,
+  `tests/test_an_rev31_declarations.py`.
+- Generator assets (AN-38, design revision 31): a batch generator may declare `assets`, read-only directories (evaluator
+  model weights, base weights, simulator code) that the keeper mounts at `/assets/<name>`. The keeper owner's asset lock
+  (`keeper serve --asset-lock FILE --asset-dir DIR`) holds each asset's manifest hash and provenance; the keeper checks
+  ownership and manifest at start and a stat fingerprint before each run; the registration binds `generator_assets` and
+  `environment_sha256`, which are also in the baseline cache key and the signed claim and run records. Nothing changes for
+  a pack that declares no assets (its registration and baseline key are byte-identical). Known limits: a `base_weights`
+  `baseline_asset` registers but its baseline arm does not run yet; `setup keeper` and the layout file do not print the
+  two new options yet. Tests: `tests/test_an_assets.py`.
+
 ## Changes in 0.8.1
 
 An additive release: one new print-only command, a CI job and documentation. Nothing that exists changes behaviour;
