@@ -126,11 +126,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from ...canonical import canonical_json, sha256_bytes
 from ... import gates, imagelock
 from ...errors import Problem, Refused
-from ...registration import check_contents, check_deployment, resolved_evaluator_hash
+from ...registration import check_contents, check_deployment, is_greedy, is_multi, resolved_evaluator_hash
 # The largest GPU budget or estimate a campaign takes: 0.7.1's ceiling for the host file's `gpu_cap_h` (more than one
 # 8-GPU node can burn in a year), so a campaign budget above it bounds nothing; a larger value is refused (AN-37).
 from ...ext.launch import MAX_GPU_CAP_H
-from .. import alpha_investing as ai, image_provenance, samplerkinds, scorers, sealed_eval, signing, trainingref
+from .. import alpha_investing as ai, guards, image_provenance, samplerkinds, scorers, sealed_eval, signing, trainingref
 from ..campaign_rules import (DEFAULT_MAX_CONSECUTIVE_FAILS, DEFAULT_MAX_ROUNDS, HARD_CEILING, RULE as CAMPAIGN_RULE,
                               MAX_FILE_NAME_CHARS, Caps, admit_round, plain_file_name, r_can_fund)
 from ..batch import BatchGenerator, BatchRunner
@@ -140,7 +140,7 @@ from ..limits import MAX_DATA_TEXT
 from ..trust_stages import (KEEPER_SIGNED_BY, MAX_DATA_BYTES, MAX_MARGIN, SCHEMA_POWER, SCHEMA_REPORT,
                             SCHEMA_SEALED_SUMMARY, _registration, custom_kind, registered_base, registered_generator,
                             sampler_schema_sha256, scenario_batch_generators, scenario_generators, scenario_pack_of,
-                            scenario_label_policies, scenario_sampler_schemas, scenario_training_declarations)
+                            scenario_guard_declarations, scenario_label_policies, scenario_sampler_schemas, scenario_training_declarations)
 from . import envcheck, modes, texts
 from . import protocol
 from .protocol import RefusedAfterSpend
@@ -164,7 +164,7 @@ REPORT_SCHEMA_VERSION = sealed_eval.REPORT_SCHEMA_VERSION         # named in `se
 NEW_DATA_FIX = "a new test needs new labelled data"
 PASSED_FIX = "this project passed; write its report"
 MAX_SENTENCE_CHARS = 4000
-CONFIRMED_KEYS = ("scorer", "scorer_params", "direction", "margin")
+CONFIRMED_KEYS = ("scorer", "scorer_params", "direction", "margin", "role", "clause")
 CAMPAIGN_CLAIM_KEYS = ("scorer", "scorer_params", "direction", "round_margin", "closing_margin")
 MAX_REGRESSION_SETS = protocol.MAX_REGRESSION_SETS
 ROUND_STATES = {gates.PASS: "passed", gates.FAIL: "failed", gates.INCONCLUSIVE: "inconclusive",
@@ -2009,11 +2009,89 @@ class KeeperState:
                       "peer_uid": peer_uid}
             if spec.label_free:                      # AN-40: the statement the person was shown, as a hash
                 record["statement_sha256"] = sha256_bytes(spec.label_free_statement.encode("utf-8"))
+            if "role" in values or "clause" in values:           # AN-41: one confirmation per clause
+                record.update(self._clause_confirmation(values, spec, float(margin), sentence))
             for env in self.records(project_id):            # the same confirmation again: the one on record
                 if env.get("kind") == "metric_confirmation" and \
                         {k: v for k, v in env["record"].items() if k != "utc"} == record:
                     return env
             return self._sign_and_append(project_id, "metric_confirmation", {**record, "utc": _utc_now()})
+
+    def _check_guard_confirmations(self, doc: dict, multi: dict, sup_spec: scorers.ScorerSpec, sup_params: dict) -> None:
+        """AN-41 at `register`: each guard clause matches a confirmation of this project by role, name, scorer,
+        parameters, direction and margin, and the superiority confirmation's sentence carries the clause-set sentence the
+        keeper renders from the registered clauses, so the person saw every clause with its role and name."""
+        rows = []
+        for i, (c, ev) in enumerate(zip(multi["clauses"], multi["evaluators"])):
+            spec, params = scorers.spec_for_evaluator(ev)
+            rows.append(("superiority" if i == 0 else "guard", c["name"], spec.what, c["margin"]))
+            if i == 0:
+                continue
+            if not self._confirmed(doc["project_id"], "guard", c["name"], spec, params, c.get("direction"),
+                                   c.get("margin")):
+                raise _problem(guards.RULE, f"registration.clauses[{i}]", f"no confirmation of this project matches the "
+                               f"guard {c['name']!r} by role, name, scorer, parameters, direction and margin (a "
+                               "confirmation of another clause cannot carry it)",
+                               "confirm every clause (`gatedtrain keeper confirm`), then register again")
+        want = texts.clause_set_sentence(rows)
+        if not any(want in str(c.get("sentence", "")) for c in self._confirmed(
+                doc["project_id"], "superiority", "superiority", sup_spec, sup_params,
+                multi["clauses"][0].get("direction"), multi["clauses"][0].get("margin"))):
+            raise _problem(guards.RULE, "registration.clauses", "no confirmation of the superiority clause carries the "
+                           "clause set sentence the keeper renders from the registered clauses, so the person did not "
+                           "see every clause with its role and name", "confirm the metric again (`gatedtrain keeper "
+                           "confirm`), which shows every clause")
+
+    def _check_clause_set_binding(self, doc: dict, reg: dict) -> None:
+        """AN-41: the clause set (roles, names, scorers, parameters, directions, margins) is bound to the sealed set at
+        its first attempt; a registration of any project on that set with another clause set must be `post_hoc` (it then
+        cannot PASS), so a weaker set is not tried in a second project after a failure. Applies when either side has
+        guard clauses; what the bound set is, is not told."""
+        atts = self._attempts(doc["sealed_id"])
+        if not atts:
+            return
+        first = self._attempt_registration(atts[0])["registration"]
+        if not (is_multi(first) or is_multi(reg)) or guards.clause_set(first) == guards.clause_set(reg):
+            return
+        if reg.get("post_hoc") is not True:
+            raise _problem(guards.RULE, "registration", "this sealed set's first attempt bound another clause set "
+                           "(clauses, scorers, parameters, directions, margins); a registration with a different one "
+                           "is post hoc", "register it with post_hoc true (it cannot PASS), or register the bound set")
+
+    @staticmethod
+    def _clause_confirmation(values: dict, spec: scorers.ScorerSpec, margin: float, sentence: str) -> dict:
+        """AN-41: the role and name a confirmation is for. A guard's scorer declares a guard, the name is the one it
+        declares, the margin is within its `max_margin`, and the sentence carries the one the keeper renders from the
+        scorer and the margin (a person who was shown something else confirmed something else)."""
+        role, name = values.get("role"), values.get("clause")
+        if role not in ("superiority", "guard") or not (isinstance(name, str) and guards.NAME_RE.fullmatch(name)):
+            raise _problem(guards.RULE, "values", "a clause confirmation names a role (superiority or guard) and the "
+                           "clause's name", "send `role` and `clause` with the scorer, direction and margin")
+        if role == "superiority":
+            if name != "superiority":
+                raise _problem(guards.RULE, "values.clause", "the superiority clause is named `superiority`",
+                               "name it so")
+            return {"role": role, "clause": name}
+        if spec.guard is None or name != spec.guard["name"]:
+            raise _problem(guards.RULE, "values.clause", f"scorer {spec.name} declares no guard of this name, so it "
+                           "cannot be confirmed as this guard", "confirm the guard the scenario pack declares")
+        if margin > spec.guard["max_margin"]:
+            raise _problem(guards.RULE, "values.margin", f"the guard's margin is above the pack's max_margin of "
+                           f"{spec.guard['max_margin']:g} (the person may only lower it)", "confirm a lower margin")
+        rendered = texts.guard_clause_sentence(name, spec.what, margin, spec.planning_sd)
+        if rendered not in sentence:
+            raise _problem(guards.RULE, "sentence", "the sentence does not carry the guard sentence the keeper renders "
+                           "from the scorer and the margin", "show the person the keeper's sentence for this guard")
+        return {"role": role, "clause": name, "rendered_sha256": sha256_bytes(rendered.encode("utf-8"))}
+
+    def _confirmed(self, project_id: str, role: str, name: str, spec: scorers.ScorerSpec, params: dict,
+                   direction: Any, margin: Any) -> list[dict]:
+        """The project's confirmations of one clause: by role (a record without one is the superiority clause's),
+        name, scorer, parameters, direction and margin (AN-18, AN-41)."""
+        return [c for c in self._confirmations(project_id)
+                if c.get("role", "superiority") == role and c.get("clause", "superiority") == name
+                and c.get("scorer") == spec.name and c.get("scorer_params") == params
+                and c.get("direction") == direction and c.get("margin") == margin]
 
     # ---- registrations (AN-7, AN-8, AN-17, AN-18) -----------------------------------------------------------------
 
@@ -2072,6 +2150,10 @@ class KeeperState:
                            "send a registration built by preregister") from None
         if problems:
             raise Refused(problems)
+        multi = reg if is_multi(reg) else None
+        if multi is not None:                   # AN-41: the superiority clause and its guards
+            reg = self._guard_view(doc, reg, campaign=regression is not None or closing is not None
+                                   or doc.get("enrolment") is not None)
         clause = reg.get("clause")
         if not isinstance(clause, dict):
             raise _problem("AN-7", "registration.clause", "the keeper takes a registration with one clause",
@@ -2132,17 +2214,15 @@ class KeeperState:
                                "margin are not the campaign's confirmed scorer, parameters, direction and round "
                                "margin", "register the campaign's claim (`campaign_status` names the campaign)")
             self._check_deployment(self._sync_rounds(campaign["campaign_id"]), reg)
-        elif not any(c.get("scorer") == spec.name and c.get("scorer_params") == params
-                     and c.get("direction") == clause.get("direction") and c.get("margin") == clause.get("margin")
-                     for c in self._confirmations(doc["project_id"])):
+        elif not self._confirmed(doc["project_id"], "superiority", clause.get("name", "superiority"), spec, params,
+                                 clause.get("direction"), clause.get("margin")):
             raise _problem("AN-18", "registration", "no metric confirmation of this project matches the "
                            "registration's scorer, parameters, direction and margin",
                            "confirm the metric for this project (`gatedtrain keeper confirm`), then register again")
         if rec.get("label_policy") == sealed_eval.LABEL_NONE and regression is None and closing is None \
                 and doc.get("enrolment") is None:      # AN-40: the person's fixed sentence, in the matching record
-            mine = [c for c in self._confirmations(doc["project_id"])
-                    if c.get("scorer") == spec.name and c.get("scorer_params") == params
-                    and c.get("direction") == clause.get("direction") and c.get("margin") == clause.get("margin")]
+            mine = self._confirmed(doc["project_id"], "superiority", clause.get("name", "superiority"), spec, params,
+                                   clause.get("direction"), clause.get("margin"))
             if not any(self._label_free_sentence_ok(c, spec) for c in mine):
                 raise _problem("AN-40", "registration", "the matching metric confirmation does not carry the fixed "
                                "'no ground truth' sentence with the registered scorer's statement; a label-free set "
@@ -2153,14 +2233,19 @@ class KeeperState:
                 and doc.get("enrolment") is None:      # AN-39: the owner saw the agent-chosen values
             want = samplerkinds.clause(reg["sampler"], scenario_sampler_schemas()[kind][1],
                                        (reg.get("clause") or {}).get("eval_seeds") or [])
-            mine = [c for c in self._confirmations(doc["project_id"])
-                    if c.get("scorer") == spec.name and c.get("scorer_params") == params
-                    and c.get("direction") == clause.get("direction") and c.get("margin") == clause.get("margin")]
-            if not any(want in str(c.get("sentence", "")) for c in mine):
+            mine = self._confirmed(doc["project_id"], "superiority", clause.get("name", "superiority"), spec, params,
+                                   clause.get("direction"), clause.get("margin"))
+            # the clause ends in a full stop in the shown sentence (`keeper_confirmation`), so a seed list that is a
+            # prefix of the confirmed one does not match
+            if not any(f"{want}." in str(c.get("sentence", "")) for c in mine):
                 raise _problem("AN-39", "registration", "no matching metric confirmation of this project names the "
                                "registered sampler kind, its determinism, every value and the samples per item; the "
                                "agent chose those values, so the owner must have seen them",
                                "confirm the metric again (`gatedtrain keeper confirm`), which shows the sampler")
+        if regression is None and closing is None and doc.get("enrolment") is None:
+            if multi is not None:                # AN-41: the person confirmed every clause and saw the whole set
+                self._check_guard_confirmations(doc, multi, spec, params)
+            self._check_clause_set_binding(doc, multi or reg)
         sigma = rec["power"].get("sigma")
         if not _num(sigma) or spec.planning_sd > sigma:
             raise _problem("AN-17", "registration.clause.metric",
@@ -2182,6 +2267,90 @@ class KeeperState:
                            "is an amendment (attempts differ only in the candidate)",
                            f"register it with post_hoc true and amends {latest}")
         return digest, spec
+
+    # ---- guard clauses (AN-41) ------------------------------------------------------------------------------------
+
+    def _guard_view(self, doc: dict, reg: dict, *, campaign: bool) -> dict:
+        """AN-41 at `register`: a registration in the `clauses` form holds one superiority clause and one or two guards
+        (`guards.shape_problems`), each clause's evaluator is a scorer the keeper resolves with its own hash, direction
+        and metric, each guard's scorer declares a guard whose name the clause carries and whose `max_margin` the margin
+        does not exceed, the pack's `guards_required` are all registered, `cluster_key` is the pack's (all clauses
+        resample the same clusters, and the keeper refuses a registration without it) with at least `MIN_CLUSTERS`
+        clusters in the sealed set, and there is no `pairing` and no greedy decoding. Returns the single-clause view
+        of the superiority clause, which the remaining checks of `_check_registration` read. A campaign takes none."""
+        def refuse(field: str, message: str, fix: str) -> None:
+            raise _problem(guards.RULE, f"registration.{field}", message, fix)
+        if campaign:
+            refuse("clauses", "a campaign takes no registration with guard clauses", "run the pack as a project")
+        problems = guards.shape_problems(reg)
+        if problems:
+            raise Refused(problems)
+        if "pairing" in reg:
+            refuse("pairing", "a registration with guards sets no pairing: a prediction a scorer cannot score crashes "
+                   "the attempt, the gate library's rule for missing items is not used", "remove `pairing`")
+        if is_greedy(reg.get("sampler")):
+            refuse("sampler.decoding", "greedy decoding keeps the one-clause rule (REG-GREEDY)",
+                   "register sampled decoding, or no guards")
+        evs = reg["evaluators"]
+        if not (isinstance(evs, list) and len(evs) == len(reg["clauses"])):
+            refuse("evaluators", "evaluators lists each clause's scorer, in the clauses' order",
+                   "build the registration with `preregister`")
+        names: list[str] = []
+        for i, (c, ev) in enumerate(zip(reg["clauses"], evs)):
+            found = scorers.spec_for_evaluator(ev) if isinstance(ev, dict) else None
+            f = f"clauses[{i}]"
+            if found is None or c.get("evaluator") != ev.get("id") or ev.get("manifest_hash") != resolved_evaluator_hash(ev):
+                refuse(f"{f}.evaluator", "the clause's evaluator is not a scorer the keeper resolves with that hash",
+                       "register the evaluator entry of a library or pack scorer")
+            spec = found[0]
+            if c.get("metric") != spec.name or c.get("direction") != spec.direction:
+                refuse(f, "the clause's metric and direction are not its scorer's", "register the scorer's own")
+            if i == 0:
+                if c.get("name") != "superiority":
+                    refuse(f"{f}.name", "the superiority clause is named `superiority`", "name it so")
+                continue
+            if spec.guard is None:
+                refuse(f"{f}.evaluator", f"scorer {spec.name} declares no guard, so it cannot be a guard clause "
+                       "(the pack decides which of its scorers protect something)", "use a scorer the pack declares a guard for")
+            if c.get("name") != spec.guard["name"]:
+                refuse(f"{f}.name", "the guard clause does not carry the name its scorer's guard declares",
+                       f"name it {spec.guard['name']!r}")
+            margin = c.get("margin")
+            if not _num(margin) or margin > spec.guard["max_margin"]:
+                refuse(f"{f}.margin", f"the guard's margin is above the pack's max_margin of "
+                       f"{spec.guard['max_margin']:g} for {spec.guard['name']} (the person may only lower it)",
+                       "register a margin at or below the ceiling")
+            names.append(spec.guard["name"])
+        served = registered_generator(reg)
+        decl = scenario_guard_declarations().get(served[0]) if served else None
+        required = decl["guards_required"] if decl else ()
+        missing = [n for n in required if n not in names]
+        if missing:
+            refuse("clauses", f"the pack requires the guard {missing[0]!r} and the registration has none of that name",
+                   "register every guard the pack requires")
+        key = decl["cluster_key"] if decl else None
+        keys = {c.get("cluster_key") for c in reg["clauses"]}
+        if keys != {key}:
+            refuse("clauses[0].cluster_key", "every clause names the pack's cluster_key" if key is not None else
+                   "the pack declares no cluster_key, so no clause names one",
+                   "register the cluster key the pack declares on every clause" if key is not None else
+                   "remove `cluster_key`")
+        if key is not None:
+            seen = set()
+            for item in self._items(doc["sealed_id"]):
+                inp = item["input"]
+                if not (isinstance(inp, dict) and key in inp):
+                    refuse("clauses[0].cluster_key", "a sealed item has no value for the pack's cluster_key",
+                           "take in data that carry the cluster field")
+                seen.add(canonical_json(inp[key]))
+            if len(seen) < guards.MIN_CLUSTERS:
+                refuse("clauses[0].cluster_key", f"the sealed set has {len(seen)} clusters; a registration with guards "
+                       f"needs at least {guards.MIN_CLUSTERS} (resampling fewer clusters gives intervals that are too "
+                       "short in the tail)", "take in data with more speakers, sources or other clusters")
+        return {**{k: v for k, v in reg.items() if k not in ("clauses", "evaluators", "multiplicity", "sigma_pilot")},
+                "clause": reg["clauses"][0], "evaluators": [evs[0]], "multiplicity": {"plan": "single_gate",
+                                                                                      "family": None},
+                "sigma_pilot": reg["sigma_pilot"]["superiority"]}
 
     # ---- label-free items (AN-40) ---------------------------------------------------------------------------------
 
@@ -2752,9 +2921,20 @@ class KeeperState:
             raise _damaged(rel)
         return doc["records"]
 
-    def _write_arm(self, rel: str, model_sha: str, records: list) -> None:
+    def _read_arm_clauses(self, rel: str) -> dict | None:
+        """The guard clauses' records of one arm (AN-41), by clause name; None when there is no such file."""
+        doc = self._read_json(rel, SCHEMA_ARM_RECORDS)
+        if doc is None:
+            return None
+        clauses = doc.get("clauses")
+        if not (isinstance(clauses, dict) and all(isinstance(v, list) for v in clauses.values())):
+            raise _damaged(rel)
+        return clauses
+
+    def _write_arm(self, rel: str, model_sha: str, records: list, clauses: dict | None = None) -> None:
+        extra = {"clauses": clauses} if clauses else {}          # a file without guards is as it was
         self._write_json(rel, {"schema": SCHEMA_ARM_RECORDS, "schema_version": STATE_SCHEMA_VERSION,
-                               "model_ref_sha256": model_sha, "records": records})
+                               "model_ref_sha256": model_sha, "records": records, **extra})
 
     # ---- attempts: checks before the spend ------------------------------------------------------------------------
 
@@ -3074,8 +3254,11 @@ class KeeperState:
         # AN-38: a baseline scored with one asset set or one pack version is never reused with another; a
         # registration without the keys has the key of revision 30
         assets = {k: full[k] for k in ("generator_assets", "environment_sha256") if k in full}
+        if is_multi(full):         # AN-41: the key holds every clause's evaluator and margin
+            assets["clauses"] = [{"name": c["name"], "evaluator": e, "margin": c["margin"], "type": c["type"]}
+                                 for c, e in zip(full["clauses"], full["evaluators"])]
         return sha256_bytes(canonical_json({**ident, "sampler": full.get("sampler"),
-                                            "eval_seeds": (full.get("clause") or {}).get("eval_seeds"),
+                                            "eval_seeds": guards.first_clause(full).get("eval_seeds"),
                                             "evaluator": ev, **assets}))
 
     def _grant(self, project_id: str | None, sealed_id: str, registration_hash: str, base_sha: str, cand_sha: str,
@@ -3126,15 +3309,40 @@ class KeeperState:
         generate = _canonical_output(fn) if fn is not None else None
         set_rel = self._set_rel(att["sealed_id"])
         base_rel = f"{set_rel}/baseline/{_hex(att['baseline_key'])}.json"
+        multi = is_multi(full)
+
+        def arm_records(arm: str, rec: dict) -> tuple[list, dict]:
+            if not multi:
+                return self._score_arm(att, arm, items, generate, rec, full, score, spec, batch), {}
+            both, kept = sealed_eval.clause_scorer(self._clause_scorers(full))     # AN-41: one run, every scorer
+            try:
+                records = self._score_arm(att, arm, items, generate, rec, full, both, spec, batch)
+            except sealed_eval.ClauseScoreCrash:
+                raise Refused([Problem("AN-9", "evaluate", "the attempt crashed: a registered scorer could not "
+                                       "score a prediction", "fix the scorer of the scenario pack")]) from None
+            return records, sealed_eval.clause_records(records, kept)
         if self._read_arm(base_rel) is None:                  # scored once per set and key
-            records = self._score_arm(att, "baseline", items, generate, base_rec, full, score, spec, batch)
-            self._write_arm(base_rel, att["baseline_model_sha256"], records)
+            records, extra = arm_records("baseline", base_rec)
+            self._write_arm(base_rel, att["baseline_model_sha256"], records, *([extra] if extra else []))
         if not keep_copies:
             self._discard_copies(copies / "baseline")
-        records = self._score_arm(att, "candidate", items, generate, cand_rec, full, score, spec, batch)
+        records, extra = arm_records("candidate", cand_rec)
         if not keep_copies:
             self._discard_copies(copies / "candidate")
-        self._write_arm(f"{set_rel}/records/{att['j']:06d}.json", att["candidate_model_sha256"], records)
+        self._write_arm(f"{set_rel}/records/{att['j']:06d}.json", att["candidate_model_sha256"], records,
+                        *([extra] if extra else []))          # a project without guards writes as it always did
+
+    @staticmethod
+    def _clause_scorers(full: dict) -> list[tuple[str, Any, tuple[float, float]]]:
+        """Each clause's name, bound scorer and score range, in the registration's order (AN-41)."""
+        out = []
+        for c, ev in zip(full["clauses"], full["evaluators"]):
+            found = scorers.spec_for_evaluator(ev)
+            if found is None or ev.get("manifest_hash") != resolved_evaluator_hash(ev):
+                raise _problem("AN-8", "registration.evaluators", "a registered evaluator is not the scorer the keeper "
+                               "runs", "register again with the scorers the keeper serves")
+            out.append((c["name"], scorers.bind(*found), found[0].score_range))
+        return out
 
     def _score_arm(self, att: dict, arm: str, items: list[dict], generate: Any, rec: dict, full: dict, score: Any,
                    spec: scorers.ScorerSpec, batch: BatchGenerator | None) -> list:
@@ -3167,6 +3375,8 @@ class KeeperState:
     def _decide(self, att: dict, full: dict, *, missing: bool = False) -> dict:
         """The gate result at the claim's alpha; missing per-item records (a crash, a kill during scoring) make it
         MISSING, and so does `missing` (a campaign-owned attempt found open at a restart)."""
+        if is_multi(full):
+            return self._decide_clauses(att, full, missing=missing)
         alpha = att["grant"]["record"]["alpha"]
         set_rel = self._set_rel(att["sealed_id"])
         evs = full.get("evaluators")
@@ -3190,6 +3400,42 @@ class KeeperState:
         except Exception:                                    # never leave a granted attempt unsettled
             return run(None, None)
 
+    def _decide_clauses(self, att: dict, full: dict, *, missing: bool = False) -> dict:
+        """AN-41: the gate result of a registration with guards: each clause on its own records at the claim's alpha,
+        resampling the pack's clusters, combined by `and`. Missing records make every clause MISSING."""
+        set_rel = self._set_rel(att["sealed_id"])
+        items = self._items(att["sealed_id"])
+        names = [c["name"] for c in full["clauses"]]
+        scorer_list = self._clause_scorers(full)
+        ranges = {n: r for n, _, r in scorer_list}
+        key = guards.first_clause(full).get("cluster_key")
+        clusters = {i: it["input"][key] for i, it in enumerate(items)} if key is not None else None
+        expected = {"baseline": att["baseline_model_sha256"], "candidate": att["candidate_model_sha256"]}
+        base_rel = f"{set_rel}/baseline/{_hex(att['baseline_key'])}.json"
+        cand_rel = f"{set_rel}/records/{att['j']:06d}.json"
+
+        def arms(b: list | None, c: list | None, bx: dict, cx: dict) -> dict:
+            out = {}
+            for i, n in enumerate(names):
+                br, cr = (b, c) if i == 0 else (bx.get(n), cx.get(n))
+                out[n] = ({"records": br or [], "model_ref_sha256": expected["baseline"]},
+                          {"records": cr or [], "model_ref_sha256": expected["candidate"]})
+            return out
+
+        def run(b, c, bx, cx) -> dict:
+            return sealed_eval.decide_clauses(full, arms(b, c, bx, cx), alpha=att["grant"]["record"]["alpha"],
+                                              n_sealed=len(items), expected_models=expected, ranges=ranges,
+                                              clusters=clusters)
+        if missing:
+            return run(None, None, {}, {})
+        base, cand = self._read_arm(base_rel), self._read_arm(cand_rel)
+        if base is None or cand is None:
+            return run(None, None, {}, {})
+        try:
+            return run(base, cand, self._read_arm_clauses(base_rel) or {}, self._read_arm_clauses(cand_rel) or {})
+        except Exception:                                    # never leave a granted attempt unsettled
+            return run(None, None, {}, {})
+
     def _settle(self, att: dict, *, crashed: bool = False) -> dict:
         """Gate the open attempt once, sign the gate record, summary and ledger settle, commit them in the attempt
         file, then append the driver-visible ones to the project's records. Returns the settled attempt. A
@@ -3212,7 +3458,8 @@ class KeeperState:
             "candidate_model_sha256": att["candidate_model_sha256"], "result": gate_result,
             "inference": list(att.get("inference") or []), "utc": utc})
         summary = signing.sign(self.key, "gate_summary", {
-            **ident, "registration_hash": att["registration_hash"], "status": status, "alpha": alpha,
+            **ident, "registration_hash": att["registration_hash"],
+            "status": guards.driver_status(status) if is_multi(full) else status, "alpha": alpha,
             "alpha_spent": row["cost"], "alpha_earned": row["earned"], "wealth_after": row["wealth_after"],
             "post_hoc": post_hoc})
         settle = signing.sign(self.key, "ledger_entry", {"entry": "settle", **ident, **row, "utc": utc})
@@ -4213,6 +4460,13 @@ class KeeperState:
         return {"label": DRIVER_REPORTED, "source": texts.COMPUTE_BACKEND_SOURCE, "rounds": rows,
                 "gpu_seconds": total, "gpu_hours": total / 3600.0}
 
+    @staticmethod
+    def _report_status(status: str, post_hoc: bool, full: dict) -> str:
+        """The report's status: the effective status, and for a registration with guards the one of PASS, NOT_PASSED
+        and CRASHED the driver was told (the clause lines carry the detail)."""
+        shown = sealed_eval.effective_status(status, post_hoc)
+        return guards.driver_status(shown) if is_multi(full) else shown
+
     def _build_report(self, project_id: str, rec: dict, atts: list[dict], mine: list[dict],
                       backend: dict | None = None) -> dict:
         passed = [a for a in mine if a["summary"]["record"]["status"] == gates.PASS]
@@ -4222,7 +4476,7 @@ class KeeperState:
         if reg_record.get("registration") != stored["registration"]:
             raise _damaged(self._registration_rel(project_id, head["registration_hash"]))
         full = stored["registration"]
-        clause = full.get("clause") or {}
+        clause = guards.first_clause(full)
         evs = full.get("evaluators")
         found = scorers.spec_for_evaluator(evs[0] if isinstance(evs, list) and evs and isinstance(evs[0], dict)
                                            else {})
@@ -4246,7 +4500,7 @@ class KeeperState:
                      "utc": a["claim"]["record"]["utc"],
                      "keeper_mode": a["claim"]["record"].get("keeper_mode", keeper_mode)} for a in mine]
         return {"schema": SCHEMA_REPORT, "schema_version": REPORT_SCHEMA_VERSION,
-                "status": sealed_eval.effective_status(gate["status"], registration["post_hoc"]),
+                "status": self._report_status(gate["status"], registration["post_hoc"], full),
                 "metric": {"scorer": clause.get("metric"), "unit": found[0].unit},
                 "n_sealed": power["n_sealed"],
                 "registration": registration,

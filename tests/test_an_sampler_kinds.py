@@ -347,7 +347,7 @@ class KeeperHarness(unittest.TestCase):
         self.confirm_sampling(sampler, seeds)
         return doc
 
-    def confirm_sampling(self, sampler: dict, seeds, *, with_clause: bool = True) -> None:
+    def confirm_sampling(self, sampler: dict, seeds, *, with_clause: bool = True, margin: float = 0.05) -> None:
         """The owner's confirmation for this project: with the keeper's clause for the sampler, as `keeper confirm`
         shows it (AN-39)."""
         kind = sampler.get("kind")
@@ -359,7 +359,7 @@ class KeeperHarness(unittest.TestCase):
         except (KeyError, TypeError):             # an unknown kind or a missing key: register refuses it before this
             return
         sentence = "I will count exact matches" + (f"; {clause}." if with_clause else ".")
-        args = confirm_args()
+        args = confirm_args(margin=margin)
         args.pop("sentence")
         self.state.confirm_metric(self.pid, args, sentence, os.getuid())
 
@@ -547,6 +547,20 @@ class ConfirmationTest(KeeperHarness):
         self.confirm_sampling(SAMPLER_OK, (11,))                               # one sample, not two
         self.refused_conf(self.reg_without_confirming())
 
+    def test_a_prefix_of_the_confirmed_seed_list_does_not_count(self):
+        """The clause is matched as a whole, so a seed list that is a prefix of the confirmed one (11, 1
+        against 11, 12; 12 against 1234) is not what the owner saw."""
+        self.confirm_sampling(SAMPLER_OK, (11, 12))
+        self.refused_conf(self.reg_without_confirming(seeds=(11, 1)))
+        self.confirm_sampling(SAMPLER_OK, (1234,))
+        self.refused_conf(self.reg_without_confirming(seeds=(12,)))
+
+    def test_the_clause_in_a_confirmation_of_another_margin_does_not_count(self):
+        """The confirmation that shows the clause must be the one that matches the registration."""
+        self.confirm_sampling(SAMPLER_OK, (11, 12), with_clause=False)                 # margin 0.05, no clause
+        self.confirm_sampling(SAMPLER_OK, (11, 12), margin=0.10)                       # the clause, another margin
+        self.refused_conf(self.reg_without_confirming())
+
     def test_the_exact_clause_registers(self):
         self.confirm_sampling(SAMPLER_OK, (11, 12))
         self.state.register(self.pid, self.reg_without_confirming())
@@ -581,6 +595,71 @@ class ConfirmationTest(KeeperHarness):
         self.assertEqual(clause, trust_stages.sampler_clause(SAMPLER_OK, trust_stages.scenario_sampler_schemas()
                                                               ["diffusion"][1], [11, 12]))
         self.assertIn("steps 30", clause)
+
+    def _deployment_row(self, proj, sampler, seeds, attempt):
+        dep = {"schema": trust_stages.SCHEMA_DEPLOYMENT, "schema_version": 1, "sampler": dict(sampler),
+               "eval_seeds": list(seeds)}
+        ref = proj.write_artifact("choose", f"deployment{attempt}", dep, trust_stages.SCHEMA_DEPLOYMENT)
+        proj.append_attempt({"stage": "choose", "attempt": attempt, "key": f"k{attempt}", "event": "done",
+                             "outputs": {"deployment": {"stage": ref.stage, "name": ref.name, "schema": ref.schema,
+                                                        "sha256": ref.sha256, "path": ref.path}}})
+
+    def _confirm_command(self, proj):
+        """Run `gatedtrain keeper confirm --yes` in process with the keeper stubbed; return the sentence handed to it."""
+        from unittest import mock
+        from gatedtrain import cli
+        from gatedtrain.ainative.keeper import modes
+        seen = {}
+
+        class _Trust:
+            keeper_mode = modes.SAME_USER
+
+            def __init__(self, project):
+                pass
+
+            def sealed_summary(self):
+                return {"n": 40}
+
+            def confirm_metric(self, values, sentence):
+                seen["sentence"] = sentence
+                return {"payload": {}, "signature": "s"}
+        decision = tmpdir(self) / "decision.json"
+        decision.write_text(json.dumps({"metric_confirmed": True, "scorer": "exact_match", "margin": 0.05}))
+        args = SimpleNamespace(root=str(proj.root), decision=str(decision), yes=True, json=True, command="keeper confirm")
+        with mock.patch("gatedtrain.ainative.keeper_trust.KeeperTrust", _Trust), \
+                mock.patch("gatedtrain.ainative.signing.envelope_sha256", lambda env: "0" * 64), \
+                mock.patch("sys.stdout"):
+            code = cli.cmd_keeper_confirm(args)
+        self.assertEqual(code, 0)
+        return seen["sentence"]
+
+    def test_the_keeper_confirm_command_hands_the_clause_to_the_keeper(self):
+        """The command itself (not the helper) records a sentence that carries the project's clause."""
+        from gatedtrain.ainative import project as project_mod
+        d = tmpdir(self)
+        data = d / "d.jsonl"
+        data.write_bytes(b'{"input": "a", "label": "x"}\n')
+        proj = project_mod.create_project(d / "p", goal="g", data=data, pipeline="p.yaml",
+                                          budget={"gpu_hours": 1, "llm_usd": 0})
+        self._deployment_row(proj, SAMPLER_OK, [11, 12], 1)
+        want = trust_stages.sampler_clause(SAMPLER_OK, trust_stages.scenario_sampler_schemas()["diffusion"][1],
+                                           [11, 12])
+        self.assertIn(f"{want}.", self._confirm_command(proj))
+
+    def test_the_clause_is_that_of_the_last_deployment(self):
+        """With two deployment records the owner is shown the latest one, the one that gets registered."""
+        from gatedtrain.ainative import project as project_mod
+        d = tmpdir(self)
+        data = d / "d.jsonl"
+        data.write_bytes(b'{"input": "a", "label": "x"}\n')
+        proj = project_mod.create_project(d / "p", goal="g", data=data, pipeline="p.yaml",
+                                          budget={"gpu_hours": 1, "llm_usd": 0})
+        self._deployment_row(proj, {**SAMPLER_OK, "steps": 5}, [11], 1)
+        self._deployment_row(proj, SAMPLER_OK, [11, 12], 2)
+        clause = trust_stages.sampling_clause_of_project(proj)
+        self.assertIn("steps 30", clause)
+        self.assertIn("seeds 11, 12", clause)
+        self.assertIn(clause, self._confirm_command(proj))
 
     def test_a_pack_b_generator_cannot_run_under_pack_as_kind(self):
         """The generator must be a batch generator of the pack that declares the kind."""

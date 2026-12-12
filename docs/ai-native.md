@@ -564,6 +564,23 @@ a same-user keeper the setting is made by the account the agent runs as, so it h
 the person's confirmation is likewise recorded as coming from the owner's uid (AN-18). A campaign and the in-process
 backend refuse label-free sets. The report's qualifier and limit come with report schema 4.
 
+**Guard clauses (AN-41, design revision 31).** Under the keeper a registration may
+hold one superiority clause and one or two guard clauses in the `clauses` form with `multiplicity: {plan:
+all_clauses_must_pass}`; a guard is a blocking non-inferiority clause with its own name, scorer and margin. The scenario
+pack declares each guard it offers on the scorer's entry (`guard: {name, protects, max_margin}`, hashed with the scorer),
+may declare `guards_required`, and declares `cluster_key` (a field of its items). `register` refuses a guard whose scorer
+declares none, a margin above `max_margin`, a missing required guard, a registration without the pack's `cluster_key` or
+with fewer than 30 clusters in the sealed set, `pairing`, greedy decoding, a campaign, a second superiority clause, an
+equivalence clause and a third guard. `evaluate` runs the generator once per arm and scores the same predictions with
+each clause's scorer; the gate tests each clause at the attempt's alpha, resampling the pack's clusters, and combines the
+results by `and`; one attempt spends alpha once and a PASS earns the payout once. A prediction that any scorer cannot score
+crashes the attempt and costs the alpha. Each clause is confirmed by the person on its own record (`role`, `clause`): a guard's
+confirmation carries the sentence the keeper renders from the scorer and the margin, the superiority confirmation carries
+the sentence that names every clause with its role and name, and the keeper refuses a registration whose clause is not
+matched by role, name, scorer, parameters, direction and margin. The clause set is bound to the sealed set at its first
+attempt: another clause set on a second project of that set must be `post_hoc`. The planning figures follow in a later
+commit.
+
 ### Trainer images and the image lock
 
 gatedtrain names a container image by a logical name (`nemo-rl/tierb`, `nemo-rl/tierb-uid1000`,

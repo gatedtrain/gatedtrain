@@ -40,7 +40,7 @@ DIRECTION = "higher_is_better"
 PLANNING_SD_BOUND = math.sqrt(0.5)
 LIBRARY_SOURCE = "library"
 PACK_KEYS = frozenset({"id", "fn", "code_sha256", "planning_sd", "direction", "range", "what", "unit"})
-PACK_OPTIONAL_KEYS = frozenset({"label_ok", "label_free", "label_free_statement"})
+PACK_OPTIONAL_KEYS = frozenset({"label_ok", "label_free", "label_free_statement", "guard", "resolution"})
 MAX_LABEL_FREE_STATEMENT = 500          # AN-40: the statement is one printable line of at most this many characters
 
 
@@ -63,6 +63,8 @@ class ScorerSpec:
     source: str
     label_free: bool = False                       # AN-40: usable on label-free items (a pack scorer's declaration)
     label_free_statement: str | None = None        # AN-40: what the scorer measures, in the pack's words
+    guard: Any = None                              # AN-41: `{name, protects, max_margin}` when the pack offers it as a guard
+    resolution: float | None = None                # AN-41: the step of a scorer on integer predictions
 
 
 def _lib(name: str, fn: Callable[..., float], module: Any, label_ok: Callable[[Any], bool], what: str, unit: str,
@@ -137,8 +139,13 @@ def bind(spec: ScorerSpec, params: dict) -> Callable[[Any, Any], float]:
 
 
 def manifest_document(spec: ScorerSpec, params: dict) -> dict:
-    return {"evaluator": spec.evaluator_id, "scorer": spec.name, "direction": spec.direction, "version": 1,
-            "params": _params(spec, params), "code": {f.name: file_sha256(f) for f in spec.code_files}}
+    doc = {"evaluator": spec.evaluator_id, "scorer": spec.name, "direction": spec.direction, "version": 1,
+           "params": _params(spec, params), "code": {f.name: file_sha256(f) for f in spec.code_files}}
+    if spec.guard is not None:                    # AN-41: the guard entry is hashed with the scorer (absent: unchanged)
+        doc["guard"] = dict(spec.guard)
+    if spec.resolution is not None:
+        doc["resolution"] = spec.resolution
+    return doc
 
 
 def manifest_hash(spec: ScorerSpec | None = None, params: dict | None = None) -> str:
@@ -225,8 +232,19 @@ def _pack_spec(name: str, pack: str, decl: Mapping) -> ScorerSpec:
     elif statement is not None or "label_free_statement" in decl:
         raise _refuse(f"{field}.label_free_statement", "a statement goes with `label_free: true` only",
                       "remove the statement, or declare label_free: true")
+    from .. import guards as guards_mod          # lazy: one rule for the guard entry (AN-41)
+    guard = resolution = None
+    try:
+        if "guard" in decl:
+            guard = guards_mod.read_guard(f"{field}.guard", decl["guard"])
+        if "resolution" in decl:
+            resolution = guards_mod.read_resolution(f"{field}.resolution", decl["resolution"])
+    except ValueError as exc:
+        raise _refuse(field, str(exc), "declare guard {name, protects, max_margin} and a positive resolution, or "
+                      "leave them out")
     return ScorerSpec(name, sid, fn, decl["direction"], float(sd), (float(rng[0]), float(rng[1])), decl["what"],
-                      decl["unit"], {}, label_ok, (Path(src).resolve(),), pack, free, statement if free else None)
+                      decl["unit"], {}, label_ok, (Path(src).resolve(),), pack, free, statement if free else None,
+                      guard, resolution)
 
 
 def resolve(name: str) -> ScorerSpec:
