@@ -6,6 +6,37 @@ each rule to its tests.
 
 ## Unreleased
 
+- Setup and end-to-end fixes for the baseline asset (AN-38, AN-40): `gatedtrain setup keeper`
+  (both modes) takes `--asset-lock FILE` and `--asset-dir DIR` and prints them into the unit's `ExecStart=`, and the layout
+  file has the keys `inference.asset_lock` and `inference.asset_dir` (flag over file over default, as for the eval trees);
+  the pair comes together or not at all, needs `--inference-image`, and each path is a plain absolute path a unit and a
+  docker mount can carry; without them the unit is unchanged. `setup host` does not print them (its drop-in builds its own
+  eval trees; the keeper owner adds the pair with `setup keeper`). `gatedtrain setup keeper --allow-label-free PACK`
+  (repeatable) and the layout key `keeper.allow_label_free` print the label-free allowance into `ExecStart=` for both modes;
+  one validator serves `keeper serve`, the command and the layout. `preregister` refused every `baseline_asset`
+  registration right after the keeper signed it ("the registered base model is not the base model input"): it compared the
+  registered base, the asset's manifest hash, with the hash of the base model input; it now uses `baseline_is_registered`,
+  the rule `evaluate_sealed` already used. The driver refused the keeper's own signed claim of a `baseline_asset` attempt
+  after alpha was granted, because it compared the claim's baseline identity with the baseline reference's hash;
+  `KeeperTrust.evaluate` takes the baseline's identity, which `evaluate_sealed` already computed for the receipts. Tests:
+  `tests/test_an_asset_setup.py`, `tests/test_an_allow_label_free_setup.py`, `tests/test_an_baseline_asset_e2e.py`.
+- Report schema 4 (design revision 31): a project that registered generator assets, a sampler kind, label-free items,
+  guard clauses or training data by reference gets a `schema_version` 4 report that lists them with the headline
+  qualifiers "(no ground truth)", "(training data not verified by the keeper)" and "(public items)", the known limits
+  `label_free`, `public_items`, `sampled_draws`, `seed_free`, `overlap`, `training_data`, `guard_noninferiority` (and
+  `guard_visibility`, `guard_intervals`), each guard clause's result and the planning figures, and the guard project's
+  headline; every other project keeps its version 3 report byte for byte (the golden check: a plain single-clause project
+  through the real in-process keeper gives the same 7,737 bytes as 0.8.1). `verify` accepts versions 3 and 4 and refuses a
+  version 3 report of a project whose signed registration used a capability. The signed `guard_intervals` limit says that the
+  interval is a percentile or BCa bootstrap interval and that the level of the conjunction can exceed alpha_j; a later change
+  of this series replaces the interval. Tests: `tests/test_an_report4.py`.
+- Baseline from a base-weights asset (AN-38, design revision 32): `evaluate` runs the baseline arm of a `baseline_asset`
+  registration with an empty, read-only, keeper-owned `/in/model` and the asset at `/assets/<name>`; the baseline's identity
+  in the claim, the run records and the baseline cache key is the asset's manifest hash, and a baseline that lists files is
+  refused before the grant. `evaluate_sealed` no longer requires the base model reference to hash to the registered base for
+  such a registration. Known limit: the arm was run in tests with an empty read-only model directory and a fake runtime, not
+  with a real container. Tests: `tests/test_an_assets.py`.
+
 - Guard clauses, driver side and planning (AN-41): a `preregister` decision may name `guards` (`{scorer, margin}`; the name
   is the scorer's pack-declared one, the margin is within `max_margin`, the pack's `guards_required` must be named, keeper
   only); `gatedtrain keeper confirm` shows and takes one confirmation per clause and records them only after every one is
