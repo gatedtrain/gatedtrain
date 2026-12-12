@@ -54,7 +54,7 @@ from .. import ANALYSIS_CODE_VERSION, gates
 from ..canonical import sha256_bytes
 from ..errors import Problem, Refused
 from ..registration import check_contents, resolved_evaluator_hash
-from . import alpha_investing, guards, image_provenance, samplerkinds, scorers, sealed_eval, signing, trainingref
+from . import alpha_investing, guards, image_provenance, report4, samplerkinds, scorers, sealed_eval, signing, trainingref
 from .batch import BatchGenerator
 from .keeper import modes, texts as keeper_texts
 from .project import ArtifactRef, Project, _refuse_links, _utc_now, _write_atomic
@@ -639,6 +639,19 @@ def registered_base(full: dict) -> str | None:
     return h if isinstance(h, str) else None
 
 
+def baseline_identity(full: dict, reference_sha: str) -> str:
+    """AN-38: the baseline's identity in the receipts and the keeper's claim: the `base_weights` asset's manifest hash when
+    the registration names a `baseline_asset` (the registered base model), else the base model reference's own hash."""
+    return registered_base(full) if full.get("baseline_asset") is not None else reference_sha
+
+
+def baseline_is_registered(full: dict, reference_sha: str) -> bool:
+    """Whether the baseline reference is the registered base model: its hash equals the registered one, or the base model
+    is an asset (then the reference is the generator's record of it, which lists no files, and the asset's manifest is
+    the base; the keeper refuses a baseline that lists files)."""
+    return full.get("baseline_asset") is not None or reference_sha == registered_base(full)
+
+
 def _registration(v: dict, item_set_hash: str, dep: dict, base_sha: str, served: tuple[str, str] | None = None,
                   evaluator: dict | None = None, signed_by: str = "prototype-unsigned", *,
                   clause: dict | None = None, generator_assets: dict | None = None,
@@ -852,7 +865,7 @@ class Preregister:
                 ev.get("manifest_hash") != resolved_evaluator_hash(ev):
             bad("registration.evaluators[0].manifest_hash",
                 "the registered evaluator hash is not the one the library resolves for the scorer")
-        if registered_base(full) != ctx.inputs["base_model"].sha256:
+        if not baseline_is_registered(full, ctx.inputs["base_model"].sha256):      # an asset base is its manifest hash (AN-38)
             bad("registration.base_model", "the registered base model is not the base model input")
         if bool(full.get("post_hoc", False)) != out.get("post_hoc"):
             bad("registration.post_hoc", "the output record and the registration disagree on post_hoc")
@@ -1227,7 +1240,7 @@ class EvaluateSealed:
         item_set = full["eval_distribution"]["item_set_hash"]
         sealed = SealedRef(item_set)
         base_ref, cand_ref = ctx.inputs["baseline_model"], ctx.inputs["candidate_model"]
-        if base_ref.sha256 != registered_base(full):
+        if not baseline_is_registered(full, base_ref.sha256):
             raise _refuse("AN-8", "inputs.baseline_model", "the baseline is not the base model that was registered",
                           "wire baseline_model from the stage that produced the registered base model")
         if cand_ref.sha256 == base_ref.sha256:
@@ -1241,7 +1254,7 @@ class EvaluateSealed:
             raise _refuse("AN-8", "registration.base_model", "the registration names no scenario pack and generator",
                           "register again with preregister, with a base model whose `generator` a scenario pack serves")
         if _keeper(ctx):
-            return self._run_keeper(ctx, reg, served[1], item_set)
+            return self._run_keeper(ctx, reg, served[1], item_set, baseline_identity(full, base_ref.sha256))
         if served[1] in scenario_batch_generators():
             # AN-8 (revision 25): a batch generator runs only in the keeper's inference container. Refused here,
             # before the claim, so the project's one sealed scoring is not used up.
@@ -1291,9 +1304,11 @@ class EvaluateSealed:
                                                                 SCHEMA_SEALED_RECORDS)
         return out
 
-    def _run_keeper(self, ctx: StageContext, reg: dict, generator: str, item_set: str) -> dict[str, ArtifactRef]:
+    def _run_keeper(self, ctx: StageContext, reg: dict, generator: str, item_set: str,
+                    baseline_sha: str | None = None) -> dict[str, ArtifactRef]:
         """One sealed attempt in the keeper (AN-8, AN-15): it spends alpha, signs the claim and scores; the project
-        gets a receipt per arm that names the claim, never a record."""
+        gets a receipt per arm that names the claim, never a record. `baseline_sha` (AN-38): the baseline's identity
+        when it is not the reference's own hash (a `baseline_asset` registration: the asset's manifest hash)."""
         models: dict[str, tuple[dict, str]] = {}
         for arm in ("baseline", "candidate"):
             ref = ctx.inputs[f"{arm}_model"]
@@ -1305,13 +1320,14 @@ class EvaluateSealed:
                               f"the {arm} model names the generator {model.get('generator')!r}, not the registered "
                               f"{generator!r}", "both models must be served by the registered generator")
             models[arm] = (model, ref.sha256)
-        claim = ctx.trust.evaluate(reg["hash"], models["baseline"], models["candidate"])
+        claim = ctx.trust.evaluate(reg["hash"], models["baseline"], models["candidate"], baseline_identity=baseline_sha)
         env = ctx.trust.receipt("claim", attempt_id=claim["attempt_id"])
         out: dict[str, ArtifactRef] = {}
         for arm in ("baseline", "candidate"):
             doc = {**_meta(SCHEMA_SEALED_RECORDS, KEEPER_SCHEMA_VERSION), "arm": arm, "held_by": "keeper",
                    "attempt_id": claim["attempt_id"], "registration_hash": reg["hash"], "item_set_hash": item_set,
-                   "model_ref_sha256": models[arm][1], "claim_sha256": signing.envelope_sha256(env)}
+                   "model_ref_sha256": baseline_sha if arm == "baseline" and baseline_sha else models[arm][1],
+                   "claim_sha256": signing.envelope_sha256(env)}
             out[f"{arm}_records"] = ctx.project.write_artifact(ctx.stage or self.name, f"{arm}_records", doc,
                                                                 SCHEMA_SEALED_RECORDS)
         return out
@@ -1541,7 +1557,12 @@ def _render_head(report: dict) -> list[str]:
     """The lines every report version shares: headline, effect, registration and power."""
     reg, gate, power, shown = report["registration"], report["gate_result"], report["power"], report["display"]
     status = _effective_status(report["status"], reg["post_hoc"])
-    lines = [_headline(report["status"], reg["post_hoc"]), ""]
+    if report.get(report4.GUARDS) is not None and not reg["post_hoc"]:          # AN-41: the clauses' own headline
+        first = report4.guard_headline(report)
+    else:
+        first = _headline(report["status"], reg["post_hoc"])
+    quals = " ".join(q["text"] for q in report.get("qualifiers") or [])         # AN-40, AN-42 (schema 4)
+    lines = [f"{first} {quals}" if quals else first, ""]
     if reg["post_hoc"]:
         lines += ["The registration was amended after training started, so this result is post hoc and is not a "
                   "confirmed gain.", ""]
@@ -1576,7 +1597,7 @@ def _render_keeper(report: dict) -> list[str]:
     rule = report["alpha_rule"]
     ledger = {row["attempt_id"]: row for row in report["ledger"]}
     lines = ["", "## Sealed attempts of this project"]
-    v3 = report.get("schema_version") == sealed_eval.REPORT_SCHEMA_VERSION              # AN-27: the attempt's keeper mode
+    v3 = report.get("schema_version") in sealed_eval.MODE_REPORT_VERSIONS               # AN-27: the attempt's keeper mode
     for a in report["attempts"]:
         row = ledger.get(a["attempt_id"], {})
         lines.append(f"- attempt {a['attempt_id']} (j = {a['j']}) at {a['utc']}: status {a['status']}, alpha "
@@ -1607,7 +1628,7 @@ def _render_keeper(report: dict) -> list[str]:
             lines += image_provenance.render_lines(b.get("images") or [])         # IMG-7
             if b.get("images"):
                 lines.append(f"- {keeper_texts.LIMIT_IMAGES_NOT_OBSERVED}")
-    return lines
+    return lines + report4.render_sections(report)                                 # schema 4: empty for a version 3
 
 
 def _mode_head(report: dict, lines: list[str]) -> list[str]:
@@ -1629,7 +1650,7 @@ def render_markdown(report: dict) -> str:
     `schema_version` 2 (the keeper's) lists every attempt with alpha spent and earned, the alpha rule and the key
     fingerprint; version 1 renders as in step 1."""
     lines = _render_head(report)
-    if report.get("schema_version") == sealed_eval.REPORT_SCHEMA_VERSION:
+    if report.get("schema_version") in sealed_eval.MODE_REPORT_VERSIONS:
         lines = _mode_head(report, lines)
     if report.get("schema_version") in KEEPER_REPORT_VERSIONS:
         lines += _render_keeper(report)
@@ -1766,7 +1787,8 @@ class Report:
             if env is None or env["record"] != report:
                 problems.append(Problem("AN-10", "report", "report.json is not the report the keeper signed",
                                         "rerun report; do not edit report.json"))
-            want = keeper_texts.known_limits(ctx.trust.sealed_guarantee, len(report.get("ledger") or []))
+            want = keeper_texts.known_limits(ctx.trust.sealed_guarantee, len(report.get("ledger") or [])) \
+                + report4.limits(report)
         else:
             want = known_limits(ctx.trust.sealed_guarantee, report.get("attempts") or [])
         if report.get("sealed_guarantee") != ctx.trust.sealed_guarantee or not isinstance(limits, list) or \

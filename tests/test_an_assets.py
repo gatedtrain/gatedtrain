@@ -17,6 +17,8 @@ import os
 import re
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -558,7 +560,7 @@ class RegistrationTest(unittest.TestCase):
         self.sock = docker_socket(self.tmp)
         self.assets = self.tmp / "assets"
         self.ocr = make_asset(self.assets, "ocr")
-        self.base = make_asset(self.assets, "base", {"w.safetensors": b"s" * 32})
+        self.base = make_asset(self.assets, "base", {"w.safetensors": b"s" * 32, "table.json": b"{}"})
         self.lock = write_lock(self.tmp / "lock" / "assets.json", [entry("ocr", "evaluator_model", self.ocr),
                                                                   entry("base", "base_weights", self.base)])
         self.gen = dataclasses.replace(pack.BATCH, assets=self.NAMES)
@@ -763,14 +765,112 @@ class RegistrationTest(unittest.TestCase):
                              {"baseline_model_sha256": self.base_sha, "sampler": plain.get("sampler"),
                               "eval_seeds": plain["clause"].get("eval_seeds"), "evaluator": ev})))   # as in 0.8.1
 
-    def test_a_baseline_asset_registration_cannot_be_evaluated_yet(self):
+    # -- the baseline arm from a base_weights asset (design 05 §18.13.1, revision 32) --------------------------------------
+
+    def baseline_asset_project(self):
+        """A registration whose base model is the `base` asset; a handler that records what each container was given and
+        answers the baseline arm from `/assets/base/table.json` (the generator reads base weights from the asset and
+        applies the candidate's files on top when `/in/model` holds any)."""
+        import stat as stat_mod
         from test_an_keeper_inference import inject_batch
         gen = dataclasses.replace(pack.BATCH, assets=("base",), baseline_asset="base")
         inject_batch(self, gen)
+        self.seen = []
+
+        def handler(spec, host_path):
+            mounts = {m.container: m for m in spec.mounts}
+            model = Path(host_path("/in/model"))
+            st = model.stat()
+            self.seen.append({"files": sorted(os.listdir(model)), "mode": stat_mod.S_IMODE(st.st_mode),
+                              "uid": st.st_uid, "read_only": mounts["/in/model"].read_only,
+                              "assets": sorted(c for c in mounts if c.startswith("/assets/")),
+                              "argv": list(spec.argv)})
+            table_dir = model
+            if not (model / "table.json").exists():                    # the baseline arm: the base weights
+                table_dir = Path(host_path("/assets/base"))
+            argv = [sys.executable, str(pack.BATCH.script), "--items", str(host_path("/in/items.jsonl")),
+                    "--sampler", str(host_path("/in/sampler.json")), "--model", str(table_dir),
+                    "--out", str(host_path("/out"))]
+            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+            sys.stdout.write(proc.stdout.decode("utf-8", "replace"))
+            self.seen[-1]["log"] = proc.stdout.decode("utf-8", "replace")
+            return proc.returncode
+        self.rt.handlers[IMAGE] = handler
         m = manifest(self.base)
         self.base_sha = m
         h = self.state.register(self.pid, self.registration(generator_assets={"base": m}, baseline_asset="base"))["hash"]
-        self.refused_evaluate(h, "baseline arm from a base_weights asset")
+        return h, m
+
+    def baseline_arm(self, **kw) -> dict:
+        """The baseline arm of a baseline_asset registration: a model record that lists no files."""
+        return arm({**self.model([], "base"), **kw})
+
+    def test_a_baseline_asset_runs_the_baseline_from_an_empty_model_directory(self):
+        h, m = self.baseline_asset_project()
+        att = self.state.evaluate(self.pid, h, self.baseline_arm(), arm(self.candidate()))
+        base_run, cand_run = self.seen
+        self.assertEqual(base_run["files"], [])                         # an empty directory, nothing copied for it
+        self.assertTrue(base_run["read_only"])
+        self.assertEqual(base_run["uid"], os.getuid())                   # keeper-owned
+        self.assertEqual(base_run["mode"] & 0o222, 0)                    # nobody can write to it
+        self.assertEqual(cand_run["files"], ["table.json"])             # the keeper's copy of the candidate's files
+        self.assertEqual(base_run["assets"], ["/assets/base"])           # every arm sees the declared assets
+        self.assertEqual(cand_run["assets"], ["/assets/base"])
+        self.assertEqual(base_run["argv"][1:], cand_run["argv"][1:])     # the command line names no arm
+        self.assertEqual(att["claim"]["record"]["baseline_model_sha256"], m)     # the asset's hash is the baseline
+        g = self.state.gate(self.pid, att["attempt_id"])
+        self.assertEqual(g["summary"]["record"]["status"], "PASS")
+
+    def test_the_baseline_cache_key_and_the_run_record_carry_the_assets_manifest(self):
+        h, m = self.baseline_asset_project()
+        att = self.state.evaluate(self.pid, h, self.baseline_arm(), arm(self.candidate()))
+        full = self.state._stored_registration(self.pid, h)["registration"]
+        self.state.gate(self.pid, att["attempt_id"])
+        f = next((self.dir / "sets").rglob("attempts/000001.json"))
+        stored = json.loads(f.read_text())
+        self.assertEqual(stored["baseline_key"], self.state._baseline_key(m, full, full["evaluators"][0]))
+        rows = stored["gate_record"]["record"]["inference"]
+        self.assertEqual({r["assets"]["base"] for r in rows}, {m})
+
+    def test_the_baseline_is_the_asset_whatever_record_the_driver_sends(self):
+        h, m = self.baseline_asset_project()
+        a = self.state.evaluate(self.pid, h, self.baseline_arm(label="one"), arm(self.candidate()))
+        self.assertEqual(a["claim"]["record"]["baseline_model_sha256"], m)
+
+    def test_a_baseline_that_lists_files_is_refused_before_the_grant(self):
+        h, m = self.baseline_asset_project()
+        before = self.state.alpha(self.pid)
+        with self.assertRaises(Refused) as cm:
+            self.state.evaluate(self.pid, h, arm(self.base_model), arm(self.candidate()))   # lists a table.json
+        self.assertNotIsInstance(cm.exception, RefusedAfterSpend)
+        p = cm.exception.problems[0]
+        self.assertEqual(p.rule, "AN-8")
+        self.assertIn("baseline", p.field)
+        self.assertEqual(self.state.alpha(self.pid), before)
+        self.assertEqual(self.rt.runs, [])
+
+    def test_a_candidate_must_still_list_model_files(self):
+        h, m = self.baseline_asset_project()
+        with self.assertRaises(Refused) as cm:
+            self.state.evaluate(self.pid, h, self.baseline_arm(), self.baseline_arm(label="cand"))
+        self.assertEqual(cm.exception.problems[0].rule, "AN-8")
+        self.assertIn("candidate", cm.exception.problems[0].field)
+        self.assertEqual(self.rt.runs, [])
+
+    def test_a_record_cannot_name_the_empty_directory_for_another_arm(self):
+        """The keeper's marker is the keeper's: a record that carries it is not a way to give a candidate no files."""
+        h, m = self.baseline_asset_project()
+        forged = arm({**self.model([], "cand"), "empty_model_dir": str(self.out)})
+        with self.assertRaises(Refused):
+            self.state.evaluate(self.pid, h, self.baseline_arm(), forged)
+        self.assertEqual(self.rt.runs, [])
+
+    def test_a_registration_without_a_baseline_asset_still_needs_a_baseline_with_files(self):
+        h = self.register()
+        with self.assertRaises(Refused) as cm:
+            self.state.evaluate(self.pid, h, self.baseline_arm(), arm(self.candidate()))
+        self.assertIn(cm.exception.problems[0].rule, ("AN-8",))
+        self.assertEqual(self.rt.runs, [])
 
     # -- the read-only keeper op --------------------------------------------------------------------------------------
 
@@ -876,6 +976,53 @@ class CapabilityHashesTest(unittest.TestCase):
         self.assertEqual(cm.exception.problems[0].rule, "AN-39")
         with self.assertRaises(Refused):
             trust_stages.capability_registration(ctx, pack.BATCH, {"kind": "ghost"}, "sha256:" + "b" * 64)
+
+
+class BaselineAssetDriverTest(unittest.TestCase):
+    """The driver's side of a `baseline_asset` registration: the base model is the asset, not the base model reference's
+    file, so `evaluate_sealed` does not require the reference to hash to the registered base, and the receipts name the
+    asset's manifest hash as the baseline's identity (the keeper's claim does)."""
+
+    ASSET = "sha256:" + "a" * 64
+    REF = "sha256:" + "b" * 64
+
+    def full(self, **kw):
+        return {"base_model": {"model_ref_sha256": self.ASSET}, **kw}
+
+    def test_the_identity_is_the_assets_manifest_for_a_baseline_asset_and_the_reference_otherwise(self):
+        self.assertEqual(trust_stages.baseline_identity(self.full(baseline_asset="base"), self.REF), self.ASSET)
+        self.assertEqual(trust_stages.baseline_identity(self.full(), self.ASSET), self.ASSET)
+
+    def test_a_reference_that_is_not_the_registered_base_is_refused_unless_the_base_is_an_asset(self):
+        self.assertTrue(trust_stages.baseline_is_registered(self.full(baseline_asset="base"), self.REF))
+        self.assertTrue(trust_stages.baseline_is_registered(self.full(), self.ASSET))
+        self.assertFalse(trust_stages.baseline_is_registered(self.full(), self.REF))
+
+    def test_the_receipt_of_the_baseline_names_the_assets_manifest(self):
+        asked = {}
+
+        class Trust:
+            mode = "keeper"
+
+            def evaluate(self, reg_hash, base, cand, *, baseline_identity=None):
+                asked["base"], asked["cand"], asked["identity"] = base, cand, baseline_identity
+                return {"attempt_id": "a.1"}
+
+            def receipt(self, kind, **kw):
+                return {"record": {}}
+        written = {}
+        project = SimpleNamespace(
+            read_artifact=lambda ref: {"generator": "g", "files": []},
+            write_artifact=lambda stage, name, doc, schema: written.setdefault(name, doc))
+        ctx = SimpleNamespace(trust=Trust(), project=project, stage="evaluate_sealed",
+                              inputs={"baseline_model": SimpleNamespace(sha256=self.REF),
+                                      "candidate_model": SimpleNamespace(sha256="sha256:" + "c" * 64)})
+        trust_stages.EvaluateSealed()._run_keeper(ctx, {"hash": "sha256:" + "1" * 64}, "g", "sha256:" + "2" * 64,
+                                                  self.ASSET)
+        self.assertEqual(written["baseline_records"]["model_ref_sha256"], self.ASSET)
+        self.assertEqual(written["candidate_records"]["model_ref_sha256"], "sha256:" + "c" * 64)
+        self.assertEqual(asked["base"][1], self.REF)               # the keeper is sent the reference as it is
+        self.assertEqual(asked["identity"], self.ASSET)            # and the driver checks the claim against the asset
 
 
 class FingerprintCoverageTest(unittest.TestCase):
