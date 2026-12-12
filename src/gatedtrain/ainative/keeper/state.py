@@ -138,7 +138,7 @@ from ..alpha_investing import PLANNING_ALPHA
 from ..project import _utc_now, _write_atomic
 from ..limits import MAX_DATA_TEXT
 from ..trust_stages import (KEEPER_SIGNED_BY, MAX_DATA_BYTES, MAX_MARGIN, SCHEMA_POWER, SCHEMA_REPORT,
-                            SCHEMA_SEALED_SUMMARY, _registration, custom_kind, registered_base, registered_generator,
+                            SCHEMA_SEALED_SUMMARY, _registration, clause_plan, custom_kind, registered_base, registered_generator,
                             sampler_schema_sha256, scenario_batch_generators, scenario_generators, scenario_pack_of,
                             scenario_guard_declarations, scenario_label_policies, scenario_sampler_schemas, scenario_training_declarations)
 from . import envcheck, modes, texts
@@ -2034,13 +2034,29 @@ class KeeperState:
                                "confirmation of another clause cannot carry it)",
                                "confirm every clause (`gatedtrain keeper confirm`), then register again")
         want = texts.clause_set_sentence(rows)
-        if not any(want in str(c.get("sentence", "")) for c in self._confirmed(
-                doc["project_id"], "superiority", "superiority", sup_spec, sup_params,
-                multi["clauses"][0].get("direction"), multi["clauses"][0].get("margin"))):
+        sup_confirmations = self._confirmed(doc["project_id"], "superiority", "superiority", sup_spec, sup_params,
+                                            multi["clauses"][0].get("direction"), multi["clauses"][0].get("margin"))
+        if not any(want in str(c.get("sentence", "")) for c in sup_confirmations):
             raise _problem(guards.RULE, "registration.clauses", "no confirmation of the superiority clause carries the "
                            "clause set sentence the keeper renders from the registered clauses, so the person did not "
                            "see every clause with its role and name", "confirm the metric again (`gatedtrain keeper "
                            "confirm`), which shows every clause")
+        shown = texts.planning_sentence(self._guard_plan(doc, multi))
+        if not any(want in str(c.get("sentence", "")) and shown in str(c.get("sentence", "")) for c in sup_confirmations):
+            raise _problem(guards.RULE, "registration.clauses", "no confirmation of the superiority clause carries the "
+                           "planning figures the keeper renders for the registered clauses and this sealed set, so the "
+                           "person did not see the planned power", "confirm the metric again (`gatedtrain keeper "
+                           "confirm`), which shows the planning figures")
+
+    def _guard_plan(self, doc: dict, multi: dict) -> dict:
+        """AN-41: the planning figures of a registration's clause set on its sealed set (`trust_stages.clause_plan`), from
+        each clause's own scorer and margin and the pack that serves the registered generator."""
+        served = registered_generator(multi)
+        rows = []
+        for i, (c, ev) in enumerate(zip(multi["clauses"], multi["evaluators"])):
+            rows.append(("superiority" if i == 0 else "guard", c["name"], scorers.spec_for_evaluator(ev)[0].name,
+                         c["margin"]))
+        return clause_plan(rows, len(self._items(doc["sealed_id"])), served[0] if served else None)
 
     def _check_clause_set_binding(self, doc: dict, reg: dict) -> None:
         """AN-41: the clause set (roles, names, scorers, parameters, directions, margins) is bound to the sealed set at
@@ -2305,6 +2321,20 @@ class KeeperState:
             spec = found[0]
             if c.get("metric") != spec.name or c.get("direction") != spec.direction:
                 refuse(f, "the clause's metric and direction are not its scorer's", "register the scorer's own")
+            if spec.resolution is not None and _num(c.get("margin")) and c["margin"] > 0 \
+                    and spec.resolution > guards.RESOLUTION_SHARE * c["margin"]:
+                refuse(f"{f}.margin", f"the scorer {spec.name} resolves {spec.resolution:g} and the margin is "
+                       f"{c['margin']:g}: a resolution may not exceed {guards.RESOLUTION_SHARE:g} of the smallest margin "
+                       "it serves, or paired differences tie and the bound cannot clear the margin",
+                       "use a finer scorer, or a larger margin")
+            wanted = guards.planned_clauses([("superiority" if i == 0 else "guard", c.get("name"), c.get("margin"), 1.0)],
+                                            1.0, sealed_eval.DEFAULT_MDE)[0]
+            if c.get("planning_effect") != wanted["planning_effect"] or c.get("power") != sealed_eval.DEFAULT_POWER or \
+                    c.get("sigma_plan") != "fixed":
+                refuse(f"{f}.planning_effect", "the clause's planning inputs (planning effect, power, sigma plan) are the "
+                       "framework's: a superiority clause is planned at its margin plus the planning MDE, a guard at a "
+                       "true difference of 0, at the registered power with a fixed SD", "build the registration with "
+                       "`preregister`")
             if i == 0:
                 if c.get("name") != "superiority":
                     refuse(f"{f}.name", "the superiority clause is named `superiority`", "name it so")
@@ -2730,19 +2760,33 @@ class KeeperState:
                            "registered environment_sha256 (a pack upgrade or a changed script); this costs no alpha",
                            "build the registration again with `preregister`, then evaluate")
 
-    def register(self, project_id: str, registration: dict, peer_uid: int | None = None) -> dict:
-        """Check, store and sign the registration; it becomes the project's latest. Returns `{hash, envelope}`. The
-        signed record names the keeper mode and the project's policy (AN-27, AN-28)."""
+    def register(self, project_id: str, registration: dict, peer_uid: int | None = None, *,
+                 accept_inconclusive: bool = False) -> dict:
+        """Check, store and sign the registration; it becomes the project's latest. Returns `{hash, envelope}`, and for a
+        registration with guard clauses `planning` (the figures, `trust_stages.clause_plan`). The signed record names the
+        keeper mode and the project's policy (AN-27, AN-28). A registration with guard clauses whose set is too small for
+        the registered power (`conclusive_expected` false) is refused unless `accept_inconclusive` (AN-6): the signed
+        record then says `accept_inconclusive: true`, and the report states it."""
+        if not isinstance(accept_inconclusive, bool):
+            raise _problem("AN-6", "accept_inconclusive", "accept_inconclusive is not true or false",
+                           "send true or false, or leave it out")
         with self._mutex:
             doc, rec = self._taken_in(project_id)
             self._begin(project_id, doc["sealed_id"], peer_uid, enforce=True)
             digest, _ = self._check_registration(doc, rec, registration)
+            plan = self._guard_plan(doc, registration) if is_multi(registration) else None
+            accepted = plan is not None and not plan["conclusive_expected"]
+            if accepted and not accept_inconclusive:
+                raise _problem("AN-6", "accept_inconclusive", "the sealed set is too small for the registered power of "
+                               "these clauses: the test will most likely be inconclusive and an attempt would cost "
+                               "alpha", "take in more data, or send accept_inconclusive true to go on")
             stored = self._stored_registration(project_id, digest)
             if stored is None:
                 env = signing.sign(self.key, "registration", {
                     "project_id": project_id, "sealed_id": doc["sealed_id"], "hash": digest,
                     "registration": registration, "utc": _utc_now(), "keeper_mode": self._mode_now,
-                    "require_keeper_mode": self._require(project_id)})
+                    "require_keeper_mode": self._require(project_id),
+                    **({"accept_inconclusive": True} if accepted else {})})
                 stored = {"schema": SCHEMA_REGISTRATION, "schema_version": STATE_SCHEMA_VERSION, "hash": digest,
                           "registration": registration, "envelope": env}
                 self._write_json(self._registration_rel(project_id, digest), stored)
@@ -2753,7 +2797,7 @@ class KeeperState:
             if doc.get("latest_registration") != digest:
                 doc["latest_registration"] = digest
                 self._save_project(doc)
-            return {"hash": digest, "envelope": env}
+            return {"hash": digest, "envelope": env, **({"planning": plan} if plan is not None else {})}
 
     def registration(self, project_id: str, hash: str) -> dict:
         with self._mutex:

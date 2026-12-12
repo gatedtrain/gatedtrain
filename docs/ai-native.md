@@ -578,8 +578,20 @@ crashes the attempt and costs the alpha. Each clause is confirmed by the person 
 confirmation carries the sentence the keeper renders from the scorer and the margin, the superiority confirmation carries
 the sentence that names every clause with its role and name, and the keeper refuses a registration whose clause is not
 matched by role, name, scorer, parameters, direction and margin. The clause set is bound to the sealed set at its first
-attempt: another clause set on a second project of that set must be `post_hoc`. The planning figures follow in a later
-commit.
+attempt: another clause set on a second project of that set must be `post_hoc`. In the `preregister` decision the guards
+are `"guards": [{"scorer": ..., "margin": ...}]`; a guard's name is the one its scorer's pack entry declares (a different
+`name` is refused), its margin is at most the entry's `max_margin`, and the pack's `guards_required` must all be named. Guards
+exist under the keeper only. `gatedtrain keeper confirm` shows one sentence per clause, takes `yes` for each, and records
+the confirmations only after every one was answered `yes`. The superiority confirmation also carries the planning
+figures the keeper renders for the registered clauses and this sealed set: per clause the planned power at the first attempt
+and the smallest margin the set certifies at the per-clause power (the registered 0.8 to the power 1/m), a guard's power at
+a true difference of 0 and of minus half its margin, the joint planned power as the product (exact for independent
+clauses, possibly too high for negatively associated ones, since a guard exists because a trade-off is possible), and the
+joint power of the second and third attempts, which are tested at a lower alpha. The planning inputs are the framework's
+(each clause's planning SD is its scorer's, the design effect is the pack's `cluster_design_effect`), and the keeper
+refuses a registration whose planning effect, power or sigma plan differ. A set too small for the registered power
+(`conclusive_expected` false) is registered only with `accept_inconclusive` in the decision; the signed registration
+then says so. `register` answers with the figures.
 
 ### Trainer images and the image lock
 

@@ -963,7 +963,7 @@ def cmd_keeper_confirm(args) -> int:
     from .ainative.keeper import texts
     from .ainative.keeper_trust import KeeperTrust
     from .ainative.project import Project
-    from .ainative.trust_stages import keeper_confirmation, sampling_clause_of_project
+    from .ainative.trust_stages import base_pack_of_project, keeper_confirmations, sampling_clause_of_project
 
     try:
         project = Project.load(Path(args.root))
@@ -971,27 +971,37 @@ def cmd_keeper_confirm(args) -> int:
         decision = _load_decision(args.decision)
         summary = trust.sealed_summary()
         # AN-39: the agent chose the sampler's values, so the owner is shown them (the keeper checks the clause)
-        values, sentence = keeper_confirmation(decision, summary.get("n"), sampling=sampling_clause_of_project(project))
+        # AN-41: one confirmation per clause, each shown and answered; nothing is recorded until every one is `yes`
+        clauses = keeper_confirmations(decision, summary.get("n"), sampling=sampling_clause_of_project(project),
+                                       pack=base_pack_of_project(project))
         if not args.yes and _as_json(args):          # AN-1: under --json stdout is one object and stderr stays empty
-            raise Refused([Problem("AN-18", "--yes", f"--json cannot prompt; the sentence to confirm is: {sentence}",
-                                   "rerun without --json to read the sentence and type yes, or pass --yes")])
+            raise Refused([Problem("AN-18", "--yes", "--json cannot prompt; the sentences to confirm are: "
+                                   + " | ".join(text for _, text in clauses),
+                                   "rerun without --json to read the sentences and type yes, or pass --yes")])
         if not args.yes:
             print(texts.MODE_LINE[trust.keeper_mode], file=sys.stderr)       # AN-27: before the sentence
-            print(sentence, file=sys.stderr)
-            print(CONFIRM_PROMPT, end="", file=sys.stderr, flush=True)
-            answer = sys.stdin.readline()
-            if answer == "":                         # EOF: nothing was typed (stdin ended before an answer)
-                raise Refused([Problem("AN-18", "stdin", "no answer was read: stdin ended before an answer",
-                                       "read the sentence above and rerun with --yes to confirm it")])
-            if answer.strip() != "yes":
-                raise Refused([Problem("AN-18", "stdin", "the confirmation was not given (the answer was not `yes`)",
-                                       "read the sentence and answer yes to confirm it, or change --decision "
-                                       "first")])
-        env = trust.confirm_metric(values, sentence)
+            for _, text in clauses:
+                print(text, file=sys.stderr)
+                print(CONFIRM_PROMPT, end="", file=sys.stderr, flush=True)
+                answer = sys.stdin.readline()
+                if answer == "":                     # EOF: nothing was typed (stdin ended before an answer)
+                    raise Refused([Problem("AN-18", "stdin", "no answer was read: stdin ended before an answer",
+                                           "read the sentence above and rerun with --yes to confirm it")])
+                if answer.strip() != "yes":
+                    raise Refused([Problem("AN-18", "stdin", "the confirmation was not given (the answer was not "
+                                           "`yes`)", "read the sentence and answer yes to confirm it, or change "
+                                           "--decision first")])
+        envs = [trust.confirm_metric(values, text) for values, text in clauses]
+        env = envs[0]
+        sentence = " ".join(text for _, text in clauses)
     except Refused as exc:
         return _krefuse(args, exc.problems)
     sha = signing.envelope_sha256(env)
-    return _kfinish(args, {"sentence": sentence, "envelope_sha256": sha, "keeper_mode": trust.keeper_mode},
+    data = {"sentence": sentence, "envelope_sha256": sha, "keeper_mode": trust.keeper_mode}
+    if len(envs) > 1:                                # AN-41: one signed confirmation per clause, superiority first
+        data["clause_confirmations"] = [{"clause": v.get("clause"), "envelope_sha256": signing.envelope_sha256(e)}
+                                        for (v, _), e in zip(clauses, envs)]
+    return _kfinish(args, data,
                     f"{texts.MODE_LINE[trust.keeper_mode]}\n{sentence}\nconfirmed: {sha}\n",
                     warnings=_same_user_warnings(trust.keeper_mode) if _as_json(args) else None)   # the text has the line
 

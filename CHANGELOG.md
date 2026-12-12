@@ -6,6 +6,23 @@ each rule to its tests.
 
 ## Unreleased
 
+- Guard clauses, driver side and planning (AN-41): a `preregister` decision may name `guards` (`{scorer, margin}`; the name
+  is the scorer's pack-declared one, the margin is within `max_margin`, the pack's `guards_required` must be named, keeper
+  only); `gatedtrain keeper confirm` shows and takes one confirmation per clause and records them only after every one is
+  `yes` (the output lists each clause's envelope hash when there is more than one); the driver and `verify` read the
+  superiority clause of a registration in the `clauses` form. The keeper's `confirm_metric` op takes `role` and `clause`.
+  The keeper plans the registered clause set on its sealed set (each clause at the per-clause power 0.8^(1/m), the planned
+  power of each, the joint power as the product for the first three attempts, a guard's power at a true difference of 0
+  and of minus half its margin, the smallest margin the set certifies, `conclusive_expected`); the person's superiority
+  confirmation must carry the figures the keeper renders; the keeper refuses planning inputs other than the framework's,
+  answers `register` with the figures, and refuses a set too small for the registered power unless the decision says
+  `accept_inconclusive` (signed into the registration record). A pack may declare `cluster_design_effect` for its
+  clustered items. The keeper also refuses a clause whose scorer's declared `resolution` exceeds a tenth of the clause's
+  margin. Known limits: the plan figures are approximations (the planned power is a lower bound of the gate's for accepted
+  sets; the joint power is the product, exact only for independent clauses and possibly too high for negatively associated
+  clauses, which is what a guard exists for); the planning model's degrees-of-freedom share is replaced by a refitted one
+  in a later change of this series. Tests: `tests/test_an_guard_driver.py`, `tests/test_an_guard_planning.py`.
+
 - Guard clauses, keeper side (AN-41, design revision 31): a registration under the keeper may hold one superiority clause
   and up to two guard clauses in the `clauses` form. The scorer's `guard` and `resolution` declarations, the pack's
   `guards_required` and `cluster_key`, and the keeper's registration checks (own scorer, own name, `max_margin`,

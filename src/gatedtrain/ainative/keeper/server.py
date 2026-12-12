@@ -208,7 +208,7 @@ def _campaign_add_regression(state: KeeperState, campaign: str, args: dict, peer
 
 
 def _confirm(state: KeeperState, project: str, args: dict, peer: int) -> dict:
-    values = {k: args[k] for k in ("scorer", "scorer_params", "direction", "margin") if k in args}
+    values = {k: args[k] for k in ("scorer", "scorer_params", "direction", "margin", "role", "clause") if k in args}
     return state.confirm_metric(project, values, args["sentence"], peer)
 
 
@@ -233,8 +233,11 @@ OPS: dict[str, Callable[[Keeper, str | None, dict, int], object]] = {
     "intake": _state_op(_intake, ("data_b64", "data_sha256"), ("accept_inconclusive", "training", "label_policy")),
     "generator_assets": _generator_assets,
     "sealed_summary": _state_op(lambda st, pr, a, peer: st.sealed_summary(pr, peer)),
-    "confirm_metric": _state_op(_confirm, ("scorer", "direction", "margin", "sentence"), ("scorer_params",)),
-    "register": _state_op(lambda st, pr, a, peer: st.register(pr, a["registration"], peer), ("registration",)),
+    "confirm_metric": _state_op(_confirm, ("scorer", "direction", "margin", "sentence"),
+                                ("scorer_params", "role", "clause")),     # AN-41: one confirmation per clause
+    "register": _state_op(lambda st, pr, a, peer: st.register(pr, a["registration"], peer,
+                                                               accept_inconclusive=a.get("accept_inconclusive", False)),
+                          ("registration",), ("accept_inconclusive",)),
     "registration": _state_op(lambda st, pr, a, peer: st.registration(pr, a["hash"]), ("hash",)),
     "latest_registration": _state_op(lambda st, pr, a, peer: st.latest_registration(pr)),
     "records": _state_op(lambda st, pr, a, peer: st.records(pr)),

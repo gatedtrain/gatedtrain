@@ -15,19 +15,27 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any
 
+from scipy.stats import norm
+
+from .. import gates
 from ..errors import Problem, Refused, printable
 from ..imagelock import is_text_line
+from . import alpha_investing as ai
 
 RULE = "AN-41"
 MAX_GUARDS = 2                 # design 05 §18.13.4: one superiority clause and at most two guards
 MIN_CLUSTERS = 30              # resampling fewer clusters gives intervals that are too short in the tail
 RESOLUTION_SHARE = 0.1         # a scorer's resolution must not exceed one tenth of the smallest margin it serves
 PLAN = "all_clauses_must_pass"
+PLANNED_ATTEMPTS = 3           # design 05 §18.13.4: the joint power of the first three attempts is stated (about three
+                               # attempts fit the ledger of a sealed set, §18.5)
+REGISTERED_POWER = 0.8         # the power the registration plans for the whole conjunction (`sealed_eval.DEFAULT_POWER`)
 NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 FIELD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")      # a field of the pack's item set (the cluster key)
 NOT_PASSED = "NOT_PASSED"      # what the driver is told for FAIL and INCONCLUSIVE (design 05 §18.13.4)
 CRASHED = "CRASHED"            # ... for MISSING
 _GUARD_KEYS = frozenset({"name", "protects", "max_margin"})
+MAX_DESIGN_EFFECT = 100.0      # a pack's declared design effect for its clustered items: 1 (no clustering) up to this
 
 
 def _is_num(v: Any) -> bool:
@@ -68,9 +76,14 @@ def read_declaration(pack_name: str, pack: Any) -> Mapping | None:
             raise bad("guards_required", f"must be at most {MAX_GUARDS} distinct guard names")
     if key is not None and not (isinstance(key, str) and FIELD_RE.fullmatch(key)):
         raise bad("cluster_key", "must be a field name of the pack's items")
+    effect = getattr(pack, "cluster_design_effect", None)
+    if effect is not None and not (key is not None and _is_num(effect) and 1 <= effect <= MAX_DESIGN_EFFECT):
+        raise bad("cluster_design_effect", f"must be a number from 1 to {MAX_DESIGN_EFFECT:g}, and only a pack that "
+                  "declares a cluster_key has one")
     if required is None and key is None:
         return None
-    return MappingProxyType({"guards_required": tuple(required or ()), "cluster_key": key})
+    return MappingProxyType({"guards_required": tuple(required or ()), "cluster_key": key,
+                             **({"design_effect": float(effect)} if effect is not None else {})})
 
 
 def shape_problems(reg: Any) -> list[Problem]:
@@ -119,3 +132,66 @@ def clause_set(reg: dict) -> list:
     clauses = reg["clauses"] if "clauses" in reg and "clause" not in reg else [reg.get("clause") or {}]
     return [["superiority" if i == 0 else "guard", c.get("name", "superiority"), evs[i] if i < len(evs) else None,
              c.get("direction"), c.get("margin")] for i, c in enumerate(clauses)]
+
+
+def attempt_alphas(attempts: int = PLANNED_ATTEMPTS) -> list[float]:
+    """The test level alpha_j of the first attempts of a sealed set if each fails (§18.5): the bid of the wealth, then the
+    bid after the cost of a non-pass. The first is the planning alpha; the later ones are what the plan's power drops to."""
+    wealth, out = ai.INITIAL_WEALTH, []
+    for _ in range(attempts):
+        if not ai.can_bid(wealth):
+            break
+        alpha = ai.bid(wealth)
+        out.append(alpha)
+        wealth = ai.settle(wealth, alpha, False)["wealth_after"]
+    return out
+
+
+def _power(distance: float, sigma: float, design_effect: float, n: int, alpha: float) -> float:
+    """One-sided power of a clause whose planning distance from its null is `distance` (normal approximation, §3.4)."""
+    se = sigma * math.sqrt(design_effect / n)
+    return float(norm.cdf(distance / se - norm.ppf(1.0 - alpha)))
+
+
+def plan(clauses: list[dict], n: int) -> dict:
+    """The planning figures of a registration's clause set on `n` sealed items (design 05 §18.13.4). Each
+    clause is `{name, role, type, margin, planning_effect, sigma, design_effect}`. Each clause is sized at the per-clause
+    power `REGISTERED_POWER ** (1 / m)`, m the number of clauses (`n_required`); `power` is its power at its planning
+    effect at the first attempts' levels (`attempt_alphas`); `certifiable_margin` is the smallest margin or gain the set
+    certifies at the per-clause power at the planning alpha; a guard also has its power at a true difference of 0 and of
+    minus half its margin (the planning alpha). `joint_power` is the product over the clauses for each attempt: exact for
+    independent clauses, and it may be too high when they are negatively associated. `conclusive_expected` is true when
+    every clause has the items its per-clause power needs. Plain data, deterministic."""
+    m = len(clauses)
+    per_clause = REGISTERED_POWER ** (1.0 / m)
+    alphas = attempt_alphas()
+    first = alphas[0]
+    out = []
+    for c in clauses:
+        de = c["design_effect"]
+        distance = gates.planning_distance(c)
+        row = {"name": c["name"], "role": c["role"], "margin": c["margin"], "planning_sd": c["sigma"],
+               "design_effect": de,
+               "n_required": int(math.ceil(de * ((norm.ppf(1.0 - first) + norm.ppf(per_clause)) * c["sigma"]
+                                                 / distance) ** 2)),
+               "power": [_power(distance, c["sigma"], de, n, a) for a in alphas],
+               "certifiable_margin": gates.mde(alpha=first, power=per_clause, sigma=c["sigma"], n=n, design_effect=de)}
+        if c["role"] == "guard":
+            row["power_at_zero"] = _power(c["margin"], c["sigma"], de, n, first)
+            row["power_at_half_margin_loss"] = _power(c["margin"] / 2.0, c["sigma"], de, n, first)
+        out.append(row)
+    joint = [math.prod(r["power"][k] for r in out) for k in range(len(alphas))]
+    return {"n": n, "per_clause_power": per_clause, "alphas": alphas, "clauses": out, "joint_power": joint,
+            "conclusive_expected": all(r["n_required"] <= n for r in out)}
+
+
+def planned_clauses(rows: list[tuple], design_effect: float, mde: float) -> list[dict]:
+    """The clauses `plan` takes, from `(role, name, margin, planning_sd)` rows: the planning inputs are the framework's,
+    never the registration's. A superiority clause is planned at its margin plus `mde` (over a null at its margin), a guard
+    at a true difference of 0 (its distance from the null is its margin)."""
+    out = []
+    for role, name, margin, sigma in rows:
+        sup = role == "superiority"
+        out.append({"name": name, "role": role, "type": "superiority" if sup else "non_inferiority", "margin": margin,
+                    "planning_effect": margin + mde if sup else 0.0, "sigma": sigma, "design_effect": design_effect})
+    return out

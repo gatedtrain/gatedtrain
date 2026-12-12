@@ -53,8 +53,8 @@ def decl(fn, sid, guard=None, **kw) -> dict:
 GUARD1 = {"name": "intelligibility", "protects": "the words stay understandable", "max_margin": 0.05}
 GUARD2 = {"name": "speaker", "protects": "the voice stays the same", "max_margin": 0.1}
 SCORERS = {"sup": decl(score_sup, "sup.t41@0.1"),
-           "g1": decl(score_g1, "g1.t41@0.1", GUARD1),
-           "g2": decl(score_g1, "g2.t41@0.1", GUARD2),
+           "g1": decl(score_g1, "g1.t41@0.1", GUARD1, planning_sd=0.05),
+           "g2": decl(score_g1, "g2.t41@0.1", GUARD2, planning_sd=0.05),
            "plain": decl(score_g1, "plain.t41@0.1")}                 # declares no guard
 N_CLUSTERS = 40
 
@@ -75,7 +75,7 @@ def clause_rows(guards=("g1",), margins=None, sup_margin=0.05) -> list:
     return rows
 
 
-def confirm_clauses(state, pid, rows, *, skip=()) -> None:
+def confirm_clauses(state, pid, rows, *, skip=(), planning=True, n=None) -> None:
     """The person's confirmations of every clause (AN-18, AN-41): the superiority metric with the keeper-rendered
     clause set in its sentence, and each guard with its keeper-rendered sentence."""
     from gatedtrain.ainative.keeper import texts
@@ -83,8 +83,12 @@ def confirm_clauses(state, pid, rows, *, skip=()) -> None:
     sentence = sup.pop("sentence")
     sup.update(margin=rows[0][4], role="superiority", clause="superiority")
     if "sup" not in skip:
-        state.confirm_metric(pid, sup, f"{sentence} {texts.clause_set_sentence([(r, n, w, m) for r, n, _, w, m in rows])}",
-                             os.getuid())
+        text = f"{sentence} {texts.clause_set_sentence([(r, nm, w, m) for r, nm, _, w, m in rows])}"
+        if planning:                       # the keeper requires the figures it renders for the set (AN-41)
+            size = n if n is not None else len(state._items(state._taken_in(pid)[0]["sealed_id"]))
+            text += " " + texts.planning_sentence(trust_stages.clause_plan(
+                [(r, nm, sc, m) for r, nm, sc, _, m in rows], size, "guardpack"))
+        state.confirm_metric(pid, sup, text, os.getuid())
     for role, name, scorer, what, margin in rows[1:]:
         if name in skip:
             continue

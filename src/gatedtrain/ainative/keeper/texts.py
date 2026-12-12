@@ -424,3 +424,31 @@ def clause_set_sentence(clauses: list[tuple[str, str, str, float]]) -> str:
     superiority clause first."""
     each = "; ".join(f"{role} {name} ({what}, margin {_points(margin)})" for role, name, what, margin in clauses)
     return f"The registered clauses are: {each}; every clause must pass for the attempt to pass."
+
+
+def planning_sentence(plan: dict) -> str:
+    """The planning figures of a registration with guard clauses as the person is shown them (AN-41, design 05 §18.13.4,
+    design 05 §18.13.4): per clause its planned power at the first attempt and the smallest margin or gain the set certifies at
+    the registered power, a guard's power at a true difference of 0 and of minus half its margin, the joint planned power
+    as the product, what the product is and is not, the joint power of the second and third attempts, and whether the set
+    is too small. Rendered from `guards.plan` only, so the keeper and the driver cannot disagree about it."""
+    def pct(x: float) -> str:
+        return f"{x * 100:.0f}%"
+    each = []
+    for c in plan["clauses"]:
+        part = (f"{c['name']}: planned power {pct(c['power'][0])}, smallest margin the set certifies at the registered "
+                f"power {c['certifiable_margin']:.3g}")
+        if "power_at_zero" in c:
+            part += (f"; power {pct(c['power_at_zero'])} at a true difference of 0 and "
+                     f"{pct(c['power_at_half_margin_loss'])} at minus half its margin")
+        each.append(part)
+    later = ", ".join(pct(p) for p in plan["joint_power"][1:])
+    text = (f"Planning on {plan['n']} sealed items: " + "; ".join(each) + f". Joint planned power at the first attempt "
+            f"{pct(plan['joint_power'][0])}, the product of the clauses' powers: exact if the clauses are independent, "
+            "and possibly too high if they are negatively associated (a guard exists because a trade-off is possible). "
+            f"At the second and third attempts, tested at a lower level after a non-pass, the joint planned power is "
+            f"{later}.")
+    if not plan["conclusive_expected"]:
+        text += (" The set is too small for the registered power: the test will most likely be inconclusive, and the "
+                 "registration is accepted only if the person accepts an inconclusive test.")
+    return text

@@ -366,6 +366,127 @@ def keeper_confirmation(decision: dict, n_sealed: int, sampling: str | None = No
         sentence
 
 
+_GUARD_DECISION_KEYS = frozenset({"scorer", "scorer_params", "margin", "name"})
+
+
+def guard_specs(decision: dict) -> list[dict]:
+    """AN-41: the guards a preregister decision names, `[{name, scorer, params, margin}]` (empty without `guards`). The
+    name is the one the scorer's pack entry declares (a `name` in the decision must equal it: the agent does not choose
+    it), the scorer declares a guard, the margin is a number from 0 to the entry's `max_margin` (the person may only lower
+    it), no guard is named twice and there are at most `guards.MAX_GUARDS`."""
+    raw = decision.get("guards")
+    if raw is None or raw == []:
+        return []
+
+    def refuse(field: str, message: str, fix: str) -> Refused:
+        return _refuse(guards.RULE, f"decision.guards{field}", message, fix)
+    if not isinstance(raw, list) or not all(isinstance(g, dict) for g in raw):
+        raise refuse("", "guards is not a list of {scorer, margin} objects", "name each guard as {scorer, margin}")
+    if len(raw) > guards.MAX_GUARDS:
+        raise refuse("", f"a project registers at most {guards.MAX_GUARDS} guards", f"name at most {guards.MAX_GUARDS}")
+    out: list[dict] = []
+    for i, g in enumerate(raw):
+        f = f"[{i}]"
+        extra = sorted(set(g) - _GUARD_DECISION_KEYS)
+        if extra:
+            raise refuse(f".{extra[0]}", f"{extra[0]!r} is not a field of a guard", "name each guard as {scorer, margin}")
+        name = g.get("scorer")
+        if not isinstance(name, str) or name not in _scorer_names():
+            raise refuse(f"{f}.scorer", f"{name!r} is not a scorer", f"use one of: {', '.join(_scorer_names())}")
+        spec = scorers.resolve(name)
+        if spec.guard is None:
+            raise refuse(f"{f}.scorer", f"scorer {name} declares no guard (the pack decides which of its scorers "
+                         "protect something)", "use a scorer the scenario pack declares a guard for")
+        if "name" in g and g["name"] != spec.guard["name"]:
+            raise refuse(f"{f}.name", f"the guard of scorer {name} is named {spec.guard['name']!r} by the pack; the "
+                         "decision does not choose a name", "leave `name` out")
+        margin = g.get("margin")
+        if not _num(margin) or isinstance(margin, bool) or not 0 <= margin <= spec.guard["max_margin"]:
+            raise refuse(f"{f}.margin", f"margin {margin!r} is not a number from 0 to the pack's max_margin of "
+                         f"{spec.guard['max_margin']:g} for {spec.guard['name']} (the person may only lower it)",
+                         "give the most the new model may lose, within the ceiling")
+        params = scorers.evaluator_entry(spec, g.get("scorer_params", {})).get("params", {})
+        if spec.guard["name"] in [x["name"] for x in out]:
+            raise refuse(f"{f}.scorer", f"the guard {spec.guard['name']!r} is named twice", "name each guard once")
+        out.append({"name": spec.guard["name"], "scorer": spec.name, "params": params, "margin": float(margin)})
+    return out
+
+
+def keeper_confirmations(decision: dict, n_sealed: int, sampling: str | None = None,
+                         pack: str | None = None) -> list[tuple[dict, str]]:
+    """AN-18, AN-41: what `gatedtrain keeper confirm` asks the keeper to record, one entry per clause, superiority
+    first. Without guards it is `[keeper_confirmation(...)]`, unchanged. With guards the superiority entry carries its
+    `role` and `clause` and the clause-set sentence the keeper renders from the registered clauses, and each guard its
+    scorer, margin, `role`, `clause` and the sentence the keeper renders from the scorer and the margin. The superiority
+    sentence also carries the planning figures (`clause_plan`) for the pack that serves the base model, which `pack` names:
+    guards without a pack are refused (the figures depend on it)."""
+    values, sentence = keeper_confirmation(decision, n_sealed, sampling)
+    specs = guard_specs(decision)
+    if not specs:
+        return [(values, sentence)]
+    rows = [("superiority", "superiority", scorers.resolve(values["scorer"]).what, values["margin"])]
+    out = [({**values, "role": "superiority", "clause": "superiority"}, "")]
+    for g in specs:
+        spec = scorers.resolve(g["scorer"])
+        rows.append(("guard", g["name"], spec.what, g["margin"]))
+        out.append(({"scorer": spec.name, "scorer_params": g["params"], "direction": spec.direction,
+                     "margin": g["margin"], "role": "guard", "clause": g["name"]},
+                    keeper_texts.guard_clause_sentence(g["name"], spec.what, g["margin"], spec.planning_sd)))
+    if pack is None:
+        raise _refuse(guards.RULE, "decision.guards", "the planning figures of a clause set depend on the pack that serves "
+                      "the base model, and no base model is recorded yet", "run the stages up to the base model first")
+    plan = clause_plan([("superiority", "superiority", values["scorer"], values["margin"]),
+                        *[("guard", g["name"], g["scorer"], g["margin"]) for g in specs]], n_sealed, pack)
+    out[0] = (out[0][0], f"{sentence} {keeper_texts.clause_set_sentence(rows)} {keeper_texts.planning_sentence(plan)}")
+    return out
+
+
+def clause_plan(rows: list[tuple], n: int, pack: str | None) -> dict:
+    """The planning figures (`guards.plan`) of a clause set on `n` sealed items for the pack that serves the base model:
+    `rows` are `(role, name, scorer name, margin)`, the superiority clause first; each clause's planning SD is its
+    scorer's, the design effect is the pack's declared one (1 without). The one place the driver (to show the person)
+    and the keeper (to check what was shown) compute it."""
+    de = (scenario_guard_declarations().get(pack) or {}).get("design_effect", 1.0)
+    return guards.plan(guards.planned_clauses([(role, name, margin, scorers.resolve(scorer).planning_sd)
+                                               for role, name, scorer, margin in rows], de, DEFAULT_MDE), n)
+
+
+def accept_inconclusive_of(decision: dict, specs: list) -> bool:
+    """AN-41: whether the person accepts a set too small for the registered power (a bool, and only for a project with
+    guard clauses; a plain project accepts an inconclusive test at intake, AN-6)."""
+    accept = decision.get("accept_inconclusive")
+    if accept is None:
+        return False
+    if not (isinstance(accept, bool) and specs):
+        raise _refuse(guards.RULE, "decision.accept_inconclusive", "accept_inconclusive is true or false, and applies to a "
+                      "project with guard clauses (a plain project accepts it at intake)", "remove it, or name guards")
+    return accept
+
+
+def refuse_guards_in_process(specs: list) -> None:
+    """AN-41: guard clauses exist under the keeper only (the in-process backend protects nothing, and only the
+    keeper scores and combines the clauses)."""
+    if specs:
+        raise _refuse(guards.RULE, "decision.guards", "guard clauses exist under the keeper only: the in-process trust "
+                      "backend protects nothing", "run the project under a keeper (`gatedtrain keeper serve`)")
+
+
+def with_guards(base: dict, decision: dict, pack: str) -> dict:
+    """AN-41: `base`, the single-clause registration, in the `clauses` form with the decision's guards and the pack's
+    `cluster_key`; `base` itself when the decision names none and the pack requires none. The pack's `guards_required`
+    must all be named (the keeper refuses a registration without them; the driver says so before it asks the person
+    anything)."""
+    specs = guard_specs(decision)
+    decl = scenario_guard_declarations().get(pack)
+    missing = [n for n in (decl["guards_required"] if decl else ()) if n not in [g["name"] for g in specs]]
+    if missing:
+        raise _refuse(guards.RULE, "decision.guards", f"the scenario pack requires the guard {missing[0]!r} and the "
+                      "decision names none of that name", "name every guard the pack requires")
+    if not specs:
+        return base
+    return guard_registration(base, specs, cluster_key=decl["cluster_key"] if decl else None)
+
+
 def _values(ctx: StageContext, decision: dict) -> dict:
     """The scorer, direction, margin and alpha the registration will carry."""
     v = _metric(decision)
@@ -483,6 +604,24 @@ def sampling_clause_of_project(project: Project) -> str | None:
     if not (isinstance(dep, dict) and isinstance(dep.get("sampler"), dict) and isinstance(dep.get("eval_seeds"), list)):
         return None
     return _sampling_clause({"sampler": dep["sampler"], "eval_seeds": dep["eval_seeds"]})
+
+
+def base_pack_of_project(project: Project) -> str | None:
+    """The scenario pack that serves the project's base model (the `generator` of the last `base_model` record in the
+    attempt log), or None while no stage has written one. What `keeper confirm` plans with (AN-41)."""
+    last = None
+    for row in project.read_attempts():
+        out = (row.get("outputs") or {}).get("base_model") if row.get("event") == "done" else None
+        if isinstance(out, dict):
+            last = out
+    if last is None:
+        return None
+    try:
+        ref = project.read_artifact(ArtifactRef(last["stage"], last["name"], last["schema"], last["sha256"],
+                                                last["path"]))
+    except (KeyError, TypeError, Refused):
+        return None
+    return scenario_pack_of(ref.get("generator")) if isinstance(ref, dict) else None
 
 
 def _sampling_clause(dep: dict) -> str | None:
@@ -661,6 +800,13 @@ class Preregister:
         problems = check_contents(base, greedy_allowed=True)
         if problems:
             raise Refused(problems)
+        guard_list = guard_specs(decision)
+        if not _keeper(ctx):
+            refuse_guards_in_process(guard_list)
+        base = with_guards(base, decision, pack)                      # AN-41: the clauses form, when there are guards
+        problems = check_contents(base, greedy_allowed=True)
+        if problems:
+            raise Refused(problems)
         final, amends, post_hoc = base, None, False
         prior = _prior(ctx)
         if prior is not None:
@@ -672,7 +818,8 @@ class Preregister:
                 problems = check_contents(final, greedy_allowed=True)
                 if problems:
                     raise Refused(problems)
-        digest = ctx.trust.register(final)
+        accept = accept_inconclusive_of(decision, guard_list)
+        digest = ctx.trust.register(final, accept_inconclusive=True) if accept else ctx.trust.register(final)
         out = {**_meta(SCHEMA_REGISTRATION), "hash": digest, "scorer": v["scorer"], "direction": v["direction"],
                "margin": v["margin"], "alpha": v["alpha"], "item_set_hash": item_hash, "post_hoc": post_hoc,
                "amends": amends}
@@ -692,7 +839,7 @@ class Preregister:
         item_hash = _sealed_summary(ctx)["manifest_sha256"]
         if out.get("item_set_hash") != item_hash or full.get("eval_distribution", {}).get("item_set_hash") != item_hash:
             bad("registration.item_set_hash", "the registered item set is not the sealed set")
-        clause = full.get("clause", {})
+        clause = guards.first_clause(full)
         for key in ("margin", "alpha", "direction"):
             if clause.get(key) != out.get(key):
                 bad(f"registration.{key}", f"the output record and the registration disagree on {key}")
@@ -972,7 +1119,7 @@ def _registered(ctx: StageContext, rule: str) -> tuple[dict, dict]:
         raise _refuse(rule, "inputs.registration", "the registration is not the latest one in the trust store",
                       "rerun preregister")
     full = ctx.trust.registration(out["hash"])
-    clause = full.get("clause") or {}
+    clause = guards.first_clause(full)                       # the superiority clause (AN-41 keeps it first)
     facts = {"hash": out["hash"], "scorer": clause.get("metric"), "direction": clause.get("direction"),
              "margin": clause.get("margin"), "alpha": clause.get("alpha"),
              "item_set_hash": (full.get("eval_distribution") or {}).get("item_set_hash"),
@@ -1018,7 +1165,7 @@ def _evaluator_problem(full: dict) -> str | None:
     evs = full.get("evaluators")
     ev = evs[0] if isinstance(evs, list) and evs and isinstance(evs[0], dict) else {}
     found = _registered_scorer(full)
-    if found is None or (full.get("clause") or {}).get("metric") != found[0].name or \
+    if found is None or guards.first_clause(full).get("metric") != found[0].name or \
             ev.get("manifest_hash") != scorers.manifest_hash(*found):
         return ("the registered evaluator is not the scorer this build runs (its id or manifest hash differs), so the "
                 "sealed items cannot be scored as registered")

@@ -72,7 +72,7 @@ def score_guard(prediction, label) -> float:
 
 _HERE = file_sha256(Path(__file__))
 SCORERS = {"sup": decl(score_sup, "sup.t41s@0.1", code_sha256=_HERE),
-           "g1": decl(score_guard, "g1.t41s@0.1", GUARD1, code_sha256=_HERE)}
+           "g1": decl(score_guard, "g1.t41s@0.1", GUARD1, code_sha256=_HERE, planning_sd=0.05)}
 
 
 class EP:
