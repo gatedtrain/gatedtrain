@@ -6,6 +6,56 @@ each rule to its tests.
 
 ## Unreleased
 
+- Guard registrations: studentized cluster interval and cluster rules (AN-41, design revisions 33 and 35). Every clause of a
+  guard registration on a pack with a cluster key carries `bootstrap_variant: studentized` (the superiority clause too, so
+  the conjunction does not mix methods; the keeper requires it): the lower bound is theta_hat - q_(1-alpha)(t*) se_hat with the
+  cluster-robust standard error and the bootstrap-t over resampled clusters, with 10,000 replicates seeded from the item-set
+  hash. A pack without a cluster key keeps item resampling with the gate's default interval. The keeper refuses a
+  registration whose sealed set has fewer than 30 clusters (`guards.MIN_CLUSTERS`), an effective number of clusters,
+  (sum of the cluster sizes)^2 over the sum of the squared sizes, below 25 (`guards.MIN_EFFECTIVE_CLUSTERS`), or a cluster
+  holding more than 12% of the items (`guards.MAX_CLUSTER_SHARE`); these are one refusal with one text for every set that fails
+  any of them, which states the three constants and nothing taken from the set (no count, no effective number, no share, and
+  not which rule failed), so a refusal tells the agent one bit about the whole set, costs no alpha and does not depend on the
+  registration sent. The planning figures, the gate's achieved power and its MDE use the t quantile of the same interval, on
+  0.85 of the effective clusters' K - 1 degrees of freedom at the registration's floor of 25 effective clusters, so the planned
+  power is a lower bound of the gate's for accepted sets (largest model-minus-gate error 0.019 on the validation laws). The
+  signed `guard_intervals` limit and the planning sentence state the measured size of a clause at its boundary from two
+  simulations through the gate that they keep apart (one over 370,000 sets of many cluster-size laws with normal scores; an
+  independent one over 215,000 sets of fresh laws and of sets at the edge of the rules): 1.13 times alpha_j on average, 1.2 to
+  1.4 where the largest cluster holds 10.5% to 12% of the items or the effective number is near 25, and 0.8 to 1.8 by cell
+  (Monte Carlo error up to 0.3), so the level of the conjunction is not held at alpha_j and the limit makes no mFDR promise;
+  the known limit `guard_cluster_bit`, stated only in a report that uses guard clauses, names the one bit that a refused cluster structure answers about a sealed set (a report that uses no guards, schema 3 included, is unchanged). Known limits:
+  heavy-tailed scores are not controlled (about 1.3 times alpha_j on average, up to about 2 in single cells; the keeper does
+  not look at the scores' tails); bounded scores, correlated clauses and other item counts were not simulated; a given set
+  can be worse than the average; the cluster labels are fields of the data the user supplies and are not checked; the report
+  states the number of clusters and the effective number of clusters of each clause. Tests:
+  `tests/test_an_studentized.py` (the slow oracle with an exact reference of the bound), `tests/test_an_effective_clusters.py`,
+  `tests/test_an_report_effective_clusters.py`, `tests/test_an_guard_planning.py`, `tests/test_single_source.py`.
+- Guard registrations: what the agent can change (AN-41): the keeper refuses a superiority-only registration on a pack that
+  declares `guards_required` or a `cluster_key` (it skipped the required guards, the cluster resampling and `min_clusters`; a
+  guard-failing candidate passed); a guard clause has exactly the fields `preregister` writes (an agent-chosen `estimator`,
+  `bootstrap_variant`, seeds or sampling could make one clause MISSING for every candidate and so turn the driver's status
+  into an oracle on the other clause); the clause-set binding covers every field of every clause, the bootstrap and the
+  sampler and is also checked when an attempt is granted (a weaker set registered before the first attempt was evaluable
+  after the strong set failed; `post_hoc` registrations of another set still evaluate and cannot PASS); the driver is told
+  CRASHED only for an attempt that crashed after the grant. Tests: `tests/test_an_guard_registration_hardening.py`.
+- Scorer declarations and the one-clause form (AN-41): a pack scorer used by a clause of the `clauses` form declares its
+  `resolution` or `continuous: true` (read when the pack loads, hashed with the scorer only when declared; both together are
+  refused at pack load; the library's scorers count as continuous), and `planning_sd_provenance: {source, n, date}` (required
+  at `register`, stated on the clause line); a pack declares `smoke_items`, one to 100 `{prediction, label}` pairs that the
+  keeper scores with the scorer of every clause at `register` and again before `evaluate` grants an attempt, so a scorer that
+  fails on them is refused before any alpha is spent; the `clauses` form may hold one superiority clause and no guard, so a
+  clustered pack that requires no guard registers in it. Tests: `tests/test_an_planning_sd_provenance.py`,
+  `tests/test_an_smoke_items.py`, `tests/test_an_guard_registration_hardening.py`. A malformed pack scorer declaration (both
+  `resolution` and `continuous`, a bad `guard`, `resolution` or `planning_sd_provenance`, a wrong code hash) is refused when the
+  pack loads (the frozen snapshot), not at first use, and `register` tells the person which declaration is wrong instead of
+  "not a scorer the keeper resolves with that hash". A project with a guard clause now runs end to end through the command
+  line against a real keeper process (a fixture pack with a guard scorer, a cluster key and smoke items), and `verify`
+  accepts the directory and refuses a re-signed report that hides the capability or edits its known limits; `keeper confirm`
+  with guards found no base-model pack in any real project (`base_pack_of_project` looked for an output named `base_model`; the
+  pipeline binds the base through the `preregister` input of that name), so a guard registration could not be confirmed outside
+  the unit tests that mock it. Tests: `tests/test_an_guard_e2e.py`, `tests/test_an_guard_driver.py`.
+
 - Setup and end-to-end fixes for the baseline asset (AN-38, AN-40): `gatedtrain setup keeper`
   (both modes) takes `--asset-lock FILE` and `--asset-dir DIR` and prints them into the unit's `ExecStart=`, and the layout
   file has the keys `inference.asset_lock` and `inference.asset_dir` (flag over file over default, as for the eval trees);
