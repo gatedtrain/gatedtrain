@@ -68,7 +68,8 @@ def limits(report: dict) -> list[dict]:
     if report.get(GUARDS) is not None:
         out += [{"id": "guard_noninferiority", "text": texts.LIMIT_GUARD_NONINFERIORITY},
                 {"id": "guard_visibility", "text": texts.LIMIT_GUARD_VISIBILITY},
-                {"id": "guard_intervals", "text": texts.LIMIT_GUARD_INTERVALS}]
+                {"id": "guard_intervals", "text": texts.LIMIT_GUARD_INTERVALS},
+                {"id": "guard_cluster_bit", "text": texts.LIMIT_GUARD_CLUSTER_BIT}]
     return out
 
 

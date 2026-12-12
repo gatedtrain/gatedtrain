@@ -144,7 +144,7 @@ class KeeperReportTest(Scoring):
         self.assertEqual(rep["guard_clauses"]["planning"]["n"], rep["n_sealed"])
         self.assertEqual(rep["guard_clauses"]["cluster_key"], "spk")
         ids = [x["id"] for x in rep["known_limits"]]
-        self.assertEqual(ids[-3:], ["guard_noninferiority", "guard_visibility", "guard_intervals"])
+        self.assertEqual(ids[-4:], ["guard_noninferiority", "guard_visibility", "guard_intervals", "guard_cluster_bit"])
         md = trust_stages.render_markdown(rep)
         self.assertTrue(md.splitlines()[2].startswith("# PASS: the new model beats the base model by more than 5 points"))
         self.assertIn("is not worse than the base model by more than 5 points on g1 (non-inferiority; this does not "
@@ -167,7 +167,7 @@ class KeeperReportTest(Scoring):
 
     def test_the_markdown_is_rendered_from_the_report_alone_and_the_known_limits_are_rederived(self):
         rep = self.report(GOOD)
-        self.assertEqual(rep["known_limits"][-3:], report4.limits(rep))
+        self.assertEqual(rep["known_limits"][-4:], report4.limits(rep))
         self.assertEqual(trust_stages.render_markdown(rep), trust_stages.render_markdown(copy.deepcopy(rep)))
 
     def test_a_project_without_guards_keeps_its_version_3_report(self):
